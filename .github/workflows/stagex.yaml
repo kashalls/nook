@@ -59,9 +59,9 @@ jobs:
             stagex/docker-bake.hcl
             stagex/pins.hcl
           targets: ${{ matrix.target }}
+          # The kernel's cache keeps only its package: its build tree is several GB.
           set: |
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }}
-            # The kernel keeps only its package: its build tree is several GB.
             *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }},mode=${{ matrix.target == 'linux' && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
 
   image:
