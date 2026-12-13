@@ -97,8 +97,23 @@ message PlanResponse {
 
 message ApplyRequest {
   string config_yaml = 1;
-  // Plan hash; required when the plan has destructive steps.
-  string approval = 2;
+  reserved 2;
+  // Required unless the plan changes nothing. The host checks it against the
+  // plan it computes itself, and the signer against the TLS client certificate.
+  Approval approval = 3;
+}
+
+// An admin's signature over the exact steps of one plan, for one host, until
+// a deadline. See tarn-pki's approval module for the signed statement.
+message Approval {
+  // SHA-256 of the plan's steps, hex.
+  string digest = 1;
+  // The host's hostname, as Version reports it.
+  string host = 2;
+  // Unix seconds.
+  uint64 not_after = 3;
+  // ML-DSA-65, by the key of the client certificate making the call.
+  bytes signature = 4;
 }
 
 message ApplyResponse {

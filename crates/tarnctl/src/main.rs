@@ -9,8 +9,9 @@ use std::process::ExitCode;
 use anyhow::{Context as _, bail};
 use clap::{Args, Parser, Subcommand};
 use context::{Context, Overrides, TarnConfig};
+use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
-    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
+    self, ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
 };
 use tarn_api::{TarnClient, pki};
 use tarn_config::Config;
@@ -175,6 +176,20 @@ fn read_config(file: &Path) -> anyhow::Result<String> {
     Ok(yaml)
 }
 
+/// The host's plan for `yaml`, checked to be labelled with the hash of the steps it shows.
+async fn fetch_plan(c: &mut TarnClient<Channel>, yaml: String) -> anyhow::Result<Plan> {
+    let r = c
+        .plan(PlanRequest { config_yaml: yaml })
+        .await
+        .map_err(status)?
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&r.plan_json)?;
+    if !plan.digest().starts_with(&plan.hash) || plan.hash.len() != 16 {
+        bail!("the host sent a plan whose hash does not match its steps");
+    }
+    Ok(plan)
+}
+
 fn status(s: tonic::Status) -> anyhow::Error {
     anyhow::anyhow!("{}", s.message())
 }
@@ -269,13 +284,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         }
         Cmd::Plan { file, json } => {
             let yaml = read_config(&file)?;
-            let r = client(&cli.conn)
-                .await?
-                .plan(PlanRequest { config_yaml: yaml })
-                .await
-                .map_err(status)?
-                .into_inner();
-            let plan: Plan = serde_json::from_str(&r.plan_json)?;
+            let plan = fetch_plan(&mut client(&cli.conn).await?, yaml).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
@@ -294,34 +303,53 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         }
         Cmd::Apply { file, approve } => {
             let yaml = read_config(&file)?;
+            let ctx = resolve(&cli.conn)?;
             let mut c = client(&cli.conn).await?;
-            let plan: Plan = serde_json::from_str(
-                &c.plan(PlanRequest {
-                    config_yaml: yaml.clone(),
-                })
+            let host = c
+                .version(VersionRequest {})
                 .await
                 .map_err(status)?
                 .into_inner()
-                .plan_json,
-            )?;
+                .hostname;
+            let plan = fetch_plan(&mut c, yaml.clone()).await?;
             print!("{}", output::plan(&plan));
             if !plan.blockers.is_empty() {
                 return Ok(EXIT_BLOCKED);
             }
-            if plan.needs_approval() && approve.is_none() {
-                println!(
-                    "\nNot applied. Review the plan, then run:\n  tarnctl apply -f {} --approve {}",
-                    file.display(),
+            match approve {
+                None if plan.needs_approval() => {
+                    println!(
+                        "\nNot applied. Review the plan, then run:\n  tarnctl apply -f {} --approve {}",
+                        file.display(),
+                        plan.hash
+                    );
+                    return Ok(EXIT_NEEDS_APPROVAL);
+                }
+                Some(a) if a != plan.hash => bail!(
+                    "approval {a} does not match the current plan {}; the host or config changed since it was planned",
                     plan.hash
-                );
-                return Ok(EXIT_NEEDS_APPROVAL);
+                ),
+                _ => {}
             }
-            // Without --approve, pin the plan just shown so that a different plan
-            // is never applied unseen.
+            // Sign the plan just shown, so that a different plan is never applied unseen.
+            let approval = if plan.is_noop() {
+                None
+            } else {
+                let key = fs::read_to_string(&ctx.key)
+                    .with_context(|| format!("read {}", ctx.key.display()))?;
+                let digest = plan.digest();
+                let not_after = approval::deadline(approval::LIFETIME);
+                Some(v1alpha1::Approval {
+                    signature: approval::sign(&key, &digest, &host, not_after)?,
+                    digest,
+                    host,
+                    not_after,
+                })
+            };
             let r = c
                 .apply(ApplyRequest {
                     config_yaml: yaml,
-                    approval: approve.unwrap_or(plan.hash),
+                    approval,
                 })
                 .await
                 .map_err(status)?

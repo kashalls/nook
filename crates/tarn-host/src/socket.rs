@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tarn_config::Config;
+use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
 
 use crate::{Applied, DiskInfo, ErrorKind, Host, HostError, PoolsInfo};
@@ -29,7 +30,7 @@ enum Request {
     },
     Apply {
         config: Config,
-        approval: Option<String>,
+        approval: Option<Approval>,
         caller: String,
     },
     Metrics {},
@@ -65,7 +66,7 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             config,
             approval,
             caller,
-        } => reply(validated(config).and_then(|c| host.apply(&c, approval.as_deref(), &caller))),
+        } => reply(validated(config).and_then(|c| host.apply(&c, approval.as_ref(), &caller))),
         Request::Metrics {} => reply(host.metrics()),
     }
 }
@@ -153,12 +154,12 @@ impl Host for Remote {
     fn apply(
         &self,
         cfg: &Config,
-        approval: Option<&str>,
+        approval: Option<&Approval>,
         caller: &str,
     ) -> Result<Applied, HostError> {
         self.call(&Request::Apply {
             config: cfg.clone(),
-            approval: approval.map(String::from),
+            approval: approval.cloned(),
             caller: caller.into(),
         })
     }
@@ -173,16 +174,16 @@ mod tests {
     use std::io::Read;
 
     use super::*;
-    use crate::Local;
+    use crate::tests::{MIRROR, approve, fake, pki};
 
-    const MIRROR: &str = "version: v1alpha1\nstorage:\n  pools:\n    - { name: tank, mode: create, layout: mirror, disks: [ { serial: FAKE0000 }, { serial: FAKE0001 } ] }\n";
-
-    fn helper() -> (tempfile::TempDir, PathBuf) {
+    fn helper() -> (tempfile::TempDir, PathBuf, tarn_pki::Bundle) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        std::thread::spawn(move || serve(listener, Arc::new(Local::fake())));
-        (dir, path)
+        let pki = pki();
+        let host = Arc::new(fake(&pki));
+        std::thread::spawn(move || serve(listener, host));
+        (dir, path, pki)
     }
 
     fn raw(path: &PathBuf, body: &[u8]) -> String {
@@ -197,7 +198,7 @@ mod tests {
 
     #[test]
     fn every_operation_round_trips() {
-        let (_dir, path) = helper();
+        let (_dir, path, pki) = helper();
         let remote = Remote::new(&path);
         let cfg = Config::from_yaml(MIRROR).unwrap();
 
@@ -210,7 +211,9 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::Precondition);
         assert!(err.message.contains(&plan.hash), "{err}");
 
-        let done = remote.apply(&cfg, Some(&plan.hash), "test").unwrap();
+        let done = remote
+            .apply(&cfg, Some(&approve(&pki, &plan)), "test")
+            .unwrap();
         assert_eq!((done.steps_run, &done.plan), (1, &plan));
         assert_eq!(remote.pools().unwrap().pools[0].name, "tank");
         assert!(remote.metrics().unwrap().contains("tarn_pool_info"));
@@ -218,7 +221,7 @@ mod tests {
 
     #[test]
     fn the_helper_validates_configs_itself() {
-        let (_dir, path) = helper();
+        let (_dir, path, _) = helper();
         let mut cfg = Config::from_yaml(MIRROR).unwrap();
         cfg.storage.pools[0].disks.truncate(1);
         let err = Remote::new(&path).plan(&cfg).unwrap_err();
@@ -228,7 +231,7 @@ mod tests {
 
     #[test]
     fn unknown_ops_fields_and_oversized_requests_are_refused() {
-        let (_dir, path) = helper();
+        let (_dir, path, _) = helper();
         for body in [
             &b"{\"op\":\"wipe\",\"disk\":\"sda\"}\n"[..],
             b"{\"op\":\"disks\",\"extra\":1}\n",

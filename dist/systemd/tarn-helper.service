@@ -5,7 +5,7 @@ After=zfs.target
 Wants=zfs.target
 
 [Service]
-ExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn
+ExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn --approval-ca /etc/tarn/pki/ca.pem
 Restart=on-failure
 RuntimeDirectory=tarn
 RuntimeDirectoryMode=0755

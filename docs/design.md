@@ -172,7 +172,7 @@ This is the part that decides whether anyone trusts it with their data.
 
 - **Disks are claimed by WWN or serial, never by `/dev/sdX`.** A disk that isn't in the config is never touched.
 - **Foreign data is never overwritten implicitly.** If a disk to be claimed has any partition table, filesystem or ZFS label, `configd` refuses unless the plan contains an explicit `wipe` entry naming that disk's serial.
-- **Plan, then apply.** `tarnctl plan` prints every step. Destructive steps (create, destroy, wipe, detach, dataset delete, property changes that rewrite data) need `tarnctl apply --approve <plan-hash>`, so a stale plan can't be applied to a changed system.
+- **Plan, then apply.** `tarnctl plan` prints every step. Destructive steps (create, destroy, wipe, detach, dataset delete, property changes that rewrite data) need `tarnctl apply --approve <plan-hash>`, so a stale plan can't be applied to a changed system. Every apply that changes anything carries the admin's signature over the plan's steps, checked by the privileged helper rather than the network daemon.
 - **Import by GUID, never by name,** so a second pool called `tank` from another box is never imported by accident.
 - **No automatic `zpool upgrade`.** Feature flags are only enabled by an explicit API call, after warning that older Tarn releases can no longer import the pool.
 - **Config generations.** Every applied config is kept; rolling back config never rolls back data.
