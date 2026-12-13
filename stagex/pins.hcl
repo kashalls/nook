@@ -4,6 +4,10 @@ target "_stagex" {
   contexts = {
     "stagex/core-autoconf" = "docker-image://docker.io/stagex/core-autoconf:sx2026.11.1@sha256:43fa8b77a607e1075563f588d2a1fa99a1bb9e48500aa2867f9e4291b6fbf1ed"
     "stagex/core-automake" = "docker-image://docker.io/stagex/core-automake:sx2026.11.1@sha256:b9e35210210569c027348a4e3bf343b2e666961cb01097ceac97e24714749477"
+    "stagex/core-bash" = "docker-image://docker.io/stagex/core-bash:sx2026.11.1@sha256:f1e9107e8b2ce20c33dc47bf335d345bd337c51298efc7ca0e7805c3b8845bab"
+    "stagex/core-bsd-compat-headers" = "docker-image://docker.io/stagex/core-bsd-compat-headers:sx2026.11.1@sha256:043771a3cc3166b3d5dd314c2be70fdc42ba1aef3cd25978e12595775c5aa987"
+    "stagex/core-coreutils" = "docker-image://docker.io/stagex/core-coreutils:sx2026.11.1@sha256:4941d68c446516fbe639dc711d6aad2c662f3899abf56aa5a936764f79da4d1f"
+    "stagex/core-curl" = "docker-image://docker.io/stagex/core-curl:sx2026.11.1@sha256:937996bec550ef05ddb573fbcd36843e45eff2206505b23f41d8eac879c8c0f8"
     "stagex/core-filesystem" = "docker-image://docker.io/stagex/core-filesystem:sx2026.11.1@sha256:da28831927652291b0fa573092fd41c8c96ca181ea224df7bff40e1833c3db13"
     "stagex/core-libtool" = "docker-image://docker.io/stagex/core-libtool:sx2026.11.1@sha256:4740fb88e96c567450fe9b40552b353b065446dca7d200b9132bdea80c4f1222"
     "stagex/core-linux-headers" = "docker-image://docker.io/stagex/core-linux-headers:sx2026.11.1@sha256:11712af8e0dc85c9b96248a0f8993380a5a2be61fce3d9bef9a6afedf58769fc"
@@ -12,7 +16,16 @@ target "_stagex" {
     "stagex/core-perl" = "docker-image://docker.io/stagex/core-perl:sx2026.11.1@sha256:5d3031aa9cb926d40f6778fbdafe6721c2d9a2d223656946ba204c5dec0ea225"
     "stagex/core-pkgconf" = "docker-image://docker.io/stagex/core-pkgconf:sx2026.11.1@sha256:6f39a41912b6c796949fe996ea47452d55908c84d66056290fea571075d04ce3"
     "stagex/core-util-linux" = "docker-image://docker.io/stagex/core-util-linux:sx2026.11.1@sha256:3fb52dc65ef1c441de100512bc980bdcb5127cbd3f41e37dbff39d5743d9ab65"
+    "stagex/core-xz" = "docker-image://docker.io/stagex/core-xz:sx2026.11.1@sha256:89e995d7fd91256fe9501e64ba4ae7cb43e44889b84c0ae2c6d2fde19b9997b5"
+    "stagex/core-zlib" = "docker-image://docker.io/stagex/core-zlib:sx2026.11.1@sha256:6b843e1875989a330d0b2051ddd1ab0178f01c9f476fb64727c8bd388eda9839"
     "stagex/pallet-clang-gnu-busybox" = "docker-image://docker.io/stagex/pallet-clang-gnu-busybox:sx2026.11.1@sha256:20f02219400b2b911fc687106c61090bf20879a5f74bf794c5589b7bd8acc2d2"
+    "stagex/pallet-clang-meson-busybox" = "docker-image://docker.io/stagex/pallet-clang-meson-busybox:sx2026.11.1@sha256:75342651e717ef54f7d0e9ccc8fccdc0f9f1d0f74f55fc83e000033e62c98ca2"
+    "stagex/user-gperf" = "docker-image://docker.io/stagex/user-gperf:sx2026.11.1@sha256:92c811da4ecc99831d203d8d08d66f3eb8e314e28d6743864b3cc9367710143a"
     "stagex/user-json-c" = "docker-image://docker.io/stagex/user-json-c:sx2026.11.1@sha256:2fd471dbe77146a47337ca3eeb4151d98eebd92de81f4d06587fd32492f9d906"
+    "stagex/user-kmod" = "docker-image://docker.io/stagex/user-kmod:sx2026.11.1@sha256:d5d1895e1e6958b02cf4415eea6a40b907824b314d1801041321febf4755e293"
+    "stagex/user-py-elftools" = "docker-image://docker.io/stagex/user-py-elftools:sx2026.11.1@sha256:52b0327a6482cd36bf0652874422803abb428668c165e79c4d3a1286b182d2bd"
+    "stagex/user-py-jinja2" = "docker-image://docker.io/stagex/user-py-jinja2:sx2026.11.1@sha256:495299afe30ea0faa64b9208423785ae1a92213ea44317ff21a79ec784119e51"
+    "stagex/user-py-markupsafe" = "docker-image://docker.io/stagex/user-py-markupsafe:sx2026.11.1@sha256:b9d1d95402fcb901a2c1c126c27b533c952b3ca2abfd2e9de81cdca488fce023"
+    "stagex/user-tpm2-tss" = "docker-image://docker.io/stagex/user-tpm2-tss:sx2026.11.1@sha256:48a03fd150f84ddbf2fcf7a30982816cd3fcab07fe7ea72683384dc3f6e9070f"
   }
 }
