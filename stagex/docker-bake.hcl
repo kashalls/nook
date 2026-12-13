@@ -1,8 +1,13 @@
 # Tarn's own packages, built on StageX. Every stagex/* image comes from
 # pins.hcl; packages name each other as tarn/<name>.
 #   docker buildx bake -f stagex/docker-bake.hcl -f stagex/pins.hcl
+# Path to the module-signing key, a PEM private key and its certificate.
+variable "TARN_MODULE_KEY" {
+  default = ""
+}
+
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "cryptsetup", "systemd"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux"]
 }
 
 target "_package" {
@@ -33,11 +38,17 @@ target "lvm2" {
   context  = "stagex/packages/lvm2"
 }
 
+target "popt" {
+  inherits = ["_package"]
+  context  = "stagex/packages/popt"
+}
+
 target "cryptsetup" {
   inherits = ["_package"]
   context  = "stagex/packages/cryptsetup"
   contexts = {
     "tarn/lvm2" = "target:lvm2"
+    "tarn/popt" = "target:popt"
   }
 }
 
@@ -48,4 +59,10 @@ target "systemd" {
     "tarn/lvm2"       = "target:lvm2"
     "tarn/cryptsetup" = "target:cryptsetup"
   }
+}
+
+target "linux" {
+  inherits = ["_package"]
+  context  = "stagex/packages/linux"
+  secret   = ["id=module_key,src=${TARN_MODULE_KEY}"]
 }

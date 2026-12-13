@@ -22,8 +22,16 @@ jobs:
         run: |
           stagex/pin.sh
           git diff --exit-code stagex/pins.hcl
+      - name: Make a throwaway module-signing key
+        run: |
+          openssl req -new -x509 -newkey rsa:4096 -sha512 -days 3650 -nodes \
+            -subj "/CN=Tarn CI module signing" \
+            -keyout "$RUNNER_TEMP/module_key.pem" -out "$RUNNER_TEMP/module_cert.pem" 2>/dev/null
+          cat "$RUNNER_TEMP/module_cert.pem" >> "$RUNNER_TEMP/module_key.pem"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
         with:
           source: .
           files: |
