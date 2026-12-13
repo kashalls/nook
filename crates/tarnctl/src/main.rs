@@ -1,4 +1,5 @@
 mod context;
+mod dashboard;
 mod output;
 
 use std::fs;
@@ -58,6 +59,12 @@ enum Cmd {
     Disks,
     /// Show imported pools and pools available to import.
     Pools,
+    /// A live view of the host: pools, vdevs, disks and what changes.
+    Dashboard {
+        /// Seconds between refreshes.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..))]
+        interval: u64,
+    },
     /// Check a config file without contacting a host.
     Validate {
         #[arg(long, short = 'f')]
@@ -281,6 +288,15 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             print!("{}", output::pools(&r));
+        }
+        Cmd::Dashboard { interval } => {
+            let ctx = resolve(&cli.conn)?;
+            dashboard::run(
+                client(&cli.conn).await?,
+                ctx.endpoint,
+                std::time::Duration::from_secs(interval),
+            )
+            .await?;
         }
         Cmd::Plan { file, json } => {
             let yaml = read_config(&file)?;
