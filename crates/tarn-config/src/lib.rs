@@ -1,0 +1,267 @@
+//! Tarn host configuration: the single declarative document applied to a host.
+
+pub mod props;
+mod validate;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use validate::{ValidationError, validate};
+
+pub const VERSION: &str = "v1alpha1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Config {
+    pub version: String,
+    #[serde(default)]
+    pub host: Host,
+    #[serde(default)]
+    pub identity: Identity,
+    #[serde(default)]
+    pub storage: Storage,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Host {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Identity {
+    #[serde(default)]
+    pub users: Vec<User>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct User {
+    pub name: String,
+    pub uid: u32,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Group {
+    pub name: String,
+    pub gid: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Storage {
+    #[serde(default)]
+    pub pools: Vec<Pool>,
+    #[serde(default)]
+    pub datasets: Vec<Dataset>,
+    /// Disks whose existing signatures may be destroyed, named by serial.
+    #[serde(default)]
+    pub wipe: Vec<Wipe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PoolMode {
+    Import,
+    Create,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Layout {
+    Stripe,
+    Mirror,
+    Raidz1,
+    Raidz2,
+    Raidz3,
+}
+
+impl Layout {
+    pub fn min_disks(self) -> usize {
+        match self {
+            Layout::Stripe => 1,
+            Layout::Mirror | Layout::Raidz1 => 2,
+            Layout::Raidz2 => 3,
+            Layout::Raidz3 => 4,
+        }
+    }
+
+    /// The vdev type keyword for `zpool create`, or `None` for a plain stripe.
+    pub fn vdev_keyword(self) -> Option<&'static str> {
+        match self {
+            Layout::Stripe => None,
+            Layout::Mirror => Some("mirror"),
+            Layout::Raidz1 => Some("raidz1"),
+            Layout::Raidz2 => Some("raidz2"),
+            Layout::Raidz3 => Some("raidz3"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pool {
+    pub name: String,
+    pub mode: PoolMode,
+    /// Pool GUID as a decimal string, as printed by `zpool get guid`. Required for import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
+    #[serde(default)]
+    pub disks: Vec<DiskRef>,
+    #[serde(default)]
+    pub spares: Vec<DiskRef>,
+    /// Pool properties passed to `zpool create -o`.
+    #[serde(default)]
+    pub properties: BTreeMap<String, String>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl Pool {
+    pub fn guid_u64(&self) -> Option<u64> {
+        self.guid.as_deref().and_then(|g| g.parse().ok())
+    }
+}
+
+/// A disk claimed by stable identity. Exactly one of the fields is set.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DiskRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wwn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+}
+
+impl std::fmt::Display for DiskRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.wwn, &self.serial) {
+            (Some(w), _) => write!(f, "wwn {w}"),
+            (None, Some(s)) => write!(f, "serial {s}"),
+            (None, None) => write!(f, "<empty disk reference>"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Dataset {
+    pub name: String,
+    #[serde(default)]
+    pub properties: BTreeMap<String, String>,
+}
+
+impl Dataset {
+    pub fn pool(&self) -> &str {
+        self.name.split('/').next().unwrap_or(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Wipe {
+    pub serial: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("parse config: {0}")]
+    Parse(#[from] serde_yaml_ng::Error),
+    #[error("invalid config:\n{}", format_errors(.0))]
+    Invalid(Vec<ValidationError>),
+}
+
+fn format_errors(errs: &[ValidationError]) -> String {
+    errs.iter()
+        .map(|e| format!("  - {e}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Config {
+    /// Parse YAML and validate it.
+    pub fn from_yaml(s: &str) -> Result<Config, Error> {
+        let cfg: Config = serde_yaml_ng::from_str(s)?;
+        let errs = validate(&cfg);
+        if errs.is_empty() {
+            Ok(cfg)
+        } else {
+            Err(Error::Invalid(errs))
+        }
+    }
+
+    pub fn to_yaml(&self) -> String {
+        serde_yaml_ng::to_string(self).expect("config always serializes")
+    }
+
+    pub fn pool(&self, name: &str) -> Option<&Pool> {
+        self.storage.pools.iter().find(|p| p.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"
+version: v1alpha1
+host:
+  hostname: tank-01
+identity:
+  groups: [{ name: media, gid: 2000 }]
+  users: [{ name: media, uid: 2000, groups: [media] }]
+storage:
+  pools:
+    - name: tank
+      mode: import
+      guid: "1234567890123456789"
+      disks:
+        - wwn: "0x5000c500a1b2c3d4"
+      spares:
+        - serial: ZCH0FFE1
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M, compression: zstd, quota: 20T }
+    - name: tank/apps
+"#;
+
+    #[test]
+    fn parses_example() {
+        let cfg = Config::from_yaml(EXAMPLE).unwrap();
+        assert_eq!(cfg.storage.pools[0].guid_u64(), Some(1234567890123456789));
+        assert_eq!(cfg.storage.datasets[0].pool(), "tank");
+        assert_eq!(cfg.host.hostname.as_deref(), Some("tank-01"));
+    }
+
+    #[test]
+    fn round_trips() {
+        let cfg = Config::from_yaml(EXAMPLE).unwrap();
+        let again = Config::from_yaml(&cfg.to_yaml()).unwrap();
+        assert_eq!(cfg, again);
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        let err = Config::from_yaml("version: v1alpha1\nworkloads: []\n").unwrap_err();
+        assert!(matches!(err, Error::Parse(_)), "{err}");
+    }
+
+    #[test]
+    fn reports_all_validation_errors() {
+        let err = Config::from_yaml("version: v2\nhost: { hostname: 'bad_host' }\n").unwrap_err();
+        let Error::Invalid(errs) = err else {
+            panic!("expected validation error")
+        };
+        assert_eq!(errs.len(), 2, "{errs:?}");
+    }
+}

@@ -1,0 +1,376 @@
+//! In-memory ZFS for tests and development. Models only what Tarn uses.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::{CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Vdev, Zfs};
+
+#[derive(Debug, Clone)]
+struct FakePool {
+    name: String,
+    guid: u64,
+    imported: bool,
+    read_only: bool,
+    health: String,
+    vdev_type: Option<String>,
+    devices: Vec<PathBuf>,
+    spares: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct State {
+    pools: Vec<FakePool>,
+    datasets: BTreeMap<String, BTreeMap<String, String>>,
+    next_guid: u64,
+    calls: Vec<String>,
+    fail: Option<String>,
+}
+
+#[derive(Default)]
+pub struct FakeZfs {
+    state: Mutex<State>,
+}
+
+const DEFAULTS: &[(&str, &str)] = &[
+    ("atime", "on"),
+    ("compression", "on"),
+    ("quota", "0"),
+    ("recordsize", "131072"),
+    ("refquota", "0"),
+    ("reservation", "0"),
+];
+
+fn leaf(path: &Path, state: &str) -> Vdev {
+    Vdev {
+        name: path.display().to_string(),
+        state: state.into(),
+        read_errors: 0,
+        write_errors: 0,
+        checksum_errors: 0,
+        note: None,
+        children: Vec::new(),
+    }
+}
+
+impl FakeZfs {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                next_guid: 1000,
+                ..State::default()
+            }),
+        }
+    }
+
+    /// A pool that exists on `devices` but is not imported.
+    pub fn add_exported_pool(&self, name: &str, guid: u64, devices: Vec<PathBuf>) {
+        self.state.lock().unwrap().pools.push(FakePool {
+            name: name.into(),
+            guid,
+            imported: false,
+            read_only: false,
+            health: "ONLINE".into(),
+            vdev_type: None,
+            devices,
+            spares: Vec::new(),
+        });
+    }
+
+    pub fn set_health(&self, pool: &str, health: &str) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool && p.imported) {
+            p.health = health.into();
+        }
+    }
+
+    /// Make the next mutating call whose name contains `op` fail.
+    pub fn fail_next(&self, op: &str) {
+        self.state.lock().unwrap().fail = Some(op.into());
+    }
+
+    /// Mutating calls made so far, for asserting what an apply did.
+    pub fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    fn record(&self, st: &mut State, call: String) -> Result<()> {
+        if st.fail.as_deref().is_some_and(|op| call.contains(op)) {
+            st.fail = None;
+            return Err(Error::Command {
+                cmd: call,
+                code: Some(1),
+                stderr: "injected failure".into(),
+            });
+        }
+        st.calls.push(call);
+        Ok(())
+    }
+}
+
+fn imported<'a>(st: &'a mut State, pool: &str) -> Result<&'a mut FakePool> {
+    st.pools
+        .iter_mut()
+        .find(|p| p.imported && p.name == pool)
+        .ok_or_else(|| Error::NotFound(format!("pool {pool} is not imported")))
+}
+
+impl Zfs for FakeZfs {
+    fn pools(&self) -> Result<Vec<Pool>> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .pools
+            .iter()
+            .filter(|p| p.imported)
+            .map(|p| {
+                let leaves: Vec<Vdev> = p.devices.iter().map(|d| leaf(d, "ONLINE")).collect();
+                let vdevs = match &p.vdev_type {
+                    Some(t) => vec![Vdev {
+                        children: leaves,
+                        ..leaf(Path::new(&format!("{t}-0")), &p.health)
+                    }],
+                    None => leaves,
+                };
+                let mut groups = BTreeMap::new();
+                if !p.spares.is_empty() {
+                    groups.insert(
+                        "spares".to_string(),
+                        p.spares.iter().map(|d| leaf(d, "AVAIL")).collect(),
+                    );
+                }
+                Pool {
+                    name: p.name.clone(),
+                    guid: p.guid,
+                    health: p.health.clone(),
+                    size: 1 << 40,
+                    allocated: 1 << 30,
+                    free: (1 << 40) - (1 << 30),
+                    read_only: p.read_only,
+                    status: PoolStatus {
+                        state: p.health.clone(),
+                        scan: None,
+                        errors: Some("No known data errors".into()),
+                        vdevs,
+                        groups,
+                    },
+                }
+            })
+            .collect())
+    }
+
+    fn importable(&self) -> Result<Vec<Importable>> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .pools
+            .iter()
+            .filter(|p| !p.imported)
+            .map(|p| Importable {
+                name: p.name.clone(),
+                guid: p.guid,
+                state: "ONLINE".into(),
+            })
+            .collect())
+    }
+
+    fn import(&self, guid: u64, read_only: bool) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("import {guid} readonly={read_only}"))?;
+        let idx = st
+            .pools
+            .iter()
+            .position(|p| !p.imported && p.guid == guid)
+            .ok_or_else(|| Error::NotFound(format!("no importable pool with guid {guid}")))?;
+        let name = st.pools[idx].name.clone();
+        if st.pools.iter().any(|p| p.imported && p.name == name) {
+            return Err(Error::Command {
+                cmd: format!("import {guid}"),
+                code: Some(1),
+                stderr: format!("a pool with that name already exists: {name}"),
+            });
+        }
+        st.pools[idx].imported = true;
+        st.pools[idx].read_only = read_only;
+        st.datasets.entry(name).or_default();
+        Ok(())
+    }
+
+    fn create_pool(&self, req: &CreatePool) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("create_pool {}", req.name))?;
+        if st.pools.iter().any(|p| p.imported && p.name == req.name) {
+            return Err(Error::Command {
+                cmd: format!("create_pool {}", req.name),
+                code: Some(1),
+                stderr: "pool already exists".into(),
+            });
+        }
+        let in_use = st
+            .pools
+            .iter()
+            .flat_map(|p| p.devices.iter().chain(&p.spares))
+            .any(|d| req.devices.contains(d) || req.spares.contains(d));
+        if in_use {
+            return Err(Error::Command {
+                cmd: format!("create_pool {}", req.name),
+                code: Some(1),
+                stderr: "device is part of another pool".into(),
+            });
+        }
+        st.next_guid += 1;
+        let guid = st.next_guid;
+        st.pools.push(FakePool {
+            name: req.name.clone(),
+            guid,
+            imported: true,
+            read_only: false,
+            health: "ONLINE".into(),
+            vdev_type: req.vdev_type.clone(),
+            devices: req.devices.clone(),
+            spares: req.spares.clone(),
+        });
+        st.datasets.insert(req.name.clone(), BTreeMap::new());
+        Ok(())
+    }
+
+    fn add_spare(&self, pool: &str, device: &Path) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("add_spare {pool} {}", device.display()))?;
+        imported(&mut st, pool)?.spares.push(device.to_path_buf());
+        Ok(())
+    }
+
+    fn datasets(&self, pool: &str) -> Result<Vec<String>> {
+        let st = self.state.lock().unwrap();
+        let prefix = format!("{pool}/");
+        Ok(st
+            .datasets
+            .keys()
+            .filter(|k| *k == pool || k.starts_with(&prefix))
+            .cloned()
+            .collect())
+    }
+
+    fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>> {
+        let st = self.state.lock().unwrap();
+        let local = st
+            .datasets
+            .get(dataset)
+            .ok_or_else(|| Error::NotFound(format!("dataset {dataset} does not exist")))?;
+        Ok(keys
+            .iter()
+            .filter_map(|k| {
+                let v = match local.get(k) {
+                    Some(v) => PropValue {
+                        value: v.clone(),
+                        source: "local".into(),
+                    },
+                    None if k.contains(':') => return None,
+                    None => PropValue {
+                        value: DEFAULTS
+                            .iter()
+                            .find(|(d, _)| d == k)
+                            .map_or("-", |(_, v)| v)
+                            .to_string(),
+                        source: "default".into(),
+                    },
+                };
+                Some((k.clone(), v))
+            })
+            .collect())
+    }
+
+    fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("create_dataset {name}"))?;
+        let pool = name.split('/').next().unwrap_or(name);
+        imported(&mut st, pool)?;
+        if st.datasets.contains_key(name) {
+            return Err(Error::Command {
+                cmd: format!("create_dataset {name}"),
+                code: Some(1),
+                stderr: "dataset already exists".into(),
+            });
+        }
+        let mut parent = String::new();
+        for part in name.split('/') {
+            if !parent.is_empty() {
+                parent.push('/');
+            }
+            parent.push_str(part);
+            st.datasets.entry(parent.clone()).or_default();
+        }
+        st.datasets.insert(name.to_string(), props.clone());
+        Ok(())
+    }
+
+    fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("set {dataset} {key}={value}"))?;
+        st.datasets
+            .get_mut(dataset)
+            .ok_or_else(|| Error::NotFound(format!("dataset {dataset} does not exist")))?
+            .insert(key.into(), value.into());
+        Ok(())
+    }
+
+    fn scrub(&self, pool: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("scrub {pool}"))?;
+        imported(&mut st, pool).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_then_datasets() {
+        let z = FakeZfs::new();
+        z.add_exported_pool("tank", 7, vec!["/dev/sdb".into()]);
+        assert_eq!(z.importable().unwrap().len(), 1);
+        z.import(7, false).unwrap();
+        assert!(z.importable().unwrap().is_empty());
+        z.create_dataset(
+            "tank/a/b",
+            &[("recordsize".into(), "1048576".into())].into(),
+        )
+        .unwrap();
+        assert_eq!(z.datasets("tank").unwrap(), ["tank", "tank/a", "tank/a/b"]);
+        let p = z
+            .properties(
+                "tank/a/b",
+                &["recordsize".into(), "atime".into(), "x:y".into()],
+            )
+            .unwrap();
+        assert_eq!(p["recordsize"].value, "1048576");
+        assert_eq!(p["atime"].source, "default");
+        assert!(!p.contains_key("x:y"));
+    }
+
+    #[test]
+    fn refuses_reused_devices() {
+        let z = FakeZfs::new();
+        z.add_exported_pool("old", 7, vec!["/dev/sdb".into()]);
+        let err = z
+            .create_pool(&CreatePool {
+                name: "new".into(),
+                vdev_type: None,
+                devices: vec!["/dev/sdb".into()],
+                spares: vec![],
+                properties: BTreeMap::new(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("another pool"));
+    }
+
+    #[test]
+    fn injected_failures_fire_once() {
+        let z = FakeZfs::new();
+        z.add_exported_pool("tank", 7, vec![]);
+        z.fail_next("import");
+        assert!(z.import(7, false).is_err());
+        assert!(z.import(7, false).is_ok());
+        assert_eq!(z.calls(), ["import 7 readonly=false"]);
+    }
+}
