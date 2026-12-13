@@ -176,10 +176,11 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
                 c.state = Some(v.trim().to_string());
             } else if t == "config:" {
                 c.in_config = true;
-            } else if c.in_config && line.starts_with('\t') {
-                if let Some(dev) = t.split_whitespace().next() {
-                    c.devices.push(dev.to_string());
-                }
+            } else if c.in_config
+                && line.starts_with('\t')
+                && let Some(dev) = t.split_whitespace().next()
+            {
+                c.devices.push(dev.to_string());
             }
         }
     }
