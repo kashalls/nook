@@ -1,6 +1,5 @@
 #!/bin/sh
 set -eu
-ls -la /boot /usr/lib/modules /usr/lib/modules/* >&2
 depmod -a "$(ls /usr/lib/modules)"
 systemd-sysusers
 systemctl enable systemd-networkd.service systemd-resolved.service \
