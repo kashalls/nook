@@ -3,7 +3,8 @@
 /mkosi.cache/
 /mkosi.tools/
 /mkosi.extra/usr/local/
-/mkosi.extra/usr/lib/systemd/system/*.service
+/mkosi.extra/usr/lib/systemd/system/tarnd.service
+/mkosi.extra/usr/lib/systemd/system/tarn-helper.service
 /mkosi.extra/usr/lib/sysusers.d/
 /mkosi.key
 /mkosi.crt

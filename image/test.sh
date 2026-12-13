@@ -1,9 +1,11 @@
 #!/bin/bash
 # Boot the image in QEMU with two blank disks, then drive it from outside with
 # tarnctl: create a mirror and a dataset, hard-reset the VM, and check the pool
-# comes back. Then power off and check the boot disk's layout: a verity /usr in
-# slot A, an empty slot B and a root partition, all created on first boot.
-# Needs qemu-system-x86, ovmf, socat, fdisk and a built tarnctl.
+# comes back. The host gets its keys from `tarnctl image prepare` and seals
+# them to an emulated TPM on first boot. Then power off and check the boot
+# disk: a verity /usr in slot A, an empty slot B and a root partition, all
+# created on first boot, and no plain copy of the server key anywhere.
+# Needs qemu-system-x86, ovmf, swtpm, socat, fdisk, jq and a built tarnctl.
 set -euo pipefail
 cd "$(dirname "$0")"
 tarnctl=$(realpath "${TARNCTL:-../target/release/tarnctl}")
@@ -11,12 +13,15 @@ work=$(mktemp -d)
 image=$work/boot.raw
 cp --sparse=always "$(ls mkosi.output/tarn_*.raw | head -1)" "$image"
 truncate -s 8G "$image"
-trap 'kill "$(cat "$work/qemu.pid" 2>/dev/null)" 2>/dev/null || true; echo "--- console:"; tail -n 200 "$work/console.log" || true' EXIT
+trap 'kill "$(cat "$work/qemu.pid" 2>/dev/null)" "$(cat "$work/swtpm.pid" 2>/dev/null)" 2>/dev/null || true; echo "--- console:"; tail -n 200 "$work/console.log" || true' EXIT
 
 export TARNCONFIG=$work/tarnconfig.yaml
 "$tarnctl" pki init -o "$work/pki" --san localhost >/dev/null
+"$tarnctl" image prepare "$image" --pki "$work/pki"
 
-cred() { printf 'io.systemd.credential.binary:%s=%s' "$1" "$(base64 -w0 "$2")"; }
+mkdir "$work/tpm"
+swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm.sock" \
+    --daemon --pid file="$work/swtpm.pid"
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$work/vars.fd"
 for i in 0 1; do truncate -s 2G "$work/d$i.img"; done
 
@@ -31,9 +36,8 @@ qemu-system-x86_64 \
     -drive if=none,id=d1,format=raw,file="$work/d1.img" \
     -device scsi-hd,drive=d1,serial=TARN1,wwn=0x5000c50000000002 \
     -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:51000-:51000 \
-    -smbios type=11,value="$(cred tarn.server.pem "$work/pki/server.pem")" \
-    -smbios type=11,value="$(cred tarn.server-key.pem "$work/pki/server-key.pem")" \
-    -smbios type=11,value="$(cred tarn.ca.pem "$work/pki/ca.pem")" \
+    -chardev socket,id=tpm,path="$work/tpm.sock" \
+    -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
     -monitor unix:"$work/monitor.sock",server,nowait \
     -serial file:"$work/console.log" -display none \
     -daemonize -pidfile "$work/qemu.pid"
@@ -72,6 +76,9 @@ grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | grep -q 'No changes'
 
 grep -q 'Finished.*systemd-veritysetup@usr.service\|Started.*systemd-veritysetup@usr.service' "$work/console.log"
+for f in tarn.ca.pem tarn.server.pem tarn.server-key.pem; do
+    grep -q "sealed $f with host+tpm2" "$work/console.log" || { echo "$f was not sealed to the TPM" >&2; exit 1; }
+done
 echo system_powerdown | socat - unix-connect:"$work/monitor.sock" >/dev/null
 for _ in $(seq 1 60); do kill -0 "$(cat "$work/qemu.pid")" 2>/dev/null || break; sleep 1; done
 sfdisk --json "$image" | jq -r '.partitiontable.partitions[] | "\(.name // "-")\t\(.type)"' | tee "$work/layout"
@@ -87,4 +94,10 @@ check "^_empty\t$usr"
 check "^_empty\t$usr_verity"
 check "^_empty\t$usr_sig"
 check "^tarn_root\t$root"
+
+# The second boot came up from the sealed credentials alone: the plain key is gone.
+if grep -aqF "$(sed -n 2p "$work/pki/server-key.pem")" "$image"; then
+    echo "the plain server key is still on the boot disk" >&2
+    exit 1
+fi
 echo "image test passed"

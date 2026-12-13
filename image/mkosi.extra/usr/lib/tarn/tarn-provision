@@ -1,0 +1,22 @@
+#!/bin/sh
+# Seal the keys `tarnctl image prepare` left on the ESP into encrypted
+# credentials for tarnd and tarn-helper, then destroy the plain copies.
+set -eu
+src=/efi/tarn/provision
+store=/etc/credstore.encrypted
+[ -d "$src" ] || exit 0
+
+# Both keys when there is a TPM: decrypting then needs this machine's TPM and
+# this installation's host key, so the disk alone is not enough.
+if systemd-analyze --quiet has-tpm2; then key=host+tpm2; else key=host; fi
+mkdir -p -m 0700 "$store"
+for f in "$src"/tarn.*; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f")
+    systemd-creds encrypt --with-key="$key" --name="$name" "$f" "$store/$name.new"
+    mv "$store/$name.new" "$store/$name"
+    echo "sealed $name with $key"
+done
+# FAT overwrites file data in place, so this leaves no readable copy on the ESP.
+shred --remove "$src"/*
+rmdir "$src" "$(dirname "$src")"
