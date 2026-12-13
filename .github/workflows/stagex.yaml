@@ -52,8 +52,8 @@ jobs:
             stagex/pins.hcl
           targets: ${{ matrix.target }}
           set: |
-            *.cache-from=type=gha,scope=stagex
-            *.cache-to=type=gha,scope=stagex,mode=max
+            *.cache-from=type=gha,scope=stagex-${{ matrix.target }}
+            *.cache-to=type=gha,scope=stagex-${{ matrix.target }},mode=max
 
   image:
     name: build, boot and update the StageX image
@@ -106,8 +106,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex
-            *.cache-to=type=gha,scope=stagex,mode=max
+            *.cache-from=type=gha,scope=stagex-erofs-utils
+            *.cache-from=type=gha,scope=stagex-linux
+            *.cache-from=type=gha,scope=stagex-systemd
+            *.cache-from=type=gha,scope=stagex-zfs
       - name: Build 0.2.0
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -122,7 +124,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex
+            *.cache-from=type=gha,scope=stagex-erofs-utils
+            *.cache-from=type=gha,scope=stagex-linux
+            *.cache-from=type=gha,scope=stagex-systemd
+            *.cache-from=type=gha,scope=stagex-zfs
       - name: Stage a tarnd that never starts
         run: |
           broken=$RUNNER_TEMP/broken
@@ -150,7 +155,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex
+            *.cache-from=type=gha,scope=stagex-erofs-utils
+            *.cache-from=type=gha,scope=stagex-linux
+            *.cache-from=type=gha,scope=stagex-systemd
+            *.cache-from=type=gha,scope=stagex-zfs
       - run: ls -lhR image/mkosi.output
       - name: Install the test tools
         run: |
