@@ -1,0 +1,196 @@
+//! The privileged half of Tarn: reads disks and drives ZFS, and answers only
+//! the fixed requests of the `tarn-host` protocol on a Unix socket. It has no
+//! network listener and no TLS; `tarnd` does that, unprivileged.
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::io;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use anyhow::Context;
+    use clap::{Parser, ValueEnum};
+    use tarn_disks::SysfsInventory;
+    use tarn_host::{Host, Local};
+    use tarn_zfs::CliZfs;
+
+    #[derive(Clone, Copy, ValueEnum)]
+    enum Backend {
+        /// Real disks from sysfs and ZFS through zpool/zfs.
+        Host,
+        /// In-memory disks and pools, for trying Tarn without touching hardware.
+        Fake,
+    }
+
+    /// The Tarn privileged helper.
+    #[derive(Parser)]
+    #[command(version)]
+    struct Args {
+        /// Where to listen.
+        #[arg(
+            long,
+            env = "TARN_HELPER_SOCKET",
+            default_value = "/run/tarn/helper.sock"
+        )]
+        socket: PathBuf,
+        /// Group allowed to connect, by name or number: the socket is made
+        /// 0660 root:<group>. Without it, only the socket's owner can connect.
+        #[arg(long)]
+        socket_group: Option<String>,
+        /// Directory for `zpool import -d`; repeat for several. Default: zpool's own search.
+        #[arg(long = "zfs-search-dir")]
+        zfs_search_dirs: Vec<PathBuf>,
+        /// Seconds a read-only zpool/zfs command may run before it is killed.
+        #[arg(long, default_value_t = tarn_zfs::QUERY_TIMEOUT.as_secs())]
+        zfs_query_timeout: u64,
+        /// Seconds a zpool/zfs command that changes pools or datasets may run before it is killed.
+        #[arg(long, default_value_t = tarn_zfs::CHANGE_TIMEOUT.as_secs())]
+        zfs_change_timeout: u64,
+        #[arg(long, default_value = "/sys", hide = true)]
+        sys_root: PathBuf,
+        #[arg(long, default_value = "/dev", hide = true)]
+        dev_root: PathBuf,
+        #[arg(long, value_enum, default_value = "host")]
+        backend: Backend,
+    }
+
+    /// The gid of `group`, given as a number or as a name in an `/etc/group` file.
+    pub(crate) fn gid_of(group: &str, etc_group: &str) -> Option<u32> {
+        if let Ok(gid) = group.parse() {
+            return Some(gid);
+        }
+        etc_group.lines().find_map(|line| {
+            let mut f = line.split(':');
+            if f.next()? != group {
+                return None;
+            }
+            f.next()?;
+            f.next()?.parse().ok()
+        })
+    }
+
+    /// Listen on `path`, readable and writable only by its owner and `gid`.
+    /// The socket is set up in a private directory and then moved into place,
+    /// so nobody can connect before its permissions are final.
+    pub(crate) fn bind(path: &Path, gid: Option<u32>) -> io::Result<UnixListener> {
+        let parent = path.parent().unwrap_or(Path::new("."));
+        let staging = parent.join(format!(".tarn-helper-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&staging);
+        DirBuilder::new().mode(0o700).create(&staging)?;
+        let result = (|| {
+            let tmp = staging.join("sock");
+            let listener = UnixListener::bind(&tmp)?;
+            let mode = if gid.is_some() { 0o660 } else { 0o600 };
+            fs::set_permissions(&tmp, Permissions::from_mode(mode))?;
+            if gid.is_some() {
+                std::os::unix::fs::chown(&tmp, None, gid)?;
+            }
+            fs::rename(&tmp, path)?;
+            Ok(listener)
+        })();
+        let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    pub fn main() -> anyhow::Result<()> {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "info".into()),
+            )
+            .init();
+        let args = Args::parse();
+
+        let gid = match &args.socket_group {
+            None => None,
+            Some(g) => {
+                let etc_group = fs::read_to_string("/etc/group").unwrap_or_default();
+                Some(gid_of(g, &etc_group).with_context(|| format!("no group named {g}"))?)
+            }
+        };
+
+        let host: Arc<dyn Host> = match args.backend {
+            Backend::Host => Arc::new(Local::new(
+                Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
+                Arc::new(
+                    CliZfs::system()
+                        .with_search_dirs(args.zfs_search_dirs.clone())
+                        .with_timeouts(
+                            Duration::from_secs(args.zfs_query_timeout),
+                            Duration::from_secs(args.zfs_change_timeout),
+                        ),
+                ),
+            )),
+            Backend::Fake => {
+                tracing::warn!("using the fake backend: no real disks or pools are touched");
+                Arc::new(Local::fake())
+            }
+        };
+
+        let listener = bind(&args.socket, gid)
+            .with_context(|| format!("listen on {}", args.socket.display()))?;
+        tracing::info!(
+            socket = %args.socket.display(),
+            version = tarn_host::VERSION,
+            "tarn-helper listening"
+        );
+        tarn_host::serve(listener, host).context("serve")?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn main() -> anyhow::Result<()> {
+    unix::main()
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("tarn-helper needs a Unix host");
+    std::process::exit(1);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixStream;
+
+    use super::unix::{bind, gid_of};
+
+    #[test]
+    fn groups_resolve_by_name_or_number() {
+        let etc = "root:x:0:\ndisk:x:6:\ntarn:x:986:\n";
+        assert_eq!(gid_of("tarn", etc), Some(986));
+        assert_eq!(gid_of("1234", etc), Some(1234));
+        assert_eq!(gid_of("nobody-here", etc), None);
+        assert_eq!(gid_of("tar", etc), None);
+    }
+
+    #[test]
+    fn the_socket_gets_its_permissions_before_it_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.sock");
+        std::fs::write(&path, "stale").unwrap();
+
+        let me = std::fs::metadata(dir.path()).unwrap().gid();
+        let _l = bind(&path, Some(me)).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o660);
+        assert_eq!(meta.gid(), me);
+        UnixStream::connect(&path).unwrap();
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no staging left"
+        );
+
+        let path = dir.path().join("private.sock");
+        let _l = bind(&path, None).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
