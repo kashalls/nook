@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use cli::{CliZfs, Output, Runner, SystemRunner};
+pub use cli::{CHANGE_TIMEOUT, CliZfs, Output, QUERY_TIMEOUT, Runner, SystemRunner};
 pub use parse::{parse_importable, parse_status};
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +27,12 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     NotFound(String),
+    #[error("{cmd} did not finish within {}s and was killed{}", after.as_secs(), if *changing { "; it may still have taken effect, so plan again to see the current state" } else { "" })]
+    Timeout {
+        cmd: String,
+        after: std::time::Duration,
+        changing: bool,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
