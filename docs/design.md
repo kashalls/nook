@@ -196,6 +196,13 @@ No shell, but no dead ends either:
 - One Prometheus endpoint from the host: pool state, vdev errors, scrub age and result, capacity, ARC stats, SMART attributes and temperature per disk (labelled by WWN, serial and bay if known), workload restarts.
 - An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling.
 - Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%.
+- `tarnctl dashboard`: a live terminal view of one host from any workstation, in the spirit of `talosctl dashboard`. It shows:
+  - version and uptime;
+  - pool health and capacity;
+  - scrub and resilver progress;
+  - per-disk state and temperature;
+  - recent events.
+  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The console status screen on the host shows a subset of the same data.
 
 ## Kubernetes integration
 
@@ -211,7 +218,7 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 | --- | --- | --- |
 | M0 | Image builds and boots; `apid`, `storaged` read-only; import an existing pool by GUID | Existing pool imports read-only and `tarnctl pool status` matches `zpool status` |
 | M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset |
-| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies | A pulled disk raises an event within a minute; scrub results are visible as metrics |
+| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `tarnctl dashboard` | A pulled disk raises an event within a minute and shows in `tarnctl dashboard`; scrub results are visible as metrics |
 | M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
 | M4 | Pool create/replace/spare with plan approval; replication image | Disk replacement end to end through the API on real hardware |
 | M5 | CSI driver, NVMe-oF image, UI | A Kubernetes cluster runs its PVCs from Tarn |
