@@ -10,6 +10,7 @@ COPY --from=stagex/core-musl . /
 COPY --from=stagex/core-busybox . /
 COPY --from=stagex/core-bzip2 . /
 COPY --from=stagex/core-curl . /
+COPY --from=stagex/core-libucontext . /
 COPY --from=stagex/core-libzstd . /
 COPY --from=stagex/core-openssl . /
 COPY --from=stagex/core-util-linux . /
