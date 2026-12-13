@@ -1,32 +1,47 @@
 //! A minimal PKI for the host API: one CA that signs the host's server
-//! certificate and client certificates. A client certificate's role is its
-//! subject organization.
+//! certificate and client certificates. Every key is ML-DSA-65 (FIPS 204), a
+//! post-quantum signature scheme. A client certificate's role is its subject
+//! organization.
 
+use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose,
+    Issuer, KeyPair, KeyUsagePurpose, PKCS_ML_DSA_65, PublicKeyData, SignatureAlgorithm,
+    SigningKey,
 };
+use rustls_pki_types::PrivatePkcs8KeyDer;
+use rustls_pki_types::pem::PemObject;
 use time::{Duration, OffsetDateTime};
 
 pub const CA_COMMON_NAME: &str = "tarn ca";
 pub const ADMIN_ORG: &str = "tarn:admin";
+pub const READ_ORG: &str = "tarn:read";
 pub const METRICS_ORG: &str = "tarn:metrics";
 
-/// What a client certificate may do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a client certificate may do. Each role can do everything the ones
+/// below it can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
-    /// The full API, including changes to disks and pools.
-    Admin,
     /// Only the metrics endpoint.
     Metrics,
+    /// Every read-only API call, including plans, but not apply.
+    Read,
+    /// The full API, including changes to disks and pools.
+    Admin,
 }
 
 impl Role {
     fn org(self) -> &'static str {
         match self {
             Role::Admin => ADMIN_ORG,
+            Role::Read => READ_ORG,
             Role::Metrics => METRICS_ORG,
         }
+    }
+
+    /// Whether this role is allowed what `needed` is allowed.
+    pub fn allows(self, needed: Role) -> bool {
+        self >= needed
     }
 }
 
@@ -40,7 +55,7 @@ pub fn role_of(cert_der: &[u8]) -> Option<Role> {
     if orgs.next().is_some() {
         return None;
     }
-    [Role::Admin, Role::Metrics]
+    [Role::Admin, Role::Read, Role::Metrics]
         .into_iter()
         .find(|r| r.org() == org)
 }
@@ -62,6 +77,8 @@ pub struct Bundle {
 pub enum Error {
     #[error("{0}")]
     Rcgen(#[from] rcgen::Error),
+    #[error("CA key: {0}")]
+    CaKey(String),
     #[error("certificate needs at least one server name")]
     NoServerNames,
 }
@@ -83,10 +100,43 @@ fn ca_params(days: u32) -> CertificateParams {
     p
 }
 
+fn new_key() -> Result<KeyPair, Error> {
+    Ok(KeyPair::generate_for(&PKCS_ML_DSA_65)?)
+}
+
+/// An ML-DSA-65 key read back from PEM, which rcgen can't do itself.
+struct MlDsaKey(PqdsaKeyPair);
+
+impl PublicKeyData for MlDsaKey {
+    fn der_bytes(&self) -> &[u8] {
+        self.0.public_key().as_ref()
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        &PKCS_ML_DSA_65
+    }
+}
+
+impl SigningKey for MlDsaKey {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let mut sig = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let len = self
+            .0
+            .sign(msg, &mut sig)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        sig.truncate(len);
+        Ok(sig)
+    }
+}
+
 /// The signer for a CA key created by [`generate`]. The issuer name is fixed, so
 /// only the key is needed to sign more certificates later.
-fn issuer(ca_key_pem: &str) -> Result<Issuer<'static, KeyPair>, Error> {
-    Ok(Issuer::new(ca_params(1), KeyPair::from_pem(ca_key_pem)?))
+fn issuer(ca_key_pem: &str) -> Result<Issuer<'static, MlDsaKey>, Error> {
+    let der = PrivatePkcs8KeyDer::from_pem_slice(ca_key_pem.as_bytes())
+        .map_err(|e| Error::CaKey(e.to_string()))?;
+    let key = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_pkcs8_der())
+        .map_err(|e| Error::CaKey(format!("not an ML-DSA-65 key: {e}")))?;
+    Ok(Issuer::new(ca_params(1), MlDsaKey(key)))
 }
 
 fn leaf(
@@ -109,7 +159,7 @@ fn leaf(
     p.extended_key_usages = vec![eku];
     p.use_authority_key_identifier_extension = true;
     validity(&mut p, days);
-    let key = KeyPair::generate()?;
+    let key = new_key()?;
     let cert = p.signed_by(&key, &issuer(ca_key_pem)?)?;
     Ok(Pem {
         cert: cert.pem(),
@@ -149,7 +199,7 @@ pub fn generate(
     ca_days: u32,
     leaf_days: u32,
 ) -> Result<Bundle, Error> {
-    let key = KeyPair::generate()?;
+    let key = new_key()?;
     let cert = ca_params(ca_days).self_signed(&key)?;
     let ca = Pem {
         cert: cert.pem(),
@@ -194,8 +244,45 @@ mod tests {
         assert_eq!(role_of(&der(&b.client.cert)), Some(Role::Admin));
         let m = issue_client(&b.ca.key, "prometheus", Role::Metrics, 30).unwrap();
         assert_eq!(role_of(&der(&m.cert)), Some(Role::Metrics));
+        let r = issue_client(&b.ca.key, "viewer", Role::Read, 30).unwrap();
+        assert_eq!(role_of(&der(&r.cert)), Some(Role::Read));
         assert_eq!(role_of(&der(&b.server.cert)), None);
         assert_eq!(role_of(&der(&b.ca.cert)), None);
         assert_eq!(role_of(b"not a certificate"), None);
+    }
+
+    #[test]
+    fn roles_are_ordered() {
+        assert!(Role::Admin.allows(Role::Read));
+        assert!(Role::Read.allows(Role::Metrics));
+        assert!(!Role::Read.allows(Role::Admin));
+        assert!(!Role::Metrics.allows(Role::Read));
+    }
+
+    #[test]
+    fn every_certificate_is_ml_dsa_65() {
+        use x509_parser::prelude::{FromDer, X509Certificate};
+        const ML_DSA_65_OID: &str = "2.16.840.1.101.3.4.3.18";
+        let b = generate(&["nas.lan".into()], "admin", 30, 30).unwrap();
+        let extra = issue_client(&b.ca.key, "viewer", Role::Read, 30).unwrap();
+        for pem in [&b.ca, &b.server, &b.client, &extra] {
+            let der = der(&pem.cert);
+            let (_, cert) = X509Certificate::from_der(&der).unwrap();
+            assert_eq!(
+                cert.signature_algorithm.algorithm.to_id_string(),
+                ML_DSA_65_OID
+            );
+            assert_eq!(
+                cert.public_key().algorithm.algorithm.to_id_string(),
+                ML_DSA_65_OID
+            );
+        }
+    }
+
+    #[test]
+    fn non_ml_dsa_ca_keys_are_refused() {
+        let ec = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let err = issue_client(&ec.serialize_pem(), "x", Role::Admin, 1).unwrap_err();
+        assert!(err.to_string().contains("not an ML-DSA-65 key"), "{err}");
     }
 }

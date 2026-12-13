@@ -29,10 +29,7 @@ pub async fn serve_api(
 ) -> Result<(), tonic::transport::Error> {
     Server::builder()
         .tls_config(tls)?
-        .add_service(tarn_api::TarnServer::with_interceptor(
-            svc,
-            tarn_api::require_admin,
-        ))
+        .add_service(tarn_api::TarnServer::new(svc))
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
         .await
 }
@@ -46,9 +43,7 @@ pub fn metrics_tls(
     key_pem: &[u8],
     client_ca_pem: &[u8],
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
-    // ring, like the API's tonic TLS; it lacks post-quantum key exchange.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(tarn_api::crypto_provider());
     let mut roots = rustls::RootCertStore::empty();
     for ca in CertificateDer::pem_slice_iter(client_ca_pem) {
         roots.add(ca?)?;
@@ -89,7 +84,7 @@ fn metrics_router(inv: Arc<dyn Inventory>, zfs: Arc<dyn Zfs>) -> axum::Router {
 }
 
 /// Serve Prometheus metrics at `/metrics` over mutual TLS until `shutdown`
-/// resolves. Clients need an admin or metrics certificate.
+/// resolves. Any client role may scrape.
 pub async fn serve_metrics(
     listener: TcpListener,
     tls: Arc<rustls::ServerConfig>,
@@ -131,8 +126,8 @@ pub async fn serve_metrics(
                 .peer_certificates()
                 .and_then(|c| c.first())
                 .and_then(|c| tarn_api::pki::role_of(c.as_ref()));
-            if !matches!(role, Some(Role::Admin | Role::Metrics)) {
-                tracing::warn!(%peer, "metrics: refused a client certificate with no metrics or admin role");
+            if !role.is_some_and(|r| r.allows(Role::Metrics)) {
+                tracing::warn!(%peer, "metrics: refused a client certificate with no role");
                 return;
             }
             let svc = hyper_util::service::TowerToHyperService::new(app);

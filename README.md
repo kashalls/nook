@@ -27,7 +27,8 @@ Not built yet: the OS image and A/B updates, workloads and dataset bindings, sha
 - Properties that can discard data, such as `volsize`, are not accepted.
 - Datasets are never destroyed. Datasets that aren't in the config are reported and left alone.
 - Plans that write to disks (wipe, create pool, add spare) need approval: the plan's hash. If the host or config changes after you plan, the hash changes and the apply is refused.
-- Every API call needs an admin client certificate signed by the host's CA. Metrics need an admin or a metrics certificate; a metrics certificate can't use the API.
+- Every connection is TLS 1.3 with post-quantum protection on both halves: key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768, so traffic recorded today can't be decrypted later by a quantum computer), and every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
+- Client certificates carry a role. `admin` can do everything; `read` can call everything except apply, including plans; `metrics` can only scrape metrics. Every role can scrape.
 - Every `zpool`/`zfs` command has a time limit (`--zfs-query-timeout`, default 60s; `--zfs-change-timeout`, default 30m), so a hung command can't hold the host's lock forever.
 
 ## Try it without hardware
@@ -67,7 +68,7 @@ curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key
   https://127.0.0.1:9273/metrics | grep tarn_pool
 ```
 
-A Prometheus scrape job for a host:
+A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
 
 ```yaml
 - job_name: tarn

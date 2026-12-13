@@ -121,7 +121,8 @@ enum PkiCmd {
         ca_key: PathBuf,
         #[arg(long)]
         name: String,
-        /// admin: the whole API. metrics: only the metrics endpoint, for Prometheus.
+        /// admin: the whole API. read: everything except apply. metrics: only the
+        /// metrics endpoint, for Prometheus.
         #[arg(long, value_enum, default_value = "admin")]
         role: Role,
         #[arg(long, short = 'o')]
@@ -136,6 +137,7 @@ enum PkiCmd {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Role {
     Admin,
+    Read,
     Metrics,
 }
 
@@ -397,6 +399,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             fs::create_dir_all(&out)?;
             let role = match role {
                 Role::Admin => pki::Role::Admin,
+                Role::Read => pki::Role::Read,
                 Role::Metrics => pki::Role::Metrics,
             };
             let pem = pki::issue_client(&key, &name, role, days)?;

@@ -19,23 +19,43 @@ pub const DEFAULT_PORT: u16 = 51000;
 
 /// Server TLS that requires every client to present a certificate signed by `client_ca_pem`.
 pub fn server_tls(cert_pem: &[u8], key_pem: &[u8], client_ca_pem: &[u8]) -> ServerTlsConfig {
+    install_crypto_provider();
     ServerTlsConfig::new()
         .identity(Identity::from_pem(cert_pem, key_pem))
         .client_ca_root(Certificate::from_pem(client_ca_pem))
         .client_auth_optional(false)
 }
 
-/// Refuse API calls from client certificates that aren't admin certificates.
-/// Use as a tonic interceptor; the TLS layer has already verified the chain.
-pub fn require_admin(req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+/// TLS for every Tarn connection: aws-lc-rs, offering only hybrid
+/// post-quantum key exchange, so a session can't be recorded now and
+/// decrypted later with a quantum computer.
+pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
+        ..aws_lc_rs::default_provider()
+    }
+}
+
+/// Make [`crypto_provider`] the process default, which tonic's TLS uses.
+fn install_crypto_provider() {
+    // Fails only when a default is already installed: by an earlier call here.
+    let _ = crypto_provider().install_default();
+}
+
+/// Refuse a call unless the client certificate's role allows `needed`. The TLS
+/// layer has already verified the certificate chain.
+pub fn authorize<T>(req: &tonic::Request<T>, needed: pki::Role) -> Result<(), tonic::Status> {
     let role = req
         .peer_certs()
         .and_then(|c| c.first().and_then(|c| pki::role_of(c.as_ref())));
     match role {
-        Some(pki::Role::Admin) => Ok(req),
-        _ => Err(tonic::Status::permission_denied(
-            "the API needs an admin client certificate",
-        )),
+        Some(r) if r.allows(needed) => Ok(()),
+        _ => Err(tonic::Status::permission_denied(match needed {
+            pki::Role::Admin => "this call needs an admin client certificate",
+            pki::Role::Read => "this call needs a read or admin client certificate",
+            pki::Role::Metrics => "this call needs a client certificate with a role",
+        })),
     }
 }
 
@@ -67,6 +87,7 @@ pub async fn connect(
     cert_pem: &[u8],
     key_pem: &[u8],
 ) -> Result<TarnClient<Channel>, tonic::transport::Error> {
+    install_crypto_provider();
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(ca_pem))
         .identity(Identity::from_pem(cert_pem, key_pem));

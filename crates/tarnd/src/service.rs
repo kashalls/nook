@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
+use tarn_api::pki::Role;
 use tarn_api::v1alpha1::{
     ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, GetConfigRequest, GetConfigResponse,
     PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, VersionRequest, VersionResponse,
@@ -37,6 +38,13 @@ fn caller<T>(req: &Request<T>) -> String {
                 .map(|c| hex::encode(&Sha256::digest(c.as_ref())[..8]))
         })
         .unwrap_or_else(|| "unauthenticated".into())
+}
+
+/// Check the caller's role, and log refusals with who was refused.
+fn allow<T>(req: &Request<T>, needed: Role) -> Result<(), Status> {
+    tarn_api::authorize(req, needed).inspect_err(|_| {
+        tracing::warn!(caller = %caller(req), ?needed, "refused: role too low");
+    })
 }
 
 fn internal(e: impl std::fmt::Display) -> Status {
@@ -77,8 +85,9 @@ fn plan_json(p: &Plan) -> String {
 impl tarn_api::Tarn for Service {
     async fn version(
         &self,
-        _: Request<VersionRequest>,
+        req: Request<VersionRequest>,
     ) -> Result<Response<VersionResponse>, Status> {
+        allow(&req, Role::Read)?;
         Ok(Response::new(VersionResponse {
             version: VERSION.into(),
             commit: COMMIT.into(),
@@ -86,7 +95,8 @@ impl tarn_api::Tarn for Service {
         }))
     }
 
-    async fn disks(&self, _: Request<DisksRequest>) -> Result<Response<DisksResponse>, Status> {
+    async fn disks(&self, req: Request<DisksRequest>) -> Result<Response<DisksResponse>, Status> {
+        allow(&req, Role::Read)?;
         let disks = self
             .blocking(|inv, zfs| {
                 let pools = zfs.pools().map_err(internal)?;
@@ -108,7 +118,8 @@ impl tarn_api::Tarn for Service {
         Ok(Response::new(DisksResponse { disks }))
     }
 
-    async fn pools(&self, _: Request<PoolsRequest>) -> Result<Response<PoolsResponse>, Status> {
+    async fn pools(&self, req: Request<PoolsRequest>) -> Result<Response<PoolsResponse>, Status> {
+        allow(&req, Role::Read)?;
         let (pools, importable) = self
             .blocking(|_, zfs| {
                 Ok((
@@ -124,6 +135,7 @@ impl tarn_api::Tarn for Service {
     }
 
     async fn plan(&self, req: Request<PlanRequest>) -> Result<Response<PlanResponse>, Status> {
+        allow(&req, Role::Read)?;
         let who = caller(&req);
         let cfg = parse(&req.get_ref().config_yaml)?;
         let _guard = self.lock.lock().await;
@@ -141,6 +153,7 @@ impl tarn_api::Tarn for Service {
     }
 
     async fn apply(&self, req: Request<ApplyRequest>) -> Result<Response<ApplyResponse>, Status> {
+        allow(&req, Role::Admin)?;
         let who = caller(&req);
         let ApplyRequest {
             config_yaml,
@@ -191,8 +204,9 @@ impl tarn_api::Tarn for Service {
 
     async fn get_config(
         &self,
-        _: Request<GetConfigRequest>,
+        req: Request<GetConfigRequest>,
     ) -> Result<Response<GetConfigResponse>, Status> {
+        allow(&req, Role::Read)?;
         let store = self.store.clone();
         let latest = tokio::task::spawn_blocking(move || store.latest())
             .await

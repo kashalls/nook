@@ -318,11 +318,19 @@ async fn scrape(
     cert: &str,
     key: &str,
 ) -> std::io::Result<String> {
+    scrape_with(tarn_api::crypto_provider(), addr, ca, cert, key).await
+}
+
+async fn scrape_with(
+    provider: rustls::crypto::CryptoProvider,
+    addr: std::net::SocketAddr,
+    ca: &str,
+    cert: &str,
+    key: &str,
+) -> std::io::Result<String> {
     use rustls_pki_types::pem::PemObject;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-    // ring, like the API's tonic TLS; it lacks post-quantum key exchange.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider);
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from_pem_slice(ca.as_bytes()).unwrap())
@@ -376,7 +384,12 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
     let ca = &pki.ca.cert;
 
     let prom = pki::issue_client(&pki.ca.key, "prometheus", pki::Role::Metrics, 30).unwrap();
-    for (who, pem) in [("metrics", &prom), ("admin", &pki.client)] {
+    let viewer = pki::issue_client(&pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    for (who, pem) in [
+        ("metrics", &prom),
+        ("read", &viewer),
+        ("admin", &pki.client),
+    ] {
         let body = scrape(addr, ca, &pem.cert, &pem.key).await.unwrap();
         assert!(body.starts_with("HTTP/1.1 200"), "{who}: {body}");
         assert!(body.contains("tarn_disk_info{disk=\"sda\""), "{body}");
@@ -407,7 +420,53 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
             "{who} must not get metrics: {r:?}"
         );
     }
+
+    // A client that offers only classical key exchange can't connect at all.
+    let classical = rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        ],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    };
+    let r = scrape_with(classical, addr, ca, &prom.cert, &prom.key).await;
+    assert!(r.is_err(), "classical key exchange must be refused: {r:?}");
     drop(tx);
+}
+
+#[tokio::test]
+async fn read_certificates_can_look_but_not_apply() {
+    let s = start().await;
+    let viewer = pki::issue_client(&s.pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    let mut c = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        viewer.cert.as_bytes(),
+        viewer.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    c.version(VersionRequest {}).await.unwrap();
+    c.disks(DisksRequest {}).await.unwrap();
+    c.pools(PoolsRequest {}).await.unwrap();
+    c.get_config(GetConfigRequest {}).await.unwrap();
+    let plan = c
+        .plan(PlanRequest {
+            config_yaml: MIRROR.into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+    let err = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: plan.hash,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
+    assert!(err.message().contains("admin"), "{err}");
 }
 
 #[tokio::test]
