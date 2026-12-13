@@ -5,6 +5,8 @@ FROM stagex/pallet-clang-meson-busybox AS build
 COPY --from=stagex/core-bash . /
 COPY --from=stagex/core-coreutils . /
 COPY --from=stagex/core-curl . /
+COPY --from=stagex/core-libucontext . /
+COPY --from=stagex/core-ncurses . /
 COPY --from=stagex/core-openssl . /
 COPY --from=stagex/core-util-linux . /
 COPY --from=stagex/core-xz . /
@@ -40,6 +42,8 @@ RUN --network=none <<-EOF
 		-Dukify=disabled \
 		-Dkernel-install=false \
 		-Dblkid=enabled \
+		-Dfdisk=enabled \
+		-Dlibmount=enabled \
 		-Dkmod=enabled \
 		-Dopenssl=enabled \
 		-Dlibcryptsetup=enabled \
