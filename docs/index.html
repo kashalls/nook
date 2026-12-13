@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tarn NAS design</title>
+<meta name="claude:search" content="Design doc for Tarn, an immutable, API-driven NAS operating system where the host owns disks and ZFS and everything else runs as containers. Covers architecture, the dataset binding model, safety, updates, recovery and milestones. Reads like an engineering RFC with an architecture diagram on a green band.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--mute:light-dark(#4a4f57,#9fb5a8);--g:#00a862;--mist:light-dark(#eafaf2,#0d2318);--rule:light-dark(#dfe6e2,#1d3a2b);--code:light-dark(#f4f7f5,#0b1d14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:860px;margin:0 auto}
+header{background:var(--g);color:#04140c}
+header h1{font:600 clamp(34px,5.5vw,52px)/1.05 "Space Grotesk",system-ui,sans-serif;margin:0 0 14px;max-width:16ch}
+header p{max-width:62ch;margin:0 0 12px;font-size:17px}
+header .st{font-weight:600}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--rule)}
+nav .scroll{display:flex;gap:6px;padding:8px max(5vw,16px);max-width:1240px;margin:0 auto}
+nav a{color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:8px;font-size:14px;white-space:nowrap}
+nav a:hover,nav a:focus-visible{background:var(--mist);outline:2px solid var(--g)}
+.fig{background:var(--mist)}
+figure{margin:0 auto;max-width:1040px}
+figure svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px;max-width:70ch}
+h2{font:600 clamp(26px,3.4vw,34px)/1.1 "Space Grotesk",system-ui,sans-serif;margin:56px 0 14px;padding-top:20px;border-top:2px solid var(--ink)}
+h3{font:600 20px/1.2 "Space Grotesk",system-ui,sans-serif;margin:32px 0 8px}
+p,li{max-width:70ch}
+strong{color:light-dark(#007a47,#3ee09a)}
+a{color:light-dark(#007a47,#3ee09a)}
+code{font:14px "JetBrains Mono",ui-monospace,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:10px;padding:16px;overflow-x:auto;margin:0}
+pre code{background:none;padding:0;overflow-wrap:normal;font-size:13.5px;line-height:1.5}
+.cb{position:relative;margin:16px 0}
+.cb button{position:absolute;top:8px;right:8px;font:600 14px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer}
+.cb button:focus-visible{outline:2px solid var(--g)}
+.scroll{overflow-x:auto}
+.tw{margin:16px 0;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+td:first-child{font-weight:600;white-space:nowrap}
+footer{color:var(--mute);font-size:14px;border-top:1px solid var(--rule)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:400;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Tarn: an immutable, container-native NAS OS</h1>
+<p class="st">Draft design. Not started; working name.</p>
+<p>The host owns only disks, ZFS and identity, behind an mTLS API with no shell. Everything else, file sharing included, runs as containers you choose. Workloads get storage only through declared dataset bindings.</p>
+<p><b>Ask:</b> build a single-node MVP (M0 to M2), dogfood it on a real raidz2 pool before any UI, and settle the build system and ZFS-shipping questions first.</p>
+</div></header>
+<nav><div class="scroll" id="toc"></div></nav>
+<section class="band fig"><figure id="arch"><p>Loading diagram…</p></figure></section>
+<main class="band"><div class="wrap" id="doc"><p>Loading the design doc…</p></div></main>
+<footer class="band"><div class="wrap">Source: docs/design.md in the tarn repo. This page renders that file.</div></footer>
+<script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
+<script>
+{
+const doc=document.getElementById('doc'),toc=document.getElementById('toc'),arch=document.getElementById('arch');
+const slug=t=>t.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function load(){
+  const [md,svg]=await Promise.all([fetch('design.md').then(r=>r.text()),fetch('architecture.svg').then(r=>r.text())]);
+  arch.innerHTML=svg+'<figcaption>Clients reach containers, except NFS, which the host serves. storaged binds datasets into each container and is the only thing that touches the pool; healthd watches disks; tarnctl drives everything through apid.</figcaption>';
+  const body=md.replace(/^# .*\n+/,'').replace(/^Status:.*\n+/m,'').replace(/^## Summary[\s\S]*?(?=^## )/m,'').replace(/^!\[.*\]\(architecture\.svg\)\n/m,'');
+  doc.innerHTML=marked.parse(body);
+  doc.querySelectorAll('table').forEach(t=>{const w=document.createElement('div');w.className='tw';t.before(w);w.append(t);if(t.rows[0].cells.length>4)t.classList.add('stack')});
+  doc.querySelectorAll('pre').forEach(p=>{const w=document.createElement('div');w.className='cb';p.before(w);w.append(p);const b=document.createElement('button');b.type='button';b.textContent='Copy';b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(p.innerText);b.textContent='Copied'}catch{b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1600)});w.prepend(b)});
+  toc.innerHTML=[...doc.querySelectorAll('h2')].map(h=>{h.id=slug(h.textContent);return `<a href="#${h.id}">${esc(h.textContent)}</a>`}).join('');
+}
+load().catch(e=>{doc.textContent='Could not load design.md: '+e.message});
+}
+</script>
+</body>
+</html>
