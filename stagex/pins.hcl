@@ -2,7 +2,17 @@
 # StageX release: sx2026.11.1
 target "_stagex" {
   contexts = {
+    "stagex/core-autoconf" = "docker-image://docker.io/stagex/core-autoconf:sx2026.11.1@sha256:43fa8b77a607e1075563f588d2a1fa99a1bb9e48500aa2867f9e4291b6fbf1ed"
+    "stagex/core-automake" = "docker-image://docker.io/stagex/core-automake:sx2026.11.1@sha256:b9e35210210569c027348a4e3bf343b2e666961cb01097ceac97e24714749477"
     "stagex/core-filesystem" = "docker-image://docker.io/stagex/core-filesystem:sx2026.11.1@sha256:da28831927652291b0fa573092fd41c8c96ca181ea224df7bff40e1833c3db13"
+    "stagex/core-libtool" = "docker-image://docker.io/stagex/core-libtool:sx2026.11.1@sha256:4740fb88e96c567450fe9b40552b353b065446dca7d200b9132bdea80c4f1222"
+    "stagex/core-linux-headers" = "docker-image://docker.io/stagex/core-linux-headers:sx2026.11.1@sha256:11712af8e0dc85c9b96248a0f8993380a5a2be61fce3d9bef9a6afedf58769fc"
+    "stagex/core-m4" = "docker-image://docker.io/stagex/core-m4:sx2026.11.1@sha256:8e0f459a44a59b038fe2e08aaf2f1d4aa466757e104ef5e6387d5bfbb20cf9d1"
+    "stagex/core-openssl" = "docker-image://docker.io/stagex/core-openssl:sx2026.11.1@sha256:ef5159f30dd8c7c69fea779e609a50b0b0f3b47021c05595ae8f5467d41bf1d2"
+    "stagex/core-perl" = "docker-image://docker.io/stagex/core-perl:sx2026.11.1@sha256:5d3031aa9cb926d40f6778fbdafe6721c2d9a2d223656946ba204c5dec0ea225"
+    "stagex/core-pkgconf" = "docker-image://docker.io/stagex/core-pkgconf:sx2026.11.1@sha256:6f39a41912b6c796949fe996ea47452d55908c84d66056290fea571075d04ce3"
+    "stagex/core-util-linux" = "docker-image://docker.io/stagex/core-util-linux:sx2026.11.1@sha256:3fb52dc65ef1c441de100512bc980bdcb5127cbd3f41e37dbff39d5743d9ab65"
     "stagex/pallet-clang-gnu-busybox" = "docker-image://docker.io/stagex/pallet-clang-gnu-busybox:sx2026.11.1@sha256:20f02219400b2b911fc687106c61090bf20879a5f74bf794c5589b7bd8acc2d2"
+    "stagex/user-json-c" = "docker-image://docker.io/stagex/user-json-c:sx2026.11.1@sha256:2fd471dbe77146a47337ca3eeb4151d98eebd92de81f4d06587fd32492f9d906"
   }
 }

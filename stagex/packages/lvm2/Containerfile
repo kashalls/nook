@@ -1,0 +1,20 @@
+# Only device-mapper (libdevmapper and dmsetup): libcryptsetup needs it.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-linux-headers . /
+ADD --checksum=sha256:42f829927d2d459f5733fcdb38a5bf2455a8b84072193092450a9c69d6596eca \
+    https://mirrors.kernel.org/sourceware/lvm2/LVM2.2.03.44.tgz /src/
+WORKDIR /src
+RUN tar -xzf LVM2.2.03.44.tgz
+WORKDIR /src/LVM2.2.03.44
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --sbindir=/usr/bin --enable-pkgconfig \
+		--disable-selinux --disable-readline --disable-blkid_wiping \
+		--disable-systemd-journal --disable-sd-notify --without-libaio \
+		--with-thin=none --with-cache=none --with-vdo=none \
+		--with-writecache=none --with-integrity=none
+	make -j "$(nproc)" device-mapper
+	make DESTDIR=/rootfs install_device-mapper
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /

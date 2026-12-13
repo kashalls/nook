@@ -1,0 +1,25 @@
+# libcryptsetup only, without the command-line tools: systemd-veritysetup
+# and systemd-repart link against it.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-pkgconf . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/user-json-c . /
+COPY --from=tarn/lvm2 . /
+ADD --checksum=sha256:4cdc4f46a6d41b856a36392a38fa302bab2a1b530e32d9fc010eb3a704f3e984 \
+    https://www.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-2.8.8.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf cryptsetup-2.8.8.tar.gz
+WORKDIR /src/cryptsetup-2.8.8
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --with-crypto_backend=openssl \
+		--disable-cryptsetup --disable-veritysetup --disable-integritysetup \
+		--disable-ssh-token --disable-external-tokens --disable-asciidoc \
+		--disable-nls --disable-udev --disable-blkid
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /
