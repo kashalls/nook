@@ -21,8 +21,10 @@ Not built yet: the OS image and A/B updates, workloads and dataset bindings, sha
 ## Safety model
 
 - Only disks named in the config are touched, matched by WWN or serial, never by `/dev/sdX`.
-- A disk with any existing signature is wiped only if `storage.wipe` names its serial, and its identity is checked again right before writing.
-- Pools are imported by GUID, never forced, never upgraded.
+- A disk that holds anything (a known signature, ZFS labels inside a partition, or any non-zero bytes at either end) is wiped only if `storage.wipe` names its serial. Its identity is checked again right before writing, and the wipe is refused if the disk or any partition on it is mounted, in a pool, or otherwise held open.
+- A disk is never claimed twice, and never if it belongs to an imported pool or to an exported pool that the same config imports. Device links are re-resolved right before `zpool create`.
+- Pools are imported by GUID, never forced, never upgraded, and without mounting their datasets.
+- Properties that can discard data, such as `volsize`, are not accepted.
 - Datasets are never destroyed. Datasets that aren't in the config are reported and left alone.
 - Plans that write to disks (wipe, create pool, add spare) need approval: the plan's hash. If the host or config changes after you plan, the hash changes and the apply is refused.
 - Every API call needs a client certificate signed by the host's CA.
@@ -98,7 +100,9 @@ cargo test --workspace
 The real-ZFS tests create file-backed pools, so they need root and the ZFS tools. They're skipped unless asked for:
 
 ```sh
-sudo env "PATH=$PATH" TARN_REAL_ZFS=1 cargo test -p tarnd --test real_zfs -- --test-threads=1
+bin=$(cargo test -p tarnd --test real_zfs --no-run --message-format=json \
+  | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
+sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1
 ```
 
 CI runs all of this, including the real-ZFS tests on an Ubuntu runner, and checks the minimum supported Rust version from `Cargo.toml`.
@@ -111,16 +115,19 @@ Pushing a `v*` tag that matches the workspace version builds:
 - `tarnd` for Linux (x86_64 and aarch64, static musl);
 - a `SHA256SUMS` file.
 
-Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. To verify a download:
+Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. Pin the verification to the release tag: pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code. To verify a download of `v0.1.0`:
 
 ```sh
 cosign verify-blob \
   --bundle tarnctl-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/kashalls/tarn/\.github/workflows/build\.yaml@' \
+  --certificate-identity https://github.com/kashalls/tarn/.github/workflows/build.yaml@refs/tags/v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   tarnctl-x86_64-unknown-linux-musl.tar.gz
 
-gh attestation verify tarnctl-x86_64-unknown-linux-musl.tar.gz --repo kashalls/tarn
+gh attestation verify tarnctl-x86_64-unknown-linux-musl.tar.gz \
+  --repo kashalls/tarn \
+  --signer-workflow kashalls/tarn/.github/workflows/build.yaml \
+  --source-ref refs/tags/v0.1.0
 ```
 
-Pull requests and pushes to `main` build, sign and verify the same artifacts, so signing is tested before a release.
+Pushes to `main` build, sign and verify the same artifacts, so signing is exercised before a release. Pull request builds are not signed.

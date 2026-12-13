@@ -79,18 +79,20 @@ jobs:
           sudo apt-get install -y zfsutils-linux
           sudo modprobe zfs
           zfs version
-      - name: Build tests
-        run: cargo test -p tarnd --test real_zfs --locked --no-run
       - name: Run as root
+        # Build as the runner user and run only the test binary as root, so that
+        # target/ stays writable for the cache.
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            TARN_REAL_ZFS=1 cargo test -p tarnd --test real_zfs --locked -- --test-threads=1 --nocapture
+          bin=$(cargo test -p tarnd --test real_zfs --locked --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
+          sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1 --nocapture
 
   build:
+    needs: [lint, test]
     uses: ./.github/workflows/build.yaml
     with:
-      # Fork pull requests get no OIDC token, so they can't sign.
-      sign: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+      # Only reviewed code on main is signed; pull request builds are not.
+      sign: ${{ github.event_name == 'push' }}
     permissions:
       contents: read
       id-token: write

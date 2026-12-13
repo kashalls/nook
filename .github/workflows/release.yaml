@@ -21,6 +21,11 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}" >&2
             exit 1
           fi
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Test
+        run: cargo test --workspace --locked
 
   build:
     needs: check
