@@ -54,7 +54,16 @@ const READ_ONLY: &[&str] = &[
 ];
 
 /// Encryption is out of scope until key management exists.
-const UNSUPPORTED: &[&str] = &["encryption", "keyformat", "keylocation", "pbkdf2iters"];
+const ENCRYPTION: &[&str] = &["encryption", "keyformat", "keylocation", "pbkdf2iters"];
+
+/// Volume properties: shrinking `volsize` discards data, and zvols aren't managed yet.
+const VOLUME: &[&str] = &["volsize", "volblocksize"];
+
+/// Values that ZFS reports under a different name than the one it accepts.
+const ALIASES: &[(&str, &str, &str)] = &[
+    ("acltype", "posixacl", "posix"),
+    ("acltype", "noacl", "off"),
+];
 
 pub fn valid_key(k: &str) -> bool {
     !k.is_empty()
@@ -67,8 +76,10 @@ pub fn valid_key(k: &str) -> bool {
 pub fn unmanaged_reason(k: &str) -> Option<String> {
     if READ_ONLY.contains(&k) {
         Some(format!("{k} is read-only"))
-    } else if UNSUPPORTED.contains(&k) {
+    } else if ENCRYPTION.contains(&k) {
         Some(format!("{k} is not supported yet (no key management)"))
+    } else if VOLUME.contains(&k) {
+        Some(format!("{k} is not supported yet (zvols are not managed)"))
     } else {
         None
     }
@@ -89,8 +100,17 @@ pub fn normalize(key: &str, value: &str) -> Result<String, String> {
         }
         return parse_size(v).map(|n| n.to_string());
     }
-    if v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("off") {
-        return Ok(v.to_ascii_lowercase());
+    if v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") {
+        return Ok("on".into());
+    }
+    if v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") {
+        return Ok("off".into());
+    }
+    if let Some((_, _, to)) = ALIASES
+        .iter()
+        .find(|(k, from, _)| *k == key && v.eq_ignore_ascii_case(from))
+    {
+        return Ok((*to).to_string());
     }
     Ok(v.to_string())
 }
@@ -163,6 +183,10 @@ mod tests {
         assert_eq!(normalize("quota", "none").unwrap(), "0");
         assert_eq!(normalize("recordsize", "1M").unwrap(), "1048576");
         assert_eq!(normalize("atime", "OFF").unwrap(), "off");
+        assert_eq!(normalize("readonly", "true").unwrap(), "on");
+        assert_eq!(normalize("readonly", "False").unwrap(), "off");
+        assert_eq!(normalize("acltype", "posixacl").unwrap(), "posix");
+        assert_eq!(normalize("acltype", "posix").unwrap(), "posix");
         assert_eq!(normalize("compression", "zstd").unwrap(), "zstd");
         assert_eq!(
             normalize("org.example:Note", " Keep Case ").unwrap(),
@@ -179,6 +203,7 @@ mod tests {
         assert!(!valid_key("Bad Key"));
         assert!(unmanaged_reason("used").is_some());
         assert!(unmanaged_reason("encryption").is_some());
+        assert!(unmanaged_reason("volsize").unwrap().contains("zvols"));
         assert!(unmanaged_reason("compression").is_none());
     }
 }

@@ -27,8 +27,8 @@ impl Errs {
 }
 
 const RESERVED_POOL_NAMES: &[&str] = &[
-    "mirror", "raidz", "raidz1", "raidz2", "raidz3", "draid", "spare", "log", "cache", "dedup",
-    "special",
+    "mirror", "raidz", "raidz1", "raidz2", "raidz3", "draid", "spare", "spares", "log", "logs",
+    "cache", "dedup", "special",
 ];
 
 const MIN_ID: u32 = 1000;
@@ -107,7 +107,14 @@ fn validate_identity(cfg: &Config, e: &mut Errs) {
 
 fn disk_key(d: &DiskRef) -> Option<String> {
     match (&d.wwn, &d.serial) {
-        (Some(w), None) => Some(format!("wwn:{}", w.to_ascii_lowercase())),
+        (Some(w), None) => {
+            let w = w.trim().to_ascii_lowercase();
+            let w = w.strip_prefix("wwn-").unwrap_or(&w);
+            let w = w
+                .strip_prefix("naa.")
+                .map_or(w.to_string(), |h| format!("0x{h}"));
+            Some(format!("wwn:{w}"))
+        }
         (None, Some(s)) => Some(format!("serial:{s}")),
         _ => None,
     }
@@ -350,7 +357,7 @@ version: v1alpha1
 storage:
   pools:
     - { name: a, mode: create, layout: stripe, disks: [ { wwn: "0xAB" } ] }
-    - { name: b, mode: create, layout: stripe, disks: [ { serial: S } ], spares: [ { wwn: "0xab" } ] }
+    - { name: b, mode: create, layout: stripe, disks: [ { serial: S } ], spares: [ { wwn: "naa.AB" } ] }
 "#,
         );
         assert!(
@@ -380,7 +387,9 @@ storage:
 
     #[test]
     fn pool_names() {
-        for bad in ["mirror", "raidz9", "c0t0", "1tank", "ta/nk", ""] {
+        for bad in [
+            "mirror", "logs", "spares", "raidz9", "c0t0", "1tank", "ta/nk", "",
+        ] {
             assert!(super::valid_pool_name(bad).is_err(), "{bad}");
         }
         for good in ["tank", "puddle", "cache2x", "my-pool.1"] {
