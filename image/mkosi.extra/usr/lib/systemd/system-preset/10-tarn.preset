@@ -1,0 +1,13 @@
+# Applied on first boot, since /etc starts empty. Only what Tarn needs runs.
+enable systemd-networkd.service
+enable systemd-networkd.socket
+enable systemd-networkd-wait-online.service
+enable systemd-resolved.service
+enable zfs-import-cache.service
+enable zfs-mount.service
+enable zfs-zed.service
+enable zfs.target
+enable zfs-import.target
+enable tarn-helper.service
+enable tarnd.service
+disable *
