@@ -131,6 +131,29 @@ impl Inventory for SysfsInventory {
     }
 
     fn wipe(&self, disk: &Disk) -> io::Result<()> {
+        let base = self.sys.join("block").join(&disk.name);
+        let mut dirs = vec![base.clone()];
+        for e in fs::read_dir(&base)?.filter_map(Result::ok) {
+            if e.path().join("partition").exists() {
+                dirs.push(e.path());
+            }
+        }
+        for dir in dirs {
+            let holders: Vec<String> = fs::read_dir(dir.join("holders"))
+                .map(|rd| {
+                    rd.filter_map(Result::ok)
+                        .filter_map(|e| e.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !holders.is_empty() {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                return Err(io::Error::other(format!(
+                    "{name} is in use by {}",
+                    holders.join(", ")
+                )));
+            }
+        }
         wipe(&disk.path, disk.size_bytes)
     }
 
@@ -279,6 +302,21 @@ mod tests {
             Some("nvme0n1")
         );
         assert_eq!(f.inv.disk_for_path(Path::new("/nonexistent/file")), None);
+    }
+
+    #[test]
+    fn wipe_refuses_disks_with_holders() {
+        let f = fixture();
+        let sda = f
+            .inv
+            .disks()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == "sda")
+            .unwrap();
+        fs::create_dir_all(f.root.join("sys/block/sda/sda1/holders/dm-0")).unwrap();
+        let err = f.inv.wipe(&sda).unwrap_err();
+        assert!(err.to_string().contains("sda1 is in use by dm-0"), "{err}");
     }
 
     #[test]

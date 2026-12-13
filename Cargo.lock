@@ -1455,6 +1455,7 @@ dependencies = [
 name = "tarn-disks"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "tempfile",
 ]

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use probe::{probe, wipe};
+pub use probe::{probe, wipe, wipe_file};
 pub use sysfs::SysfsInventory;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +57,10 @@ pub enum Signature {
     Luks,
     Ntfs,
     Swap,
+    Lvm,
+    Md,
+    /// Non-zero bytes that match no known format.
+    Other,
 }
 
 impl std::fmt::Display for Signature {
@@ -71,6 +75,9 @@ impl std::fmt::Display for Signature {
             Signature::Luks => "luks",
             Signature::Ntfs => "ntfs",
             Signature::Swap => "swap",
+            Signature::Lvm => "lvm",
+            Signature::Md => "md",
+            Signature::Other => "unrecognized data",
         };
         f.write_str(s)
     }
@@ -79,7 +86,8 @@ impl std::fmt::Display for Signature {
 pub trait Inventory: Send + Sync {
     fn disks(&self) -> io::Result<Vec<Disk>>;
     fn signatures(&self, disk: &Disk) -> io::Result<Vec<Signature>>;
-    /// Destroy partition tables, filesystem and ZFS labels at both ends of the disk.
+    /// Destroy partition tables, filesystem signatures and ZFS labels (including
+    /// those inside GPT partitions). Refuses a disk that is in use.
     fn wipe(&self, disk: &Disk) -> io::Result<()>;
     /// The kernel name of the whole disk that a device path (possibly a partition) is on.
     fn disk_for_path(&self, path: &Path) -> Option<String>;
