@@ -11,4 +11,5 @@ enable zfs-import.target
 enable tarn-provision.service
 enable tarn-helper.service
 enable tarnd.service
+enable tarn-healthy.service
 disable *

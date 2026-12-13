@@ -1,0 +1,13 @@
+#!/bin/sh
+# tarn-healthy failed. In a trial boot of a new version, mark it bad now rather
+# than spending its remaining tries, and reboot into the previous version. A
+# version that is already trusted stays up, so a dead disk can't cause a reboot loop.
+set -eu
+status=$(/usr/lib/systemd/systemd-bless-boot status 2>/dev/null || echo unknown)
+if [ "$status" = indeterminate ]; then
+    /usr/lib/systemd/systemd-bless-boot bad
+    echo "trial boot failed its health check: marked bad, rebooting into the previous version"
+    systemctl reboot
+else
+    echo "health check failed outside a trial boot (boot counting: $status): staying up"
+fi

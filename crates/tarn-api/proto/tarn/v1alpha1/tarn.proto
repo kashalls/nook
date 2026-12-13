@@ -22,6 +22,8 @@ message VersionResponse {
   string version = 1;
   string commit = 2;
   string hostname = 3;
+  // IMAGE_VERSION from os-release: the Tarn OS version running. Empty off the image.
+  string image_version = 4;
 }
 
 message DisksRequest {}

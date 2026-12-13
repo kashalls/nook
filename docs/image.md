@@ -63,13 +63,20 @@ This maps the design doc's `STATE` and `EPHEMERAL` onto a single `var`. Splittin
 
 ## Boot health gate
 
-A `tarn-healthy.service`, ordered before `boot-complete.target`, succeeds only when all of the following hold:
+Updates install their UKI with three tries (`tarn_<v>+3.efi`), and the boot counts down on each attempt. `tarn-healthy.service` runs `tarn-health` before `boot-complete.target`. The check passes only when all of the following hold within 90 seconds:
 
-- `tarn-helper` and `tarnd` are up;
+- `tarnd` is listening;
 - the ZFS module is loaded;
-- every pool in the last applied config is imported.
+- every pool in the last applied config is imported, as `tarn-helper` reports it.
 
-If it fails, the boot isn't blessed and the next boot falls back. That is the design doc's trial boot, built entirely from systemd parts.
+If the check passes, `systemd-bless-boot` renames the UKI to `tarn_<v>.efi` and that version is trusted from then on. If it fails, `tarn-unhealthy.service` acts according to the boot:
+
+- **A trial boot of a new version:** it marks the boot bad at once, rather than spending the remaining tries, and reboots. systemd-boot then starts the previous version.
+- **A version that's already trusted:** it stays up. A pool missing because a disk died must not cause a reboot loop.
+
+Boot counting still covers a version that never reaches userspace at all.
+
+Updates come from `tarn-update.service`, which runs `systemd-sysupdate update --reboot` and only starts after `boot-complete.target`. sysupdate reboots only when it installed a version newer than the running one. A version that already failed is therefore never retried: it is still the newest installed, so the next check finds nothing to install. Nothing starts `tarn-update.service` by default yet; the API will in step 5.
 
 The design doc also calls for a ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. That runs in the helper before it calls sysupdate. The new image publishes its supported feature list alongside its artifacts.
 

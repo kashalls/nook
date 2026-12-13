@@ -1,0 +1,17 @@
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=@URL@
+MatchPattern=tarn_@v.efi tarn_@v.efi.xz
+
+[Target]
+Type=regular-file
+Path=/EFI/Linux
+PathRelativeTo=boot
+MatchPattern=tarn_@v+@l-@d.efi tarn_@v+@l.efi tarn_@v.efi
+Mode=0644
+TriesLeft=3
+TriesDone=0
+InstancesMax=2

@@ -1,0 +1,16 @@
+[Unit]
+Description=Install a newer Tarn OS version and reboot into it
+Documentation=man:systemd-sysupdate(8)
+# Only update from a boot that passed its health check.
+Requires=boot-complete.target
+After=boot-complete.target systemd-bless-boot.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Reboots only when it installed a version newer than the one running, so a
+# version that already failed its trial boot is never retried.
+ExecStart=/usr/lib/systemd/systemd-sysupdate update --reboot
+
+[Install]
+WantedBy=multi-user.target
