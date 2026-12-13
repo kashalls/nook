@@ -4,7 +4,7 @@ The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs today on any Linux ho
 
 ## Proposal in one paragraph
 
-Build the image with **mkosi** on **Debian trixie**, boot it with **systemd-boot** and a signed **UKI**, keep `/usr` on a **dm-verity** partition with an A/B pair, update with **systemd-sysupdate** and roll back with **automatic boot assessment**. Use **systemd** as init, since the daemons already depend on it (credentials, sysusers, sandboxing). Build **ZFS from OpenZFS source against the image's own kernel** in the image build, and ship it as a separately signed **sysext**, so the kernel and module always move together but ZFS stays a distinct artifact. ParticleOS (systemd's own mkosi-built immutable OS) is the closest existing reference for this exact stack.
+Build the image with **mkosi** on **Debian trixie**, boot it with **systemd-boot** and a signed **UKI**, keep `/usr` on a **dm-verity** partition with an A/B pair, update with **systemd-sysupdate** and roll back with **automatic boot assessment**. Use **systemd** as init, since the daemons already depend on it (credentials, sysusers, sandboxing). Build **ZFS from OpenZFS source against the image's own kernel** in the image build and bake it into the signed `/usr`, so the kernel and module can only ever ship together. ParticleOS (systemd's own mkosi-built immutable OS) is the closest existing reference for this exact stack.
 
 ## Decisions
 
@@ -21,12 +21,12 @@ Build the image with **mkosi** on **Debian trixie**, boot it with **systemd-boot
 - Debian ships ZFS only as DKMS source in `contrib` (`zfs-dkms` 2.3.9 in trixie). Ubuntu ships prebuilt modules; Canonical's 2016 legal review concluded that this is allowed. We don't want to depend on either distribution's module: see ZFS below.
 - Debian gives us a stable kernel, systemd, containerd and Samba/NFS userland on a long support cycle, without needing anyone's prebuilt ZFS. Ubuntu is the fallback if we decide to rely on a prebuilt module after all.
 
-### ZFS: build it ourselves, ship it as a sysext
+### ZFS: build it ourselves, bake it into `/usr`
 
-- Build the latest OpenZFS release in the image build, in mkosi's build stage, against the exact kernel headers of the image. Currently that is 2.4.5, which supports Linux 4.18 to 7.3. The module and utilities then go into a `zfs` sysext image, verity-protected and signed with the same keys as the OS. That is the "separately built, separately signed extension" route from the design doc, without a DKMS build ever running on the host.
-- A sysext's `extension-release` must match the OS `ID` and `SYSEXT_LEVEL` (or `VERSION_ID`). Tie it to the exact image version, so a mismatched ZFS refuses to merge rather than loading against the wrong kernel.
-- The data pools are never on the boot device, so ZFS isn't needed in the initrd. The sysext only has to be merged before `tarn-helper` starts.
-- **Spike item:** the sysext documentation doesn't say whether modules under `/usr/lib/modules` in an extension are found by `modprobe` after the merge. Prove that in QEMU before committing to the sysext. If it fails, ZFS goes into the main `/usr` image, which is still built and signed by us.
+- Build the latest OpenZFS release (currently 2.4.5, which supports Linux 4.18 to 7.3) in mkosi's build stage, against the exact kernel headers of the image, and install the module and utilities into `/usr`. They are covered by the same verity hash and signature as the rest of the OS, and no DKMS build ever runs on the host.
+- This is what Talos does with its ZFS extension: extensions are baked into the boot image at install or upgrade time, never added on a running node. It removes the runtime module loading and version matching a sysext would need, and a kernel/ZFS mismatch can't exist.
+- The CDDL module and the GPL kernel stay separate files built from their own sources; we distribute both, as Ubuntu does. The design doc's more conservative "separate extension" route is still possible later, but it would only change how the files are packaged, not the license question.
+- The data pools are never on the boot device, so ZFS isn't needed in the initrd; it only has to load before `tarn-helper` starts.
 
 ### Init: systemd
 
@@ -56,7 +56,7 @@ Following the Discoverable Partitions Specification, so systemd finds everything
 | ESP | systemd-boot, UKIs (kernel, initrd, command line with the `usr` root hash), first-boot credentials | at install |
 | `usr` A / B | the OS: kernel modules, systemd, containerd, Tarn binaries, read-only | A at install, B by repart on first boot |
 | `usr-verity` A / B, `usr-verity-sig` A / B | dm-verity hashes and their signature | with each `usr` |
-| `var` | `/var/lib/tarn` (config generations), `/var/lib/containerd`, logs, `/var/lib/extensions` (the zfs sysext) | repart on first boot, grown to fill the disk |
+| `var` | `/var/lib/tarn` (config generations), `/var/lib/containerd`, logs | repart on first boot, grown to fill the disk |
 | root | tmpfs, populated from `/usr` | every boot |
 
 This maps the design doc's `STATE` and `EPHEMERAL` onto a single `var`. Splitting them back out is one more repart file if we want `EPHEMERAL` to be wipeable on its own.
@@ -87,7 +87,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 | Key | Signs | Used by |
 | --- | --- | --- |
 | Secure Boot (db) key | UKIs, systemd-boot | firmware |
-| Verity key | `usr` and sysext root hashes | kernel/systemd at boot and at merge |
+| Verity key | `usr` root hashes | kernel and systemd at boot |
 | Update key (GPG) | `SHA256SUMS` of each release | systemd-sysupdate |
 
 - None of these can be keyless like the CLI's Sigstore signing: firmware, verity and sysupdate each need a long-lived key. Keep them in GitHub environment secrets behind a protected `release` environment, or in a hardware token for tagged releases.
@@ -121,7 +121,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 
 ## Order of work
 
-1. Spike: a mkosi config that boots Debian with our units and an OpenZFS module built in-tree, in `mkosi vm`. Answer the three spike items: modules from a sysext, ESP credentials, and sysupdate against GitHub releases.
+1. Spike (`image/`): a mkosi config that boots Debian with our units and OpenZFS built from source, tested in QEMU in CI. Answer the two spike items: ESP credentials, and sysupdate against GitHub releases.
 2. Disk layout with verity and repart, and the `image` CI job.
 3. Provisioning: `tarnctl image prepare`.
 4. sysupdate, boot assessment and the health gate, plus the `update` CI job.
@@ -134,10 +134,9 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 - ParticleOS: https://github.com/systemd/particleos
 - systemd-sysupdate: https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html, https://www.freedesktop.org/software/systemd/man/latest/sysupdate.d.html
 - Boot assessment: https://systemd.io/AUTOMATIC_BOOT_ASSESSMENT/
-- systemd-sysext: https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html
 - systemd-repart: https://www.freedesktop.org/software/systemd/man/latest/systemd-repart.html
 - Discoverable partitions: https://uapi-group.org/specifications/specs/discoverable_partitions_specification/
 - OpenZFS releases: https://github.com/openzfs/zfs/releases
 - Debian ZFS: https://openzfs.github.io/openzfs-docs/Getting%20Started/Debian/index.html, https://packages.debian.org/trixie/zfs-dkms
 - Canonical on ZFS licensing: https://ubuntu.com/blog/zfs-licensing-and-linux
-- Talos extensions: https://github.com/siderolabs/extensions
+- Talos extensions: https://github.com/siderolabs/extensions, https://docs.siderolabs.com/talos/ (v1.14 system extensions)
