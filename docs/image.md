@@ -130,7 +130,7 @@ Still to do:
 ## CI
 
 - **`image` job:**
-  - builds with mkosi on `ubuntu-24.04`;
+  - builds with mkosi on `ubuntu-26.04`;
   - boots the image in QEMU with two extra virtual disks;
   - uses `tarnctl` from outside to create a mirror on them and a dataset;
   - reboots, and checks that the pool comes back.
