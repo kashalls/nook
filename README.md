@@ -27,7 +27,8 @@ Not built yet: the OS image and A/B updates, workloads and dataset bindings, sha
 - Properties that can discard data, such as `volsize`, are not accepted.
 - Datasets are never destroyed. Datasets that aren't in the config are reported and left alone.
 - Plans that write to disks (wipe, create pool, add spare) need approval: the plan's hash. If the host or config changes after you plan, the hash changes and the apply is refused.
-- Every API call needs a client certificate signed by the host's CA.
+- Every API call needs an admin client certificate signed by the host's CA. Metrics need an admin or a metrics certificate; a metrics certificate can't use the API.
+- Every `zpool`/`zfs` command has a time limit (`--zfs-query-timeout`, default 60s; `--zfs-change-timeout`, default 30m), so a hung command can't hold the host's lock forever.
 
 ## Try it without hardware
 
@@ -59,7 +60,24 @@ tarnctl plan -f tarn.yaml
 tarnctl apply -f tarn.yaml                    # refused: prints the hash to approve
 tarnctl apply -f tarn.yaml --approve <hash>
 tarnctl pools
-curl -s localhost:9273/metrics | grep tarn_pool
+
+# Metrics need a client certificate too; issue one that can only scrape.
+tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom
+curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key.pem \
+  https://127.0.0.1:9273/metrics | grep tarn_pool
+```
+
+A Prometheus scrape job for a host:
+
+```yaml
+- job_name: tarn
+  scheme: https
+  tls_config:
+    ca_file: /etc/prometheus/tarn/ca.pem
+    cert_file: /etc/prometheus/tarn/prometheus.pem
+    key_file: /etc/prometheus/tarn/prometheus-key.pem
+  static_configs:
+    - targets: ["nas.lan:9273"]
 ```
 
 `tarnctl apply` exits with 2 when the plan is blocked and 3 when it needs approval.

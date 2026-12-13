@@ -312,30 +312,116 @@ async fn invalid_config_is_invalid_argument() {
     );
 }
 
+async fn scrape(
+    addr: std::net::SocketAddr,
+    ca: &str,
+    cert: &str,
+    key: &str,
+) -> std::io::Result<String> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    // ring, like the API's tonic TLS; it lacks post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(ca.as_bytes()).unwrap())
+        .unwrap();
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots);
+    let cfg = if cert.is_empty() {
+        builder.with_no_client_auth()
+    } else {
+        builder
+            .with_client_auth_cert(
+                vec![CertificateDer::from_pem_slice(cert.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap(),
+            )
+            .unwrap()
+    };
+    let tcp = tokio::net::TcpStream::connect(addr).await?;
+    let mut conn = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await?;
+    conn.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut body = String::new();
+    conn.read_to_string(&mut body).await?;
+    Ok(body)
+}
+
 #[tokio::test]
-async fn metrics_endpoint() {
+async fn metrics_need_a_metrics_or_admin_certificate() {
+    let pki = pki::generate(&["localhost".into()], "admin", 30, 30).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let tls = tarnd::metrics_tls(
+        pki.server.cert.as_bytes(),
+        pki.server.key.as_bytes(),
+        pki.ca.cert.as_bytes(),
+    )
+    .unwrap();
     let (tx, rx) = oneshot::channel::<()>();
     tokio::spawn(tarnd::serve_metrics(
         listener,
+        tls,
         inventory(),
         Arc::new(FakeZfs::new()),
         async {
             let _ = rx.await;
         },
     ));
-    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
-    conn.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut body = String::new();
-    conn.read_to_string(&mut body).await.unwrap();
-    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
-    assert!(body.contains("tarn_disk_info{disk=\"sda\""), "{body}");
-    assert!(
-        body.contains("tarn_collector_error{source=\"zfs\"} 0"),
-        "{body}"
-    );
+    let ca = &pki.ca.cert;
+
+    let prom = pki::issue_client(&pki.ca.key, "prometheus", pki::Role::Metrics, 30).unwrap();
+    for (who, pem) in [("metrics", &prom), ("admin", &pki.client)] {
+        let body = scrape(addr, ca, &pem.cert, &pem.key).await.unwrap();
+        assert!(body.starts_with("HTTP/1.1 200"), "{who}: {body}");
+        assert!(body.contains("tarn_disk_info{disk=\"sda\""), "{body}");
+        assert!(
+            body.contains("tarn_collector_error{source=\"zfs\"} 0"),
+            "{body}"
+        );
+    }
+
+    let other = pki::generate(&["localhost".into()], "intruder", 30, 30).unwrap();
+    let refused = [
+        ("no certificate", String::new(), String::new()),
+        (
+            "another CA",
+            other.client.cert.clone(),
+            other.client.key.clone(),
+        ),
+        (
+            "server certificate",
+            pki.server.cert.clone(),
+            pki.server.key.clone(),
+        ),
+    ];
+    for (who, cert, key) in refused {
+        let r = scrape(addr, ca, &cert, &key).await;
+        assert!(
+            !r.as_deref().is_ok_and(|b| b.contains("tarn_")),
+            "{who} must not get metrics: {r:?}"
+        );
+    }
     drop(tx);
+}
+
+#[tokio::test]
+async fn metrics_certificates_cannot_use_the_api() {
+    let s = start().await;
+    let prom = pki::issue_client(&s.pki.ca.key, "prometheus", pki::Role::Metrics, 30).unwrap();
+    let mut c = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        prom.cert.as_bytes(),
+        prom.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let err = c.version(VersionRequest {}).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
 }

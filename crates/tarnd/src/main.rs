@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
@@ -28,7 +29,8 @@ struct Args {
     /// Address for the mTLS API.
     #[arg(long, env = "TARN_LISTEN", default_value = "[::]:51000")]
     listen: SocketAddr,
-    /// Address for plain-HTTP Prometheus metrics.
+    /// Address for Prometheus metrics, served over mutual TLS: scrapers need an
+    /// admin or metrics client certificate from the same CA as the API.
     #[arg(long, env = "TARN_METRICS_LISTEN", default_value = "[::]:9273")]
     metrics_listen: SocketAddr,
     /// Server certificate (PEM).
@@ -46,6 +48,12 @@ struct Args {
     /// Directory for `zpool import -d`; repeat for several. Default: zpool's own search.
     #[arg(long = "zfs-search-dir")]
     zfs_search_dirs: Vec<PathBuf>,
+    /// Seconds a read-only zpool/zfs command may run before it is killed.
+    #[arg(long, env = "TARN_ZFS_QUERY_TIMEOUT", default_value_t = tarn_zfs::QUERY_TIMEOUT.as_secs())]
+    zfs_query_timeout: u64,
+    /// Seconds a zpool/zfs command that changes pools or datasets may run before it is killed.
+    #[arg(long, env = "TARN_ZFS_CHANGE_TIMEOUT", default_value_t = tarn_zfs::CHANGE_TIMEOUT.as_secs())]
+    zfs_change_timeout: u64,
     #[arg(long, default_value = "/sys", hide = true)]
     sys_root: PathBuf,
     #[arg(long, default_value = "/dev", hide = true)]
@@ -112,16 +120,25 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-    let tls = tarn_api::server_tls(
-        &read(&args.tls_cert)?,
-        &read(&args.tls_key)?,
-        &read(&args.client_ca)?,
+    let (cert, key, ca) = (
+        read(&args.tls_cert)?,
+        read(&args.tls_key)?,
+        read(&args.client_ca)?,
     );
+    let tls = tarn_api::server_tls(&cert, &key, &ca);
+    let metrics_tls = tarnd::metrics_tls(&cert, &key, &ca).context("metrics TLS")?;
 
     let (inv, zfs): (Arc<dyn Inventory>, Arc<dyn Zfs>) = match args.backend {
         Backend::Host => (
             Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
-            Arc::new(CliZfs::system().with_search_dirs(args.zfs_search_dirs.clone())),
+            Arc::new(
+                CliZfs::system()
+                    .with_search_dirs(args.zfs_search_dirs.clone())
+                    .with_timeouts(
+                        Duration::from_secs(args.zfs_query_timeout),
+                        Duration::from_secs(args.zfs_change_timeout),
+                    ),
+            ),
         ),
         Backend::Fake => {
             tracing::warn!("using the fake backend: no real disks or pools are touched");
@@ -160,7 +177,13 @@ async fn main() -> anyhow::Result<()> {
         hostname: hostname(),
         lock: Arc::default(),
     };
-    let metrics_task = tokio::spawn(tarnd::serve_metrics(metrics, inv, zfs, wait(rx.clone())));
+    let metrics_task = tokio::spawn(tarnd::serve_metrics(
+        metrics,
+        metrics_tls,
+        inv,
+        zfs,
+        wait(rx.clone()),
+    ));
     tarnd::serve_api(api, tls, svc, wait(rx)).await?;
     metrics_task.await??;
     Ok(())

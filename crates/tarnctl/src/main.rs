@@ -115,12 +115,15 @@ enum PkiCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Issue another admin client certificate from an existing CA key.
+    /// Issue another client certificate from an existing CA key.
     Client {
         #[arg(long)]
         ca_key: PathBuf,
         #[arg(long)]
         name: String,
+        /// admin: the whole API. metrics: only the metrics endpoint, for Prometheus.
+        #[arg(long, value_enum, default_value = "admin")]
+        role: Role,
         #[arg(long, short = 'o')]
         out: PathBuf,
         #[arg(long, default_value_t = 825)]
@@ -128,6 +131,12 @@ enum PkiCmd {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Role {
+    Admin,
+    Metrics,
 }
 
 /// Exit codes beyond 0 (success) and 1 (error).
@@ -375,6 +384,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::Pki(PkiCmd::Client {
             ca_key,
             name,
+            role,
             out,
             days,
             force,
@@ -385,7 +395,11 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             let key = fs::read_to_string(&ca_key)
                 .with_context(|| format!("read {}", ca_key.display()))?;
             fs::create_dir_all(&out)?;
-            let pem = pki::issue_client(&key, &name, days)?;
+            let role = match role {
+                Role::Admin => pki::Role::Admin,
+                Role::Metrics => pki::Role::Metrics,
+            };
+            let pem = pki::issue_client(&key, &name, role, days)?;
             let (c, k) = write_pem(&out, &name, &pem, force)?;
             println!("Wrote {} and {}", c.display(), k.display());
         }

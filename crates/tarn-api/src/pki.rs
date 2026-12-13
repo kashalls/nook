@@ -1,5 +1,6 @@
 //! A minimal PKI for the host API: one CA that signs the host's server
-//! certificate and admin client certificates.
+//! certificate and client certificates. A client certificate's role is its
+//! subject organization.
 
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -8,8 +9,41 @@ use rcgen::{
 use time::{Duration, OffsetDateTime};
 
 pub const CA_COMMON_NAME: &str = "tarn ca";
-/// Organization carried by admin client certificates, for future role checks.
 pub const ADMIN_ORG: &str = "tarn:admin";
+pub const METRICS_ORG: &str = "tarn:metrics";
+
+/// What a client certificate may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The full API, including changes to disks and pools.
+    Admin,
+    /// Only the metrics endpoint.
+    Metrics,
+}
+
+impl Role {
+    fn org(self) -> &'static str {
+        match self {
+            Role::Admin => ADMIN_ORG,
+            Role::Metrics => METRICS_ORG,
+        }
+    }
+}
+
+/// The role of a client certificate (DER), from its subject organization.
+/// Only meaningful once the certificate has been verified against the CA.
+pub fn role_of(cert_der: &[u8]) -> Option<Role> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let (_, cert) = X509Certificate::from_der(cert_der).ok()?;
+    let mut orgs = cert.subject().iter_organization();
+    let org = orgs.next()?.as_str().ok()?;
+    if orgs.next().is_some() {
+        return None;
+    }
+    [Role::Admin, Role::Metrics]
+        .into_iter()
+        .find(|r| r.org() == org)
+}
 
 #[derive(Debug, Clone)]
 pub struct Pem {
@@ -96,13 +130,13 @@ pub fn issue_server(ca_key_pem: &str, names: &[String], days: u32) -> Result<Pem
     )
 }
 
-/// Sign an admin client certificate.
-pub fn issue_client(ca_key_pem: &str, name: &str, days: u32) -> Result<Pem, Error> {
+/// Sign a client certificate for `role`.
+pub fn issue_client(ca_key_pem: &str, name: &str, role: Role, days: u32) -> Result<Pem, Error> {
     leaf(
         name,
         Vec::new(),
         ExtendedKeyUsagePurpose::ClientAuth,
-        Some(ADMIN_ORG),
+        Some(role.org()),
         days,
         ca_key_pem,
     )
@@ -123,7 +157,7 @@ pub fn generate(
     };
     Ok(Bundle {
         server: issue_server(&ca.key, server_names, leaf_days)?,
-        client: issue_client(&ca.key, client_name, leaf_days)?,
+        client: issue_client(&ca.key, client_name, Role::Admin, leaf_days)?,
         ca,
     })
 }
@@ -144,5 +178,24 @@ mod tests {
             issue_server(&b.ca.key, &[], 1),
             Err(Error::NoServerNames)
         ));
+    }
+
+    fn der(pem: &str) -> Vec<u8> {
+        use rustls_pki_types::CertificateDer;
+        use rustls_pki_types::pem::PemObject;
+        CertificateDer::from_pem_slice(pem.as_bytes())
+            .unwrap()
+            .to_vec()
+    }
+
+    #[test]
+    fn roles_come_from_the_subject_organization() {
+        let b = generate(&["nas.lan".into()], "admin", 30, 30).unwrap();
+        assert_eq!(role_of(&der(&b.client.cert)), Some(Role::Admin));
+        let m = issue_client(&b.ca.key, "prometheus", Role::Metrics, 30).unwrap();
+        assert_eq!(role_of(&der(&m.cert)), Some(Role::Metrics));
+        assert_eq!(role_of(&der(&b.server.cert)), None);
+        assert_eq!(role_of(&der(&b.ca.cert)), None);
+        assert_eq!(role_of(b"not a certificate"), None);
     }
 }

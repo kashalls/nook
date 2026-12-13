@@ -25,6 +25,20 @@ pub fn server_tls(cert_pem: &[u8], key_pem: &[u8], client_ca_pem: &[u8]) -> Serv
         .client_auth_optional(false)
 }
 
+/// Refuse API calls from client certificates that aren't admin certificates.
+/// Use as a tonic interceptor; the TLS layer has already verified the chain.
+pub fn require_admin(req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+    let role = req
+        .peer_certs()
+        .and_then(|c| c.first().and_then(|c| pki::role_of(c.as_ref())));
+    match role {
+        Some(pki::Role::Admin) => Ok(req),
+        _ => Err(tonic::Status::permission_denied(
+            "the API needs an admin client certificate",
+        )),
+    }
+}
+
 /// `host`, `host:port` or a full `https://` URL, with the default port filled in.
 pub fn endpoint_url(endpoint: &str) -> String {
     if endpoint.contains("://") {
