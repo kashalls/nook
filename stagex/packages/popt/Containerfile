@@ -1,0 +1,14 @@
+FROM stagex/pallet-clang-gnu-busybox AS build
+ADD --checksum=sha256:c25a4838fc8e4c1c8aacb8bd620edb3084a3d63bf8987fdad3ca2758c63240f9 \
+    https://ftp.osuosl.org/pub/rpm/popt/releases/popt-1.x/popt-1.19.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf popt-1.19.tar.gz
+WORKDIR /src/popt-1.19
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --disable-static --disable-nls
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /

@@ -7,6 +7,7 @@ COPY --from=stagex/core-openssl . /
 COPY --from=stagex/core-util-linux . /
 COPY --from=stagex/user-json-c . /
 COPY --from=tarn/lvm2 . /
+COPY --from=tarn/popt . /
 ADD --checksum=sha256:4cdc4f46a6d41b856a36392a38fa302bab2a1b530e32d9fc010eb3a704f3e984 \
     https://www.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-2.8.8.tar.gz /src/
 WORKDIR /src

@@ -1,0 +1,55 @@
+# The kernel and the OpenZFS modules, built and signed together.
+#
+# base.config is StageX's linux-server config (user-linux-server
+# sx2026.11.1, /linux.config). tarn.config adds loadable modules, signed
+# with the module_key secret (a PEM private key and its certificate) and
+# enforced, lockdown, erofs and dm-verity root hash signatures.
+#
+# The ZFS modules are built in the same step as the kernel: the key is a
+# secret, which the build cache doesn't track, so building them apart
+# could pair a cached kernel with modules signed by a different key.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-bc . /
+COPY --from=stagex/core-bison . /
+COPY --from=stagex/core-flex . /
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-perl . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-elfutils . /
+COPY --from=stagex/user-kmod . /
+ADD --checksum=sha256:5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c \
+    https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz /src/
+ADD --checksum=sha256:d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec \
+    https://github.com/openzfs/zfs/releases/download/zfs-2.4.5/zfs-2.4.5.tar.gz /src/
+WORKDIR /src
+RUN tar -xJf linux-6.18.67.tar.xz && tar -xzf zfs-2.4.5.tar.gz
+COPY base.config tarn.config /src/linux-6.18.67/
+WORKDIR /src/linux-6.18.67
+ENV LLVM=1 \
+    KBUILD_BUILD_TIMESTAMP=@1 \
+    KBUILD_BUILD_USER=tarn \
+    KBUILD_BUILD_HOST=tarn \
+    SOURCE_DATE_EPOCH=1
+RUN --network=none --mount=type=secret,id=module_key,required=true <<-EOF
+	set -eux
+	scripts/kconfig/merge_config.sh -m base.config tarn.config
+	make olddefconfig
+	while IFS= read -r line; do
+		grep -qxF "$line" .config || { echo "not in .config: $line" >&2; exit 1; }
+	done < tarn.config
+	make -j "$(nproc)" bzImage modules
+	kver=$(make -s kernelrelease)
+	make INSTALL_MOD_PATH=/rootfs/usr modules_install
+	install -D -m 0644 arch/x86/boot/bzImage "/rootfs/usr/lib/modules/$kver/vmlinuz"
+	install -m 0644 .config "/rootfs/usr/lib/modules/$kver/config"
+
+	cd /src/zfs-2.4.5
+	./configure --with-config=kernel KERNEL_LLVM=1 \
+		--with-linux=/src/linux-6.18.67 --with-linux-obj=/src/linux-6.18.67
+	make -j "$(nproc)" -C module
+	make -C module INSTALL_MOD_PATH=/rootfs/usr modules_install
+	depmod -b /rootfs/usr "$kver"
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs /
