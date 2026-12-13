@@ -1,0 +1,14 @@
+FROM stagex/pallet-clang-gnu-busybox AS build
+ADD --checksum=sha256:8839959bfcc7a0f4c609d8e4f53f1c67ae33de23775ec35beb39ff15adf11920 \
+    https://downloads.sourceforge.net/project/libtirpc/libtirpc/1.3.8/libtirpc-1.3.8.tar.bz2 /src/
+WORKDIR /src
+RUN tar -xjf libtirpc-1.3.8.tar.bz2
+WORKDIR /src/libtirpc-1.3.8
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --sysconfdir=/etc --disable-gssapi --disable-static
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /
