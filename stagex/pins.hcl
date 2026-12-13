@@ -20,6 +20,7 @@ target "_stagex" {
     "stagex/core-linux-headers" = "docker-image://docker.io/stagex/core-linux-headers:sx2026.11.1@sha256:11712af8e0dc85c9b96248a0f8993380a5a2be61fce3d9bef9a6afedf58769fc"
     "stagex/core-m4" = "docker-image://docker.io/stagex/core-m4:sx2026.11.1@sha256:8e0f459a44a59b038fe2e08aaf2f1d4aa466757e104ef5e6387d5bfbb20cf9d1"
     "stagex/core-musl" = "docker-image://docker.io/stagex/core-musl:sx2026.11.1@sha256:94f77e4b1841987a42efce52aac54dbf230c152cb55c62da1967189a2705df89"
+    "stagex/core-ncurses" = "docker-image://docker.io/stagex/core-ncurses:sx2026.11.1@sha256:75ff2773ec899b83185e6050d9bf5c80d54459531d708adca8dbab9f6189cb2f"
     "stagex/core-openssl" = "docker-image://docker.io/stagex/core-openssl:sx2026.11.1@sha256:ef5159f30dd8c7c69fea779e609a50b0b0f3b47021c05595ae8f5467d41bf1d2"
     "stagex/core-perl" = "docker-image://docker.io/stagex/core-perl:sx2026.11.1@sha256:5d3031aa9cb926d40f6778fbdafe6721c2d9a2d223656946ba204c5dec0ea225"
     "stagex/core-pkgconf" = "docker-image://docker.io/stagex/core-pkgconf:sx2026.11.1@sha256:6f39a41912b6c796949fe996ea47452d55908c84d66056290fea571075d04ce3"
