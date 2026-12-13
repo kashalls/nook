@@ -7,10 +7,8 @@ use tarn_api::v1alpha1::{
     PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, VersionRequest, VersionResponse,
 };
 use tarn_config::Config;
-use tarn_disks::Inventory;
-use tarn_plan::{ApplyError, Plan};
-use tarn_zfs::Zfs;
-use tokio::sync::Mutex;
+use tarn_host::{ErrorKind, Host, HostError};
+use tarn_plan::Plan;
 use tonic::{Request, Response, Status};
 
 use crate::store::Store;
@@ -22,12 +20,9 @@ pub const COMMIT: &str = match option_env!("TARN_COMMIT") {
 };
 
 pub struct Service {
-    pub inv: Arc<dyn Inventory>,
-    pub zfs: Arc<dyn Zfs>,
+    pub host: Arc<dyn Host>,
     pub store: Arc<Store>,
     pub hostname: String,
-    /// Serializes plan and apply so an apply always acts on the state it observed.
-    pub lock: Arc<Mutex<()>>,
 }
 
 /// Who made a request: a short fingerprint of the client certificate.
@@ -51,25 +46,27 @@ fn internal(e: impl std::fmt::Display) -> Status {
     Status::internal(e.to_string())
 }
 
+fn status(e: HostError) -> Status {
+    match e.kind {
+        ErrorKind::Invalid => Status::invalid_argument(e.message),
+        ErrorKind::Unavailable => Status::unavailable(e.message),
+        ErrorKind::Precondition => Status::failed_precondition(e.message),
+        ErrorKind::Aborted => Status::aborted(e.message),
+        ErrorKind::Internal => Status::internal(e.message),
+    }
+}
+
 impl Service {
     async fn blocking<T, F>(&self, f: F) -> Result<T, Status>
     where
-        F: FnOnce(Arc<dyn Inventory>, Arc<dyn Zfs>) -> Result<T, Status> + Send + 'static,
+        F: FnOnce(&dyn Host) -> Result<T, HostError> + Send + 'static,
         T: Send + 'static,
     {
-        let (inv, zfs) = (self.inv.clone(), self.zfs.clone());
-        tokio::task::spawn_blocking(move || f(inv, zfs))
+        let host = self.host.clone();
+        tokio::task::spawn_blocking(move || f(host.as_ref()))
             .await
             .map_err(internal)?
-    }
-
-    async fn plan_for(&self, cfg: Config) -> Result<Plan, Status> {
-        self.blocking(move |inv, zfs| {
-            let obs = tarn_plan::observe(&cfg, inv.as_ref(), zfs.as_ref())
-                .map_err(|e| Status::unavailable(format!("observe host: {e}")))?;
-            Ok(tarn_plan::plan(&cfg, &obs))
-        })
-        .await
+            .map_err(status)
     }
 }
 
@@ -98,39 +95,20 @@ impl tarn_api::Tarn for Service {
     async fn disks(&self, req: Request<DisksRequest>) -> Result<Response<DisksResponse>, Status> {
         allow(&req, Role::Read)?;
         let disks = self
-            .blocking(|inv, zfs| {
-                let pools = zfs.pools().map_err(internal)?;
-                let mut members = std::collections::BTreeMap::new();
-                for p in &pools {
-                    for path in p.status.device_paths() {
-                        if let Some(d) = inv.disk_for_path(std::path::Path::new(path)) {
-                            members.insert(d, p.name.clone());
-                        }
-                    }
-                }
-                let disks = inv.disks().map_err(internal)?;
-                Ok(disks
-                    .iter()
-                    .map(|d| tarn_api::disk(d, members.get(&d.name).map(String::as_str)))
-                    .collect())
-            })
-            .await?;
+            .blocking(|h| h.disks())
+            .await?
+            .iter()
+            .map(|d| tarn_api::disk(&d.disk, d.member_of.as_deref()))
+            .collect();
         Ok(Response::new(DisksResponse { disks }))
     }
 
     async fn pools(&self, req: Request<PoolsRequest>) -> Result<Response<PoolsResponse>, Status> {
         allow(&req, Role::Read)?;
-        let (pools, importable) = self
-            .blocking(|_, zfs| {
-                Ok((
-                    zfs.pools().map_err(internal)?,
-                    zfs.importable().map_err(internal)?,
-                ))
-            })
-            .await?;
+        let p = self.blocking(|h| h.pools()).await?;
         Ok(Response::new(PoolsResponse {
-            pools: pools.iter().map(tarn_api::pool).collect(),
-            importable: importable.iter().map(tarn_api::importable).collect(),
+            pools: p.pools.iter().map(tarn_api::pool).collect(),
+            importable: p.importable.iter().map(tarn_api::importable).collect(),
         }))
     }
 
@@ -138,8 +116,7 @@ impl tarn_api::Tarn for Service {
         allow(&req, Role::Read)?;
         let who = caller(&req);
         let cfg = parse(&req.get_ref().config_yaml)?;
-        let _guard = self.lock.lock().await;
-        let plan = self.plan_for(cfg).await?;
+        let plan = self.blocking(move |h| h.plan(&cfg)).await?;
         tracing::info!(
             caller = %who,
             plan = %plan.hash,
@@ -162,44 +139,35 @@ impl tarn_api::Tarn for Service {
         let cfg = parse(&config_yaml)?;
         let approval = (!approval.is_empty()).then_some(approval);
 
-        let _guard = self.lock.lock().await;
-        let plan = self.plan_for(cfg.clone()).await?;
-        let hash = plan.hash.clone();
-        let p = plan.clone();
+        let (c, w) = (cfg.clone(), who.clone());
         let result = self
-            .blocking(move |inv, zfs| {
-                Ok(tarn_plan::apply(
-                    &p,
-                    approval.as_deref(),
-                    inv.as_ref(),
-                    zfs.as_ref(),
-                ))
-            })
-            .await?;
-
-        match result {
-            Ok(n) => {
-                let store = self.store.clone();
-                let yaml = cfg.to_yaml();
-                let generation = tokio::task::spawn_blocking(move || store.save(&yaml))
-                    .await
-                    .map_err(internal)?
-                    .map_err(|e| internal(format!("plan applied but saving config failed: {e}")))?;
-                tracing::info!(caller = %who, plan = %hash, steps = n, generation, "apply succeeded");
-                Ok(Response::new(ApplyResponse {
-                    plan_json: plan_json(&plan),
-                    steps_run: u32::try_from(n).unwrap_or(u32::MAX),
-                    generation,
-                }))
-            }
+            .blocking(move |h| h.apply(&c, approval.as_deref(), &w))
+            .await;
+        let applied = match result {
+            Ok(a) => a,
             Err(e) => {
-                tracing::warn!(caller = %who, plan = %hash, error = %e, "apply refused or failed");
-                Err(match e {
-                    ApplyError::StepFailed { .. } => Status::aborted(e.to_string()),
-                    _ => Status::failed_precondition(e.to_string()),
-                })
+                tracing::warn!(caller = %who, error = %e.message(), "apply refused or failed");
+                return Err(e);
             }
-        }
+        };
+        let store = self.store.clone();
+        let yaml = cfg.to_yaml();
+        let generation = tokio::task::spawn_blocking(move || store.save(&yaml))
+            .await
+            .map_err(internal)?
+            .map_err(|e| internal(format!("plan applied but saving config failed: {e}")))?;
+        tracing::info!(
+            caller = %who,
+            plan = %applied.plan.hash,
+            steps = applied.steps_run,
+            generation,
+            "apply succeeded"
+        );
+        Ok(Response::new(ApplyResponse {
+            plan_json: plan_json(&applied.plan),
+            steps_run: u32::try_from(applied.steps_run).unwrap_or(u32::MAX),
+            generation,
+        }))
     }
 
     async fn get_config(

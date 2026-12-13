@@ -1522,6 +1522,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarn-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "tarn-disks",
+ "tarn-host",
+ "tarn-zfs",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "tarn-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tarn-config",
+ "tarn-disks",
+ "tarn-plan",
+ "tarn-zfs",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "tarn-plan"
 version = "0.1.0"
 dependencies = [
@@ -1557,6 +1586,7 @@ dependencies = [
  "tarn-api",
  "tarn-config",
  "tarn-disks",
+ "tarn-host",
  "tarn-plan",
  "tarn-zfs",
  "tarnd",
@@ -1581,6 +1611,7 @@ dependencies = [
  "tarn-api",
  "tarn-config",
  "tarn-disks",
+ "tarn-host",
  "tarn-plan",
  "tarn-zfs",
  "tempfile",

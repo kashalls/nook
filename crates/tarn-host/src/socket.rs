@@ -1,0 +1,250 @@
+//! The helper protocol: one JSON request per connection, answered with one
+//! JSON `Result`, each on a single line.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tarn_config::Config;
+use tarn_plan::Plan;
+
+use crate::{Applied, DiskInfo, ErrorKind, Host, HostError, PoolsInfo};
+
+/// Longest request the helper reads. Configs are small; this bounds what a
+/// misbehaving client can make the helper buffer.
+pub const MAX_REQUEST: u64 = 1 << 20;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Request {
+    Disks {},
+    Pools {},
+    Plan {
+        config: Config,
+    },
+    Apply {
+        config: Config,
+        approval: Option<String>,
+        caller: String,
+    },
+    Metrics {},
+}
+
+fn reply<T: Serialize>(r: Result<T, HostError>) -> String {
+    serde_json::to_string(&r).unwrap_or_else(|e| {
+        serde_json::to_string(&Err::<(), _>(HostError::new(ErrorKind::Internal, e)))
+            .expect("an error always serializes")
+    })
+}
+
+fn validated(cfg: Config) -> Result<Config, HostError> {
+    cfg.validated()
+        .map_err(|e| HostError::new(ErrorKind::Invalid, e))
+}
+
+fn dispatch(line: &str, host: &dyn Host) -> String {
+    let req = match serde_json::from_str::<Request>(line) {
+        Ok(r) => r,
+        Err(e) => {
+            return reply::<()>(Err(HostError::new(
+                ErrorKind::Invalid,
+                format!("bad request: {e}"),
+            )));
+        }
+    };
+    match req {
+        Request::Disks {} => reply(host.disks()),
+        Request::Pools {} => reply(host.pools()),
+        Request::Plan { config } => reply(validated(config).and_then(|c| host.plan(&c))),
+        Request::Apply {
+            config,
+            approval,
+            caller,
+        } => reply(validated(config).and_then(|c| host.apply(&c, approval.as_deref(), &caller))),
+        Request::Metrics {} => reply(host.metrics()),
+    }
+}
+
+fn handle(conn: UnixStream, host: &dyn Host) -> io::Result<()> {
+    // A client that never finishes its request mustn't hold a thread forever.
+    conn.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut line = String::new();
+    BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line)?;
+    let mut out = if line.ends_with('\n') {
+        dispatch(&line, host)
+    } else {
+        reply::<()>(Err(HostError::new(
+            ErrorKind::Invalid,
+            format!("request is not one line of at most {MAX_REQUEST} bytes"),
+        )))
+    };
+    out.push('\n');
+    (&conn).write_all(out.as_bytes())?;
+    // Closing with unread input makes the kernel reset the connection, which
+    // can discard the answer before the client reads it.
+    conn.shutdown(Shutdown::Write)?;
+    io::copy(&mut (&conn).take(MAX_REQUEST), &mut io::sink()).map(drop)
+}
+
+/// Answer requests on `listener` until it fails, one thread per connection.
+pub fn serve(listener: UnixListener, host: Arc<dyn Host>) -> io::Result<()> {
+    loop {
+        let (conn, _) = listener.accept()?;
+        let host = host.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = handle(conn, host.as_ref()) {
+                tracing::debug!(error = %e, "helper connection failed");
+            }
+        });
+    }
+}
+
+/// A [`Host`] reached through the helper's socket.
+pub struct Remote {
+    path: PathBuf,
+}
+
+impl Remote {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn call<T: DeserializeOwned>(&self, req: &Request) -> Result<T, HostError> {
+        let unavailable = |e: io::Error| {
+            HostError::new(
+                ErrorKind::Unavailable,
+                format!("helper at {}: {e}", self.path.display()),
+            )
+        };
+        let mut conn = UnixStream::connect(&self.path).map_err(unavailable)?;
+        let mut line =
+            serde_json::to_string(req).map_err(|e| HostError::new(ErrorKind::Internal, e))?;
+        line.push('\n');
+        conn.write_all(line.as_bytes()).map_err(unavailable)?;
+        conn.shutdown(Shutdown::Write).map_err(unavailable)?;
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).map_err(unavailable)?;
+        serde_json::from_str::<Result<T, HostError>>(&answer).map_err(|e| {
+            HostError::new(ErrorKind::Internal, format!("bad answer from helper: {e}"))
+        })?
+    }
+}
+
+impl Host for Remote {
+    fn disks(&self) -> Result<Vec<DiskInfo>, HostError> {
+        self.call(&Request::Disks {})
+    }
+
+    fn pools(&self) -> Result<PoolsInfo, HostError> {
+        self.call(&Request::Pools {})
+    }
+
+    fn plan(&self, cfg: &Config) -> Result<Plan, HostError> {
+        self.call(&Request::Plan {
+            config: cfg.clone(),
+        })
+    }
+
+    fn apply(
+        &self,
+        cfg: &Config,
+        approval: Option<&str>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        self.call(&Request::Apply {
+            config: cfg.clone(),
+            approval: approval.map(String::from),
+            caller: caller.into(),
+        })
+    }
+
+    fn metrics(&self) -> Result<String, HostError> {
+        self.call(&Request::Metrics {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+    use crate::Local;
+
+    const MIRROR: &str = "version: v1alpha1\nstorage:\n  pools:\n    - { name: tank, mode: create, layout: mirror, disks: [ { serial: FAKE0000 }, { serial: FAKE0001 } ] }\n";
+
+    fn helper() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || serve(listener, Arc::new(Local::fake())));
+        (dir, path)
+    }
+
+    fn raw(path: &PathBuf, body: &[u8]) -> String {
+        let mut c = UnixStream::connect(path).unwrap();
+        // The helper may answer and close before reading everything we send.
+        let _ = c.write_all(body);
+        let _ = c.shutdown(Shutdown::Write);
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn every_operation_round_trips() {
+        let (_dir, path) = helper();
+        let remote = Remote::new(&path);
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+
+        assert_eq!(remote.disks().unwrap().len(), 4);
+        assert!(remote.pools().unwrap().pools.is_empty());
+        let plan = remote.plan(&cfg).unwrap();
+        assert!(plan.needs_approval());
+
+        let err = remote.apply(&cfg, None, "test").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        assert!(err.message.contains(&plan.hash), "{err}");
+
+        let done = remote.apply(&cfg, Some(&plan.hash), "test").unwrap();
+        assert_eq!((done.steps_run, &done.plan), (1, &plan));
+        assert_eq!(remote.pools().unwrap().pools[0].name, "tank");
+        assert!(remote.metrics().unwrap().contains("tarn_pool_info"));
+    }
+
+    #[test]
+    fn the_helper_validates_configs_itself() {
+        let (_dir, path) = helper();
+        let mut cfg = Config::from_yaml(MIRROR).unwrap();
+        cfg.storage.pools[0].disks.truncate(1);
+        let err = Remote::new(&path).plan(&cfg).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+        assert!(err.message.contains("at least 2"), "{err}");
+    }
+
+    #[test]
+    fn unknown_ops_fields_and_oversized_requests_are_refused() {
+        let (_dir, path) = helper();
+        for body in [
+            &b"{\"op\":\"wipe\",\"disk\":\"sda\"}\n"[..],
+            b"{\"op\":\"disks\",\"extra\":1}\n",
+            b"not json\n",
+        ] {
+            let out = raw(&path, body);
+            assert!(out.starts_with("{\"Err\":{\"kind\":\"Invalid\""), "{out}");
+        }
+        let big = vec![b' '; MAX_REQUEST as usize + 10];
+        let out = raw(&path, &big);
+        assert!(out.contains("at most"), "{out}");
+    }
+
+    #[test]
+    fn a_missing_helper_is_unavailable() {
+        let err = Remote::new("/nonexistent/helper.sock").disks().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unavailable);
+    }
+}
