@@ -3,7 +3,7 @@
 set -eu
 kver=$(ls /usr/lib/modules)
 mkdir -p /var/tmp/zfs
-tar -xzf "$SRCDIR/tarn/image/sources/zfs.tar.gz" -C /var/tmp/zfs --strip-components=1
+tar --no-same-owner -xzf "$SRCDIR/tarn/image/sources/zfs.tar.gz" -C /var/tmp/zfs --strip-components=1
 cd /var/tmp/zfs
 ./configure \
     --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
