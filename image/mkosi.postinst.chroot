@@ -1,9 +1,3 @@
 #!/bin/sh
 set -eu
 depmod -a "$(ls /usr/lib/modules)"
-systemd-sysusers
-systemctl enable systemd-networkd.service systemd-resolved.service \
-    zfs-import-cache.service zfs-mount.service zfs.target \
-    tarn-helper.service tarnd.service
-# No login prompts on any console: the API is the only way in.
-systemctl mask getty@.service serial-getty@.service console-getty.service autovt@.service

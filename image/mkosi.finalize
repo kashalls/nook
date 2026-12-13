@@ -1,0 +1,6 @@
+#!/bin/sh
+# The image ships only /usr. Keep the /etc the packages installed as the
+# factory copy, from which tmpfiles links what the host needs into the real /etc.
+set -eu
+mkdir -p "$BUILDROOT/usr/share/factory"
+cp --archive --no-target-directory --update=none "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"

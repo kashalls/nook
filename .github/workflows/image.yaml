@@ -29,10 +29,12 @@ jobs:
       - name: Build the image
         run: |
           image/stage.sh
-          mkosi -C image build
+          # Throwaway keys: release signing keys come with the release pipeline.
+          mkosi -C image genkey
+          mkosi -C image --image-version "0.0.${GITHUB_RUN_NUMBER}" build
           ls -lh image/mkosi.output
       - name: Boot it and drive it with tarnctl
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf socat
+          sudo apt-get install -y qemu-system-x86 ovmf socat fdisk jq
           image/test.sh
