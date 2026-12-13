@@ -1,0 +1,101 @@
+# StageX's own systemd is built for containers. Tarn's host also needs
+# sysupdate (and importd, which it downloads through), repart, veritysetup
+# through libcryptsetup, TPM2, tmpfiles, networkd and OpenSSL.
+FROM stagex/pallet-clang-meson-busybox AS build
+COPY --from=stagex/core-bash . /
+COPY --from=stagex/core-coreutils . /
+COPY --from=stagex/core-curl . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/core-xz . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-gperf . /
+COPY --from=stagex/user-json-c . /
+COPY --from=stagex/user-kmod . /
+COPY --from=stagex/user-py-elftools . /
+COPY --from=stagex/user-py-jinja2 . /
+COPY --from=stagex/user-py-markupsafe . /
+COPY --from=stagex/user-tpm2-tss . /
+COPY --from=tarn/lvm2 . /
+COPY --from=tarn/cryptsetup . /
+ADD --checksum=sha256:116432ee9dce9bfef4c7da7963c6de41899ab44197f2876ee99545707a5c7c1f \
+    https://github.com/systemd/systemd/archive/v262.2/systemd-262.2.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf systemd-262.2.tar.gz
+WORKDIR /src/systemd-262.2
+ENV SOURCE_DATE_EPOCH=1
+RUN --network=none <<-EOF
+	set -eux
+	meson setup \
+		--buildtype=release \
+		-Dmode=release \
+		-Dlibdir=/usr/lib \
+		-Dversion-tag=262.2-tarn \
+		-Dlibc=musl \
+		-Dsbat-distro=tarn \
+		-Dsbat-distro-summary=Tarn \
+		-Dsbat-distro-url=https://github.com/kashalls/tarn \
+		-Dbootloader=enabled \
+		-Defi=true \
+		-Dukify=disabled \
+		-Dkernel-install=false \
+		-Dblkid=enabled \
+		-Dkmod=enabled \
+		-Dopenssl=enabled \
+		-Dlibcryptsetup=enabled \
+		-Dtpm2=enabled \
+		-Dlibcurl=enabled \
+		-Dxz=enabled \
+		-Dzlib=enabled \
+		-Dimportd=enabled \
+		-Dsysupdate=enabled \
+		-Dsysupdated=disabled \
+		-Drepart=enabled \
+		-Dtmpfiles=true \
+		-Dnetworkd=true \
+		-Dresolve=true \
+		-Dsysusers=true \
+		-Dselinux=disabled \
+		-Dapparmor=disabled \
+		-Daudit=disabled \
+		-Dpam=disabled \
+		-Dpolkit=disabled \
+		-Ddbus=disabled \
+		-Dglib=disabled \
+		-Dgshadow=false \
+		-Dutmp=false \
+		-Duserdb=false \
+		-Dhomed=disabled \
+		-Dnss-mymachines=disabled \
+		-Dnss-myhostname=false \
+		-Dnss-resolve=disabled \
+		-Dnss-systemd=false \
+		-Dbacklight=false \
+		-Dbinfmt=false \
+		-Dbpf-framework=disabled \
+		-Dcoredump=false \
+		-Denvironment-d=false \
+		-Dfirstboot=false \
+		-Dhibernate=false \
+		-Dlogind=false \
+		-Dmachined=false \
+		-Doomd=false \
+		-Dportabled=false \
+		-Dsysext=false \
+		-Dtimedated=false \
+		-Dxdg-autostart=false \
+		-Drfkill=false \
+		-Dvmspawn=disabled \
+		-Dremote=disabled \
+		-Dmountfsd=false \
+		-Dman=disabled \
+		-Dtests=false \
+		-Dwerror=false \
+		-Dsplit-bin=false \
+		-Dtranslations=false \
+		. output
+	meson compile -C output
+	DESTDIR=/rootfs meson install --no-rebuild -C output
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs /

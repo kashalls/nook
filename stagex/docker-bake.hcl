@@ -2,7 +2,7 @@
 # pins.hcl; packages name each other as tarn/<name>.
 #   docker buildx bake -f stagex/docker-bake.hcl -f stagex/pins.hcl
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "cryptsetup"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "cryptsetup", "systemd"]
 }
 
 target "_package" {
@@ -38,5 +38,14 @@ target "cryptsetup" {
   context  = "stagex/packages/cryptsetup"
   contexts = {
     "tarn/lvm2" = "target:lvm2"
+  }
+}
+
+target "systemd" {
+  inherits = ["_package"]
+  context  = "stagex/packages/systemd"
+  contexts = {
+    "tarn/lvm2"       = "target:lvm2"
+    "tarn/cryptsetup" = "target:cryptsetup"
   }
 }
