@@ -154,8 +154,10 @@ Still to do:
    - set `systemd.firstboot=off` and mask the gettys.
 2. Disk layout with verity and repart, and the `image` CI job: done. The build makes the ESP and a signed, verity-protected erofs `/usr` in slot A, labelled with the image version; the UKI pins it with `usrhash=`. On first boot, `systemd-repart` in the initrd adds an empty slot B and the root partition. `/etc` starts empty: the packages' `/etc` is kept as `/usr/share/factory/etc`, tmpfiles links back what the host needs, and presets enable only Tarn's units. CI checks the layout from outside after a clean power-off.
 3. Provisioning, `tarnctl image prepare`: done. CI prepares the image, boots it with an emulated TPM (swtpm), and checks three things: all three files were sealed with `host+tpm2`, the second boot comes up from the sealed credentials, and the plain server key appears nowhere on the boot disk afterwards.
-4. sysupdate, boot assessment and the health gate, plus the `update` CI job.
-5. Upgrade and reboot through the API; the console status screen.
+4. sysupdate, boot assessment and the health gate, plus the `update` CI job: done. CI builds 0.1.0, 0.2.0 and a 0.3.0 whose tarnd never starts, all signed with a throwaway GPG key, and serves them over HTTP to the VM. It checks two things:
+   - 0.1.0 updates to 0.2.0, which is blessed (`tarn_0.2.0.efi`).
+   - 0.3.0 takes over the old slot, fails its health check on its one trial boot, is marked bad (`tarn_0.3.0+0-1.efi`), and the host falls back to 0.2.0 and stays there.
+5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. Still open from this step: the ZFS feature check and the console status screen.
 6. Release signing keys and the published update channel.
 
 ## Sources
