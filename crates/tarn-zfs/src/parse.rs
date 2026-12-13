@@ -58,22 +58,23 @@ pub fn parse_status(out: &str) -> Result<PoolStatus, String> {
         rows.push((indent / 2, parse_row(body.trim())?));
     }
 
-    let mut vdevs = Vec::new();
+    // The first top-level row is always the pool itself, whatever it is named;
+    // any later ones are auxiliary group headers.
+    if rows[0].0 != 0 {
+        return Err(err(format!(
+            "unexpected indentation at {:?}",
+            rows[0].1.name
+        )));
+    }
+    let (vdevs, mut i) = build(&rows, 1, 1)?;
     let mut groups = BTreeMap::new();
-    let mut i = 0;
     while i < rows.len() {
         let (depth, ref node) = rows[i];
-        if depth != 0 {
-            return Err(err(format!("unexpected indentation at {:?}", node.name)));
-        }
-        let (children, next) = build(&rows, i + 1, 1)?;
-        if GROUPS.contains(&node.name.as_str()) {
-            groups.insert(node.name.clone(), children);
-        } else if vdevs.is_empty() {
-            vdevs = children;
-        } else {
+        if depth != 0 || !GROUPS.contains(&node.name.as_str()) {
             return Err(err(format!("unexpected top-level row {:?}", node.name)));
         }
+        let (children, next) = build(&rows, i + 1, 1)?;
+        groups.insert(node.name.clone(), children);
         i = next;
     }
 
@@ -125,32 +126,64 @@ fn parse_row(s: &str) -> Result<Vdev, String> {
     })
 }
 
-/// Parse `zpool import` (no arguments): the pools available to import.
+/// Parse `zpool import` (no arguments): the pools available to import and the
+/// device names listed in each pool's config.
 pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
+    #[derive(Default)]
+    struct Partial {
+        name: String,
+        guid: Option<u64>,
+        state: Option<String>,
+        devices: Vec<String>,
+        in_config: bool,
+    }
+    fn finish(p: Option<Partial>, pools: &mut Vec<Importable>) {
+        if let Some(Partial {
+            name,
+            guid: Some(guid),
+            state: Some(state),
+            devices,
+            ..
+        }) = p
+        {
+            pools.push(Importable {
+                name,
+                guid,
+                state,
+                devices,
+            });
+        }
+    }
+
     let mut pools = Vec::new();
-    let mut name: Option<String> = None;
-    let mut guid: Option<u64> = None;
+    let mut cur: Option<Partial> = None;
     for line in out.lines() {
         let t = line.trim();
         if let Some(v) = t.strip_prefix("pool:") {
-            name = Some(v.trim().to_string());
-            guid = None;
-        } else if let Some(v) = t.strip_prefix("id:") {
-            guid = Some(
-                v.trim()
-                    .parse()
-                    .map_err(|_| err(format!("bad pool id {v:?}")))?,
-            );
-        } else if let Some(v) = t.strip_prefix("state:") {
-            if let (Some(n), Some(g)) = (name.take(), guid.take()) {
-                pools.push(Importable {
-                    name: n,
-                    guid: g,
-                    state: v.trim().to_string(),
-                });
+            finish(cur.take(), &mut pools);
+            cur = Some(Partial {
+                name: v.trim().to_string(),
+                ..Partial::default()
+            });
+        } else if let Some(c) = cur.as_mut() {
+            if let Some(v) = t.strip_prefix("id:") {
+                c.guid = Some(
+                    v.trim()
+                        .parse()
+                        .map_err(|_| err(format!("bad pool id {v:?}")))?,
+                );
+            } else if let Some(v) = t.strip_prefix("state:") {
+                c.state = Some(v.trim().to_string());
+            } else if t == "config:" {
+                c.in_config = true;
+            } else if c.in_config && line.starts_with('\t') {
+                if let Some(dev) = t.split_whitespace().next() {
+                    c.devices.push(dev.to_string());
+                }
             }
         }
     }
+    finish(cur, &mut pools);
     Ok(pools)
 }
 
@@ -231,6 +264,63 @@ errors: No known data errors
     }
 
     #[test]
+    fn pool_named_like_a_group_header() {
+        let out = "  pool: logs
+ state: ONLINE
+config:
+
+\tNAME          STATE     READ WRITE CKSUM
+\tlogs          ONLINE       0     0     0
+\t  /dev/sdb1   ONLINE       0     0     0
+\t  /dev/sdc1   ONLINE       0     0     0
+\tlogs
+\t  /dev/nvme0n1p1  ONLINE   0     0     0
+
+errors: No known data errors
+";
+        let s = parse_status(out).unwrap();
+        assert_eq!(s.vdevs.len(), 2);
+        assert_eq!(s.groups["logs"][0].name, "/dev/nvme0n1p1");
+        assert_eq!(s.device_paths().len(), 3);
+    }
+
+    #[test]
+    fn parses_draid_special_dedup_and_replacing() {
+        let out = "  pool: big
+ state: ONLINE
+  scan: resilver in progress since Sat Dec 12 10:00:00 2026
+config:
+
+\tNAME                     STATE     READ WRITE CKSUM
+\tbig                      ONLINE       0     0     0
+\t  draid2:4d:6c:1s-0      ONLINE       0     0     0
+\t    /dev/sda1            ONLINE       0     0     0
+\t    replacing-1          ONLINE       0     0     0
+\t      /dev/sdb1          ONLINE       0     0     0
+\t      /dev/sdh1          ONLINE       0     0     0  (resilvering)
+\t    /dev/sdc1            ONLINE       0     0     0
+\tspecial
+\t  mirror-1               ONLINE       0     0     0
+\t    /dev/nvme0n1p2       ONLINE       0     0     0
+\t    /dev/nvme1n1p2       ONLINE       0     0     0
+\tdedup
+\t  /dev/nvme2n1           ONLINE       0     0     0
+\tspares
+\t  draid2-0-0             AVAIL
+
+errors: No known data errors
+";
+        let s = parse_status(out).unwrap();
+        assert_eq!(s.vdevs[0].name, "draid2:4d:6c:1s-0");
+        let replacing = &s.vdevs[0].children[1];
+        assert_eq!(replacing.children[1].note.as_deref(), Some("(resilvering)"));
+        assert_eq!(s.groups["special"][0].children.len(), 2);
+        assert_eq!(s.groups["dedup"][0].name, "/dev/nvme2n1");
+        assert_eq!(s.spares()[0].state, "AVAIL");
+        assert_eq!(s.device_paths().len(), 8);
+    }
+
+    #[test]
     fn rejects_garbage() {
         assert!(parse_status("hello").is_err());
         assert!(parse_status(" state: ONLINE\n").is_err());
@@ -259,6 +349,8 @@ status: One or more devices are missing from the system.
         assert_eq!(p[0].name, "tank");
         assert_eq!(p[0].guid, 1234567890123456789);
         assert_eq!(p[1].state, "UNAVAIL");
+        assert_eq!(p[0].devices, ["tank", "mirror-0", "sdb", "sdc"]);
+        assert!(p[1].devices.is_empty());
         assert!(
             parse_importable("no pools available to import\n")
                 .unwrap()

@@ -393,10 +393,103 @@ fn wipe_rechecks_identity_before_writing() {
     h.inv.remove("sdb");
     let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
     assert!(
-        matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("is gone")),
+        matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer has serial B")),
         "{err}"
     );
     assert!(h.zfs.calls().is_empty());
+}
+
+#[test]
+fn create_rechecks_device_links_before_writing() {
+    let h = Host::new();
+    let p = h.plan(CREATE);
+    // The by-id link for sdc goes away (or is retargeted) between plan and apply.
+    h.inv.remove("sdc");
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    assert!(
+        matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer resolves")),
+        "{err}"
+    );
+    assert!(h.zfs.calls().is_empty());
+}
+
+#[test]
+fn the_same_disk_cannot_be_claimed_twice() {
+    let h = Host::new();
+    // One disk named by WWN and by serial.
+    let cfg = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { wwn: "0x500000000000000a" }, { serial: A } ]
+"#;
+    let p = h.plan(cfg);
+    assert!(
+        has(&p.blockers, "are the same disk (sda)"),
+        "{:?}",
+        p.blockers
+    );
+    assert!(p.steps.is_empty());
+}
+
+#[test]
+fn disks_of_a_pool_being_imported_are_never_claimed() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("old", 77, vec!["/dev/sda1".into(), "/dev/sdb1".into()]);
+    h.inv
+        .set_signatures("sdb", vec![Signature::Gpt, Signature::Zfs]);
+    let cfg = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: old
+      mode: import
+      guid: "77"
+      disks: [ { serial: A } ]
+    - name: tank
+      mode: create
+      layout: stripe
+      disks: [ { serial: B } ]
+  wipe: [ { serial: B } ]
+"#;
+    let p = h.plan(cfg);
+    assert!(
+        has(
+            &p.blockers,
+            "belongs to exported pool old (guid 77), which this config imports"
+        ),
+        "{:?}",
+        p.blockers
+    );
+    assert!(!p.steps.iter().any(|s| matches!(s, Step::WipeDisk { .. })));
+}
+
+#[test]
+fn root_dataset_properties_are_set_at_pool_creation() {
+    let h = Host::new();
+    let cfg = format!(
+        "{CREATE}    - name: tank\n      properties: {{ compression: zstd, atime: false }}\n"
+    );
+    let p = h.plan(&cfg);
+    let Step::CreatePool {
+        root_properties, ..
+    } = &p.steps[0]
+    else {
+        panic!("{:?}", p.steps);
+    };
+    assert_eq!(root_properties["compression"], "zstd");
+    assert_eq!(root_properties["atime"], "off");
+    assert!(
+        !p.steps
+            .iter()
+            .any(|s| matches!(s, Step::CreateDataset { dataset, .. } if dataset == "tank"))
+    );
+    h.apply_approved(&cfg);
+    assert!(h.plan(&cfg).is_noop(), "{:?}", h.plan(&cfg).steps);
 }
 
 #[test]

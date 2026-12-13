@@ -21,7 +21,11 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&self, program: &str, args: &[String]) -> std::io::Result<Output> {
-        let out = Command::new(program).args(args).output()?;
+        // The parsers match English output.
+        let out = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()?;
         Ok(Output {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -167,7 +171,9 @@ impl<R: Runner> Zfs for CliZfs<R> {
     }
 
     fn import(&self, guid: u64, read_only: bool) -> Result<()> {
-        let mut args = vec![s("import")];
+        // -N: datasets of a pool from elsewhere could mount over host paths, and
+        // Tarn does not manage mounts yet.
+        let mut args = vec![s("import"), s("-N")];
         args.extend(self.search_args());
         if read_only {
             args.extend([s("-o"), s("readonly=on")]);
@@ -179,6 +185,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
     fn create_pool(&self, req: &CreatePool) -> Result<()> {
         let mut args = vec![s("create")];
         args.extend(kv_args("-o", &req.properties));
+        args.extend(kv_args("-O", &req.root_properties));
         args.push(req.name.clone());
         args.extend(req.vdev_type.clone());
         args.extend(req.devices.iter().map(|d| d.display().to_string()));
@@ -345,7 +352,7 @@ errors: No known data errors
             .import(42, true)
             .unwrap();
         let call = script.calls.lock().unwrap()[0].clone();
-        assert_eq!(call, "zpool import -d /tmp/vdevs -o readonly=on 42");
+        assert_eq!(call, "zpool import -N -d /tmp/vdevs -o readonly=on 42");
         assert!(!call.contains("-f"));
     }
 
@@ -365,11 +372,12 @@ errors: No known data errors
                 devices: vec!["/d/a".into(), "/d/b".into(), "/d/c".into()],
                 spares: vec!["/d/s".into()],
                 properties: [("ashift".to_string(), "12".to_string())].into(),
+                root_properties: [("compression".to_string(), "zstd".to_string())].into(),
             })
             .unwrap();
         assert_eq!(
             script.calls.lock().unwrap()[0],
-            "zpool create -o ashift=12 tank raidz2 /d/a /d/b /d/c spare /d/s"
+            "zpool create -o ashift=12 -O compression=zstd tank raidz2 /d/a /d/b /d/c spare /d/s"
         );
     }
 

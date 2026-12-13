@@ -104,6 +104,10 @@ pub struct Importable {
     pub name: String,
     pub guid: u64,
     pub state: String,
+    /// Names from the pool's config listing, as `zpool import` prints them: vdev
+    /// names, devices relative to `/dev` or `/dev/disk/by-id`, or absolute paths.
+    #[serde(default)]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +118,9 @@ pub struct CreatePool {
     pub devices: Vec<PathBuf>,
     pub spares: Vec<PathBuf>,
     pub properties: BTreeMap<String, String>,
+    /// Root dataset properties, passed with `-O`.
+    #[serde(default)]
+    pub root_properties: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +132,7 @@ pub struct PropValue {
 pub trait Zfs: Send + Sync {
     fn pools(&self) -> Result<Vec<Pool>>;
     fn importable(&self) -> Result<Vec<Importable>>;
-    /// Import by GUID, never by name, and never forced.
+    /// Import by GUID, never by name, never forced, and without mounting datasets.
     fn import(&self, guid: u64, read_only: bool) -> Result<()>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;

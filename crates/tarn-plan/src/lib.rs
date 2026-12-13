@@ -39,8 +39,13 @@ pub enum Step {
         pool: String,
         vdev_type: Option<String>,
         devices: Vec<PathBuf>,
+        /// Kernel names of `devices`, re-checked before the pool is created.
+        disks: Vec<String>,
         spares: Vec<PathBuf>,
+        spare_disks: Vec<String>,
         properties: BTreeMap<String, String>,
+        /// Properties of the pool's root dataset.
+        root_properties: BTreeMap<String, String>,
     },
     #[serde(rename_all = "camelCase")]
     ImportPool {
@@ -49,7 +54,11 @@ pub enum Step {
         read_only: bool,
     },
     #[serde(rename_all = "camelCase")]
-    AddSpare { pool: String, device: PathBuf },
+    AddSpare {
+        pool: String,
+        device: PathBuf,
+        disk: String,
+    },
     #[serde(rename_all = "camelCase")]
     CreateDataset {
         dataset: String,
@@ -65,7 +74,8 @@ pub enum Step {
 }
 
 impl Step {
-    /// Steps that write to disks which may hold data.
+    /// Steps that write to disks which may hold data. Property changes are never
+    /// destructive because properties that can discard data are not accepted.
     pub fn destructive(&self) -> bool {
         matches!(
             self,
@@ -117,7 +127,7 @@ impl fmt::Display for Step {
                 "import pool {pool} (guid {guid}){}",
                 if *read_only { " read-only" } else { "" }
             ),
-            Step::AddSpare { pool, device } => {
+            Step::AddSpare { pool, device, .. } => {
                 write!(f, "add spare {} to pool {pool}", device.display())
             }
             Step::CreateDataset {

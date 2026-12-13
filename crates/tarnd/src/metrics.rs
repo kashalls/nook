@@ -215,6 +215,7 @@ mod tests {
             devices: vec!["/dev/disk/by-id/wwn-0x1".into()],
             spares: vec!["/dev/sdb".into()],
             properties: Default::default(),
+            root_properties: Default::default(),
         })
         .unwrap();
         zfs.set_health("tank", "DEGRADED");

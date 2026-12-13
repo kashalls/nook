@@ -25,6 +25,10 @@ struct Planner<'a> {
     created: BTreeSet<String>,
     /// Pools that have datasets in the config.
     with_datasets: BTreeSet<&'a str>,
+    /// GUIDs of pools the config imports.
+    import_guids: BTreeSet<u64>,
+    /// Disks claimed so far in this plan, by kernel name, with what claimed them.
+    claimed: BTreeMap<String, String>,
 }
 
 /// Compute the plan that moves the observed host to the config.
@@ -32,12 +36,29 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
     let mut p = Planner {
         wipe_allowed: cfg.storage.wipe.iter().map(|w| w.serial.as_str()).collect(),
         with_datasets: cfg.storage.datasets.iter().map(|d| d.pool()).collect(),
+        import_guids: cfg
+            .storage
+            .pools
+            .iter()
+            .filter(|p| p.mode == PoolMode::Import)
+            .filter_map(|p| p.guid_u64())
+            .collect(),
         ..Planner::default()
     };
     for pool in &cfg.storage.pools {
         match pool.mode {
             PoolMode::Import => p.import_pool(pool, obs),
-            PoolMode::Create => p.create_pool(pool, obs),
+            PoolMode::Create => {
+                // Properties of the pool's root dataset go to `zpool create -O`.
+                let root = cfg
+                    .storage
+                    .datasets
+                    .iter()
+                    .find(|d| d.name == pool.name)
+                    .map(|d| normalized(&d.properties))
+                    .unwrap_or_default();
+                p.create_pool(pool, &root, obs)
+            }
         }
     }
     p.datasets(cfg, obs);
@@ -81,15 +102,29 @@ impl<'a> Planner<'a> {
     }
 
     /// Check that a disk may be written to for `pool`, adding a wipe step if allowed.
-    /// Returns the device path to use.
-    fn claim(&mut self, pool: &str, r: &DiskRef, obs: &Observed) -> Option<PathBuf> {
+    /// Returns the device path to use and the disk's kernel name.
+    fn claim(&mut self, pool: &str, r: &DiskRef, obs: &Observed) -> Option<(PathBuf, String)> {
         let od = self.resolve(pool, r, obs)?;
         let name = &od.disk.name;
+        if let Some(prev) = self.claimed.insert(name.clone(), format!("{r}")) {
+            self.blockers.push(format!(
+                "pool {pool}: {r} and {prev} are the same disk ({name})"
+            ));
+            return None;
+        }
         if let Some(owner) = &od.member_of {
             self.blockers.push(format!(
                 "pool {pool}: {r} ({name}) is already part of pool {owner}"
             ));
             return None;
+        }
+        if let Some((exported, guid)) = &od.exported_member_of {
+            if self.import_guids.contains(guid) {
+                self.blockers.push(format!(
+                    "pool {pool}: {r} ({name}) belongs to exported pool {exported} (guid {guid}), which this config imports"
+                ));
+                return None;
+            }
         }
         let sigs = match &od.signatures {
             Some(Ok(s)) => s,
@@ -127,7 +162,7 @@ impl<'a> Planner<'a> {
                 )),
             }
         }
-        Some(od.disk.stable_path().to_path_buf())
+        Some((od.disk.stable_path().to_path_buf(), name.clone()))
     }
 
     fn import_pool(&mut self, pool: &PoolCfg, obs: &Observed) {
@@ -182,7 +217,12 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn create_pool(&mut self, pool: &PoolCfg, obs: &Observed) {
+    fn create_pool(
+        &mut self,
+        pool: &PoolCfg,
+        root_properties: &BTreeMap<String, String>,
+        obs: &Observed,
+    ) {
         if let Some(live) = obs.pools.iter().find(|p| p.name == pool.name) {
             self.warnings.push(format!(
                 "pool {} already exists; set mode: import and guid: \"{}\" so it can never be created again",
@@ -200,16 +240,16 @@ impl<'a> Planner<'a> {
             return;
         }
         let before = self.blockers.len();
-        let devices: Vec<PathBuf> = pool
+        let (devices, disks): (Vec<PathBuf>, Vec<String>) = pool
             .disks
             .iter()
             .filter_map(|r| self.claim(&pool.name, r, obs))
-            .collect();
-        let spares: Vec<PathBuf> = pool
+            .unzip();
+        let (spares, spare_disks): (Vec<PathBuf>, Vec<String>) = pool
             .spares
             .iter()
             .filter_map(|r| self.claim(&pool.name, r, obs))
-            .collect();
+            .unzip();
         if self.blockers.len() > before {
             return;
         }
@@ -220,6 +260,12 @@ impl<'a> Planner<'a> {
                 .expect("validated: create has a layout")
                 .vdev_keyword()
                 .map(String::from),
+            disks,
+            spare_disks,
+            root_properties: root_properties
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             devices,
             spares,
             properties: pool.properties.clone(),
@@ -253,10 +299,11 @@ impl<'a> Planner<'a> {
             if already {
                 continue;
             }
-            if let Some(device) = self.claim(&pool.name, r, obs) {
+            if let Some((device, disk)) = self.claim(&pool.name, r, obs) {
                 self.spares.push(Step::AddSpare {
                     pool: pool.name.clone(),
                     device,
+                    disk,
                 });
             }
         }
@@ -274,6 +321,10 @@ impl<'a> Planner<'a> {
                     .get(pool)
                     .is_some_and(|names| names.contains(&ds.name));
             if !exists {
+                if ds.name == pool {
+                    // A pool being created gets its root properties from `zpool create -O`.
+                    continue;
+                }
                 if self.live.contains(pool) || self.created.contains(pool) {
                     self.datasets.push(Step::CreateDataset {
                         dataset: ds.name.clone(),

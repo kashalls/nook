@@ -168,6 +168,7 @@ impl Zfs for FakeZfs {
                 name: p.name.clone(),
                 guid: p.guid,
                 state: "ONLINE".into(),
+                devices: p.devices.iter().map(|d| d.display().to_string()).collect(),
             })
             .collect())
     }
@@ -228,7 +229,8 @@ impl Zfs for FakeZfs {
             devices: req.devices.clone(),
             spares: req.spares.clone(),
         });
-        st.datasets.insert(req.name.clone(), BTreeMap::new());
+        st.datasets
+            .insert(req.name.clone(), req.root_properties.clone());
         Ok(())
     }
 
@@ -359,6 +361,7 @@ mod tests {
                 devices: vec!["/dev/sdb".into()],
                 spares: vec![],
                 properties: BTreeMap::new(),
+                root_properties: BTreeMap::new(),
             })
             .unwrap_err();
         assert!(err.to_string().contains("another pool"));

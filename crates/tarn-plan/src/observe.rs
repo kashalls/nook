@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tarn_config::{Config, DiskRef};
@@ -12,6 +13,9 @@ pub struct ObservedDisk {
     pub signatures: Option<Result<Vec<Signature>, String>>,
     /// The imported pool this disk is part of, if any.
     pub member_of: Option<String>,
+    /// The exported pool (name, guid) this disk is listed in, if any.
+    #[serde(default)]
+    pub exported_member_of: Option<(String, u64)>,
 }
 
 /// Everything the planner needs to know about a host, gathered read-only.
@@ -49,8 +53,25 @@ pub fn observe(cfg: &Config, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<Obser
     let mut member: BTreeMap<String, String> = BTreeMap::new();
     for p in &pools {
         for path in p.status.device_paths() {
-            if let Some(d) = inv.disk_for_path(std::path::Path::new(path)) {
+            if let Some(d) = inv.disk_for_path(Path::new(path)) {
                 member.insert(d, p.name.clone());
+            }
+        }
+    }
+
+    let mut exported: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    for p in &importable {
+        for dev in &p.devices {
+            let candidates = if dev.starts_with('/') {
+                vec![PathBuf::from(dev)]
+            } else {
+                vec![
+                    Path::new("/dev/disk/by-id").join(dev),
+                    Path::new("/dev").join(dev),
+                ]
+            };
+            if let Some(d) = candidates.iter().find_map(|c| inv.disk_for_path(c)) {
+                exported.insert(d, (p.name.clone(), p.guid));
             }
         }
     }
@@ -72,6 +93,7 @@ pub fn observe(cfg: &Config, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<Obser
             let signatures = claimed.then(|| inv.signatures(&disk).map_err(|e| e.to_string()));
             ObservedDisk {
                 member_of: member.get(&disk.name).cloned(),
+                exported_member_of: exported.get(&disk.name).cloned(),
                 disk,
                 signatures,
             }

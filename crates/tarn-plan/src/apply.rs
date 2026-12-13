@@ -69,13 +69,13 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
             let disks = inv.disks().map_err(|e| e.to_string())?;
             let d = disks
                 .iter()
-                .find(|d| d.serial.as_deref() == Some(serial.as_str()))
-                .ok_or_else(|| format!("disk with serial {serial} is gone"))?;
-            if &d.name != disk || &d.path != device {
+                .find(|d| &d.name == disk && d.serial.as_deref() == Some(serial.as_str()))
+                .ok_or_else(|| format!("{disk} no longer has serial {serial}; plan again"))?;
+            if &d.path != device {
                 return Err(format!(
-                    "disk with serial {serial} is now {} at {}, not {disk}; plan again",
-                    d.name,
-                    d.path.display()
+                    "{disk} is now at {}, not {}; plan again",
+                    d.path.display(),
+                    device.display()
                 ));
             }
             inv.wipe(d).map_err(|e| e.to_string())
@@ -84,19 +84,35 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
             pool,
             vdev_type,
             devices,
+            disks,
             spares,
+            spare_disks,
             properties,
-        } => z(zfs.create_pool(&CreatePool {
-            name: pool.clone(),
-            vdev_type: vdev_type.clone(),
-            devices: devices.clone(),
-            spares: spares.clone(),
-            properties: properties.clone(),
-        })),
+            root_properties,
+        } => {
+            for (device, disk) in devices
+                .iter()
+                .zip(disks)
+                .chain(spares.iter().zip(spare_disks))
+            {
+                same_disk(inv, device, disk)?;
+            }
+            z(zfs.create_pool(&CreatePool {
+                name: pool.clone(),
+                vdev_type: vdev_type.clone(),
+                devices: devices.clone(),
+                spares: spares.clone(),
+                properties: properties.clone(),
+                root_properties: root_properties.clone(),
+            }))
+        }
         Step::ImportPool {
             guid, read_only, ..
         } => z(zfs.import(*guid, *read_only)),
-        Step::AddSpare { pool, device } => z(zfs.add_spare(pool, device)),
+        Step::AddSpare { pool, device, disk } => {
+            same_disk(inv, device, disk)?;
+            z(zfs.add_spare(pool, device))
+        }
         Step::CreateDataset {
             dataset,
             properties,
@@ -107,5 +123,21 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
             to,
             ..
         } => z(zfs.set_property(dataset, property, to)),
+    }
+}
+
+/// Check that a device path still leads to the disk it did when planned:
+/// by-id links can be retargeted between plan and apply.
+fn same_disk(inv: &dyn Inventory, device: &std::path::Path, disk: &str) -> Result<(), String> {
+    match inv.disk_for_path(device) {
+        Some(now) if now == disk => Ok(()),
+        Some(now) => Err(format!(
+            "{} now points at {now}, not {disk}; plan again",
+            device.display()
+        )),
+        None => Err(format!(
+            "{} no longer resolves to a disk; plan again",
+            device.display()
+        )),
     }
 }
