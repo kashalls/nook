@@ -7,6 +7,7 @@ use tarn_api::v1alpha1::{
     ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
 };
 use tarn_disks::fake::FakeInventory;
+use tarn_host::{Host, Local};
 use tarn_plan::{Plan, Step};
 use tarn_zfs::fake::FakeZfs;
 use tarnd::Service;
@@ -42,17 +43,33 @@ fn inventory() -> Arc<FakeInventory> {
     ))
 }
 
+/// The fake host, behind a real helper socket where there are Unix sockets, so
+/// these tests cover the privilege split too.
+fn host(dir: &std::path::Path) -> Arc<dyn Host> {
+    let local = Arc::new(Local::new(inventory(), Arc::new(FakeZfs::new())));
+    #[cfg(unix)]
+    {
+        let path = dir.join("helper.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || tarn_host::serve(listener, local));
+        Arc::new(tarn_host::Remote::new(path))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        local
+    }
+}
+
 async fn start() -> Server {
     let pki = pki::generate(&["localhost".into(), "127.0.0.1".into()], "admin", 30, 30).unwrap();
     let state = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let svc = Service {
-        inv: inventory(),
-        zfs: Arc::new(FakeZfs::new()),
+        host: host(state.path()),
         store: Arc::new(Store::open(state.path()).unwrap()),
         hostname: "test-host".into(),
-        lock: Arc::default(),
     };
     let tls = tarn_api::server_tls(
         pki.server.cert.as_bytes(),
@@ -372,11 +389,11 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
     )
     .unwrap();
     let (tx, rx) = oneshot::channel::<()>();
+    let dir = tempfile::tempdir().unwrap();
     tokio::spawn(tarnd::serve_metrics(
         listener,
         tls,
-        inventory(),
-        Arc::new(FakeZfs::new()),
+        host(dir.path()),
         async {
             let _ = rx.await;
         },

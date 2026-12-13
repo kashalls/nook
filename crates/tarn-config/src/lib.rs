@@ -191,10 +191,14 @@ fn format_errors(errs: &[ValidationError]) -> String {
 impl Config {
     /// Parse YAML and validate it.
     pub fn from_yaml(s: &str) -> Result<Config, Error> {
-        let cfg: Config = serde_yaml_ng::from_str(s)?;
-        let errs = validate(&cfg);
+        serde_yaml_ng::from_str::<Config>(s)?.validated()
+    }
+
+    /// The config, if it passes validation.
+    pub fn validated(self) -> Result<Config, Error> {
+        let errs = validate(&self);
         if errs.is_empty() {
-            Ok(cfg)
+            Ok(self)
         } else {
             Err(Error::Invalid(errs))
         }
