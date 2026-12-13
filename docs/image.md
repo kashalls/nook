@@ -77,7 +77,10 @@ The design doc also calls for a ZFS feature check: refuse an update whose ZFS ca
 
 A fresh image has no PKI, and `tarnd` won't start without one. Options:
 
-1. **Install-time injection (proposed).** `tarnctl image prepare --pki ./pki -o tarn.img` writes the server key, server certificate and CA into the image's `var` partition. On first boot a unit moves them into systemd credentials encrypted to the TPM (`systemd-creds encrypt --with-key=tpm2`, or `host` without a TPM) and deletes the plain copies. `tarnd.service` already reads its keys as credentials; the spike passes them in as SMBIOS credentials, which only works in a VM.
+1. **Install-time injection (chosen, built in step 3).** `tarnctl image prepare <image or disk> --pki ./pki` checks that the server certificate comes from the CA and matches its key, then writes the certificate, key and CA onto the image's ESP under `/tarn/provision/`. It never copies `ca-key.pem`. The ESP is the only partition that exists before first boot, because the root partition is created then. It is FAT, which `tarnctl` writes itself, so preparing works the same on macOS, Windows and Linux.
+   - On first boot, `tarn-provision.service` seals each file into `/etc/credstore.encrypted/` with `systemd-creds encrypt`. It uses `--with-key=host+tpm2` when `systemd-analyze has-tpm2` says the TPM is fully usable, and `host` otherwise. It then shreds the plain copies; FAT overwrites file data in place, so nothing readable is left. `tarnd` and `tarn-helper` pick the credentials up with `ImportCredential=tarn.*`.
+   - The plain server key sits on the ESP from `prepare` until first boot. Anyone holding the disk in that window can read it.
+   - Until the root partition is encrypted, a `host`-only credential protects nothing against someone holding the disk, because the host key sits next to it. With a TPM, the disk alone is not enough.
    - **Spike finding: ESP credentials don't fit.** systemd-stub does load `*.cred` files from `/loader/credentials/` and `<uki>.efi.extra.d/` on the ESP. But they are meant to be encrypted, and a machine preparing the install can't encrypt them for the target: the target's host key doesn't exist yet, and its TPM isn't reachable. The only alternative is the null key. Under the default `systemd.credentials_boot_policy=relaxed`, null-key credentials are refused once Secure Boot is on and a TPM is present, which is exactly the setup we want.
 2. **Maintenance mode.** On first boot without credentials, `tarnd` generates its own key, shows its fingerprint on the console, and accepts one CA, trusting the first use (the way Talos's insecure mode works). Easier to use, but someone on the LAN can race you to it.
 
@@ -127,8 +130,8 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
    - build with mkosi's Fedora tools tree;
    - point OpenZFS at the kernel's `source` and `build` trees separately, as Debian's DKMS packaging does;
    - set `systemd.firstboot=off` and mask the gettys.
-2. Disk layout with verity and repart, and the `image` CI job.
-3. Provisioning: `tarnctl image prepare`.
+2. Disk layout with verity and repart, and the `image` CI job: done. The build makes the ESP and a signed, verity-protected erofs `/usr` in slot A, labelled with the image version; the UKI pins it with `usrhash=`. On first boot, `systemd-repart` in the initrd adds an empty slot B and the root partition. `/etc` starts empty: the packages' `/etc` is kept as `/usr/share/factory/etc`, tmpfiles links back what the host needs, and presets enable only Tarn's units. CI checks the layout from outside after a clean power-off.
+3. Provisioning, `tarnctl image prepare`: done. CI prepares the image, boots it with an emulated TPM (swtpm), and checks three things: all three files were sealed with `host+tpm2`, the second boot comes up from the sealed credentials, and the plain server key appears nowhere on the boot disk afterwards.
 4. sysupdate, boot assessment and the health gate, plus the `update` CI job.
 5. Upgrade and reboot through the API; the console status screen.
 6. Release signing keys and the published update channel.

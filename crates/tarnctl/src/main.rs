@@ -1,5 +1,6 @@
 mod context;
 mod dashboard;
+mod image;
 mod output;
 
 use std::fs;
@@ -92,6 +93,23 @@ enum Cmd {
     /// Certificates for the host API.
     #[command(subcommand)]
     Pki(PkiCmd),
+    /// Tarn OS disk images.
+    #[command(subcommand)]
+    Image(ImageCmd),
+}
+
+#[derive(Subcommand)]
+enum ImageCmd {
+    /// Give an image, or a disk written from one, the keys of the host it will
+    /// become: the server certificate and key, and the CA. On first boot the host
+    /// seals them to its TPM and removes them from the disk.
+    Prepare {
+        /// Image file or disk to change in place.
+        image: PathBuf,
+        /// Directory written by `tarnctl pki init`. ca-key.pem is never copied.
+        #[arg(long)]
+        pki: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -386,6 +404,17 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 bail!("no config has been applied to this host yet");
             }
             print!("# generation {}\n{}", r.generation, r.config_yaml);
+        }
+        Cmd::Image(ImageCmd::Prepare { image: path, pki }) => {
+            let names = image::prepare(&path, &pki)?;
+            println!(
+                "Wrote the server certificate, key and CA to {}.",
+                path.display()
+            );
+            println!("The host will answer as: {}.", names.join(", "));
+            println!(
+                "Until its first boot seals them, anyone holding the disk can read the server key."
+            );
         }
         Cmd::Pki(PkiCmd::Init {
             out,

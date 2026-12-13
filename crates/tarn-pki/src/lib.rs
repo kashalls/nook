@@ -217,6 +217,56 @@ pub fn generate(
     })
 }
 
+/// Check that `cert_pem` is a server certificate from the CA in `ca_pem`,
+/// valid now, and that `key_pem` is its key. Returns the names it's valid for.
+pub fn check_server(ca_pem: &str, cert_pem: &str, key_pem: &str) -> Result<Vec<String>, String> {
+    use rustls_pki_types::{CertificateDer, UnixTime};
+    use x509_parser::extensions::GeneralName;
+    use x509_parser::prelude::{FromDer, X509Certificate};
+
+    let ca = CertificateDer::from_pem_slice(ca_pem.as_bytes()).map_err(|e| format!("CA: {e}"))?;
+    let anchor = webpki::anchor_from_trusted_cert(&ca).map_err(|e| format!("CA: {e}"))?;
+    let der = CertificateDer::from_pem_slice(cert_pem.as_bytes())
+        .map_err(|e| format!("server certificate: {e}"))?;
+    let invalid =
+        |e: webpki::Error| format!("server certificate isn't a valid one from this CA: {e}");
+    let ee = webpki::EndEntityCert::try_from(&der).map_err(invalid)?;
+    ee.verify_for_usage(
+        &[webpki::aws_lc_rs::ML_DSA_65],
+        &[anchor],
+        &[],
+        UnixTime::now(),
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    )
+    .map_err(invalid)?;
+    let key = load_key(key_pem).map_err(|e| format!("server key: {e}"))?;
+    let (_, cert) =
+        X509Certificate::from_der(&der).map_err(|e| format!("server certificate: {e}"))?;
+    if cert.public_key().subject_public_key.data.as_ref() != key.public_key().as_ref() {
+        return Err("the server key doesn't belong to the server certificate".into());
+    }
+    let mut names = Vec::new();
+    if let Ok(Some(san)) = cert.subject_alternative_name() {
+        for n in &san.value.general_names {
+            match n {
+                GeneralName::DNSName(d) => names.push(d.to_string()),
+                GeneralName::IPAddress(ip) => match <[u8; 4]>::try_from(*ip) {
+                    Ok(v4) => names.push(std::net::Ipv4Addr::from(v4).to_string()),
+                    Err(_) => {
+                        if let Ok(v6) = <[u8; 16]>::try_from(*ip) {
+                            names.push(std::net::Ipv6Addr::from(v6).to_string());
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    Ok(names)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +291,22 @@ mod tests {
         CertificateDer::from_pem_slice(pem.as_bytes())
             .unwrap()
             .to_vec()
+    }
+
+    #[test]
+    fn server_certificates_are_checked_against_their_ca_and_key() {
+        let b = generate(&["nas.lan".into(), "10.0.10.40".into()], "admin", 30, 30).unwrap();
+        assert_eq!(
+            check_server(&b.ca.cert, &b.server.cert, &b.server.key).unwrap(),
+            ["nas.lan", "10.0.10.40"]
+        );
+        let other = generate(&["nas.lan".into()], "admin", 30, 30).unwrap();
+        let err = check_server(&other.ca.cert, &b.server.cert, &b.server.key).unwrap_err();
+        assert!(err.contains("isn't a valid one from this CA"), "{err}");
+        let err = check_server(&b.ca.cert, &b.server.cert, &other.server.key).unwrap_err();
+        assert!(err.contains("doesn't belong"), "{err}");
+        let err = check_server(&b.ca.cert, &b.client.cert, &b.client.key).unwrap_err();
+        assert!(err.contains("isn't a valid one"), "{err}");
     }
 
     #[test]

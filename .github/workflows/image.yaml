@@ -36,5 +36,5 @@ jobs:
       - name: Boot it and drive it with tarnctl
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf socat fdisk jq
+          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat fdisk jq
           image/test.sh
