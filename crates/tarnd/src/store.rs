@@ -39,10 +39,10 @@ impl Store {
     /// Record an applied config; returns its generation. Saving the same config
     /// as the latest generation returns that generation instead of adding one.
     pub fn save(&self, yaml: &str) -> io::Result<u64> {
-        if let Some((g, latest)) = self.latest()? {
-            if latest == yaml {
-                return Ok(g);
-            }
+        if let Some((g, latest)) = self.latest()?
+            && latest == yaml
+        {
+            return Ok(g);
         }
         let next = self.generations()?.last().map_or(1, |g| g + 1);
         let tmp = self.dir.join(format!(".{next:08}.yaml.tmp"));

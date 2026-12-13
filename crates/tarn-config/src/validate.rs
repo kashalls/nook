@@ -47,10 +47,10 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
             ),
         );
     }
-    if let Some(h) = &cfg.host.hostname {
-        if !valid_hostname(h) {
-            e.push("host.hostname", format!("{h:?} is not a valid hostname"));
-        }
+    if let Some(h) = &cfg.host.hostname
+        && !valid_hostname(h)
+    {
+        e.push("host.hostname", format!("{h:?} is not a valid hostname"));
     }
     validate_identity(cfg, &mut e);
     validate_storage(cfg, &mut e);
@@ -209,10 +209,10 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
         for (j, (field, d)) in refs.enumerate() {
             let dp = format!("{p}.{field}[{j}]");
             validate_disk_ref(d, &dp, e);
-            if let Some(k) = disk_key(d) {
-                if let Some(prev) = claimed.insert(k, dp.clone()) {
-                    e.push(&dp, format!("{d} is already claimed at {prev}"));
-                }
+            if let Some(k) = disk_key(d)
+                && let Some(prev) = claimed.insert(k, dp.clone())
+            {
+                e.push(&dp, format!("{d} is already claimed at {prev}"));
             }
         }
     }

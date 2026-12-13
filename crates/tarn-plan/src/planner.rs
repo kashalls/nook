@@ -118,13 +118,13 @@ impl<'a> Planner<'a> {
             ));
             return None;
         }
-        if let Some((exported, guid)) = &od.exported_member_of {
-            if self.import_guids.contains(guid) {
-                self.blockers.push(format!(
+        if let Some((exported, guid)) = &od.exported_member_of
+            && self.import_guids.contains(guid)
+        {
+            self.blockers.push(format!(
                     "pool {pool}: {r} ({name}) belongs to exported pool {exported} (guid {guid}), which this config imports"
                 ));
-                return None;
-            }
+            return None;
         }
         let sigs = match &od.signatures {
             Some(Ok(s)) => s,
