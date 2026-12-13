@@ -1,0 +1,30 @@
+[Unit]
+Description=Check that Tarn came up healthy
+Documentation=https://github.com/kashalls/tarn
+Wants=tarnd.service tarn-helper.service
+After=tarnd.service tarn-helper.service zfs-import.target
+Before=boot-complete.target
+OnFailure=tarn-unhealthy.service
+
+[Service]
+Type=oneshot
+User=tarn
+Group=tarn
+ExecStart=/usr/local/bin/tarn-health
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+RequiredBy=boot-complete.target

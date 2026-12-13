@@ -20,6 +20,22 @@ pub const COMMIT: &str = match option_env!("TARN_COMMIT") {
     None => "unknown",
 };
 
+/// The `IMAGE_VERSION` field of an os-release file.
+fn image_version_in(os_release: &str) -> Option<String> {
+    os_release.lines().find_map(|l| {
+        let v = l.strip_prefix("IMAGE_VERSION=")?;
+        Some(v.trim_matches(|c| c == '"' || c == '\'').to_string())
+    })
+}
+
+fn image_version() -> String {
+    ["/etc/os-release", "/usr/lib/os-release"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| image_version_in(&s))
+        .unwrap_or_default()
+}
+
 pub struct Service {
     pub host: Arc<dyn Host>,
     pub store: Arc<Store>,
@@ -91,6 +107,7 @@ impl tarn_api::Tarn for Service {
             version: VERSION.into(),
             commit: COMMIT.into(),
             hostname: self.hostname.clone(),
+            image_version: image_version(),
         }))
     }
 
@@ -197,5 +214,18 @@ impl tarn_api::Tarn for Service {
             config_yaml,
             generation,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_version_comes_from_os_release() {
+        let os = "ID=debian\nIMAGE_ID=\"tarn\"\nIMAGE_VERSION=\"0.2.0\"\n";
+        assert_eq!(image_version_in(os).as_deref(), Some("0.2.0"));
+        assert_eq!(image_version_in("IMAGE_VERSION=1\n").as_deref(), Some("1"));
+        assert_eq!(image_version_in("ID=debian\n"), None);
     }
 }

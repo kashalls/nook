@@ -1,0 +1,15 @@
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=@URL@
+MatchPattern=tarn_@v.usr-%a.@u.raw tarn_@v.usr-%a.@u.raw.xz
+
+[Target]
+Type=partition
+Path=auto
+MatchPattern=tarn_@v
+MatchPartitionType=usr
+PartitionFlags=0
+ReadOnly=1

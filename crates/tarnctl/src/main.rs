@@ -288,6 +288,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             println!("host:   {} {} (commit {})", v.hostname, v.version, v.commit);
+            if !v.image_version.is_empty() {
+                println!("image:  {}", v.image_version);
+            }
         }
         Cmd::Disks => {
             let r = client(&cli.conn)

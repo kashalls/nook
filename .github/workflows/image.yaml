@@ -25,16 +25,36 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b # v27.1
       - name: Build Tarn
-        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarnctl
-      - name: Build the image
+        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health --bin tarnctl
+      - name: Make a throwaway update signing key
         run: |
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Tarn CI updates' ed25519 sign never
+          gpg --export > "$RUNNER_TEMP/updates.gpg"
+      - name: Build 0.1.0 and 0.2.0, and a 0.3.0 whose tarnd never starts
+        env:
+          TARN_UPDATE_URL: http://10.0.2.2:8080
+          TARN_UPDATE_ON_BOOT: "1"
+        run: |
+          export TARN_UPDATE_KEYRING=$RUNNER_TEMP/updates.gpg
+          mkdir -p image/mkosi.builddir image/mkosi.output/{0.1.0,0.2.0,0.3.0}
           image/stage.sh
           # Throwaway keys: release signing keys come with the release pipeline.
           mkosi -C image genkey
-          mkosi -C image --image-version "0.0.${GITHUB_RUN_NUMBER}" build
-          ls -lh image/mkosi.output
-      - name: Boot it and drive it with tarnctl
+          mkosi -C image --image-version 0.1.0 --output-directory mkosi.output/0.1.0 build
+          mkosi -C image --image-version 0.2.0 --output-directory mkosi.output/0.2.0 build
+          broken=$RUNNER_TEMP/broken
+          mkdir -p "$broken"
+          cp target/release/tarn-helper target/release/tarn-health "$broken/"
+          printf '#!/bin/sh\nexit 1\n' > "$broken/tarnd"
+          chmod +x "$broken/tarnd"
+          TARN_BIN_DIR=$broken image/stage.sh
+          mkosi -C image --image-version 0.3.0 --output-directory mkosi.output/0.3.0 build
+          ls -lhR image/mkosi.output
+      - name: Install the test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat fdisk jq
-          image/test.sh
+          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat fdisk jq mtools
+      - name: Boot it and drive it with tarnctl
+        run: image/test.sh "$PWD/image/mkosi.output/0.1.0"
+      - name: Update to 0.2.0, then fall back from a broken 0.3.0
+        run: image/update-test.sh "$PWD"/image/mkosi.output/{0.1.0,0.2.0,0.3.0}
