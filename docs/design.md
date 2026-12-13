@@ -1,0 +1,234 @@
+# Tarn: an immutable, container-native NAS OS
+
+Status: draft, not started. Working name only.
+
+## Summary
+
+Tarn is a NAS operating system built the way Talos builds a Kubernetes node. The host is an immutable image with no shell, managed only through an authenticated API and a declarative config file. The host owns exactly three things: **disks, ZFS and identity**. Everything else, file sharing included, runs as containers: first-party images for SMB, S3, block targets and replication, or any image you bring.
+
+The new primitive is the **dataset binding**. A workload declares which datasets it needs, with what access, UID mapping and quota. The host creates them, mounts them and enforces them. That turns per-app snapshots, rollback of image and data together, and per-app replication into built-in features rather than scripts.
+
+**Recommendation:** build a single-node MVP (M0 to M2 below) on a minimal image built with an existing toolchain, and dogfood it on a real raidz2 pool before writing any UI. Decide on the base build system and the ZFS distribution question (see Open questions) first: they're the only decisions that are expensive to reverse.
+
+![Tarn architecture](architecture.svg)
+
+## Why this doesn't exist yet
+
+| | Immutable, API-only host | ZFS first-class | Containers are the extension model | Dataset binding |
+| --- | --- | --- | --- | --- |
+| Talos | yes | extension only, no pool management | yes, via Kubernetes | no |
+| TrueNAS SCALE | no, mutable appliance | yes | apps, loosely coupled | partial, host paths |
+| Unraid | no | optional | Docker | host paths |
+| Bottlerocket, Flatcar | yes | no | yes | no |
+
+Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed resource, and containers as the only way to add behaviour.
+
+## Goals
+
+- A host that can be rebuilt from its config file and its disks alone. No hidden state on the boot device that matters.
+- Pools, datasets, snapshots, replication, spares and scrubs as declarative API resources, with safe handling of destructive changes.
+- BYOC: any OCI image can run, with explicit, least-privilege access to datasets and devices.
+- First-party images for the common jobs (SMB, S3, NFS helpers, block targets, replication receiver, UI).
+- Health built in: SMART, scrub results, pool state and capacity exposed as metrics and events without extra installs.
+- GitOps-friendly: config is a file you can keep in git and apply, diff and roll back.
+
+## Non-goals
+
+- Clustering or distributed storage (Ceph, multi-node pools). Tarn is one box.
+- Running Kubernetes on the host by default. It can serve storage to a cluster; it is not a cluster node.
+- Non-ZFS filesystems for data pools. The boot device can use whatever is simplest.
+- A VM hypervisor. Possibly later as a workload, never in the core.
+- A shell, package manager or SSH on the host.
+
+## Architecture
+
+### Host image
+
+- Read-only root (squashfs) with kernel, ZFS module and userspace, containerd and the Tarn daemons, built together and versioned as one unit. **The kernel and ZFS module always ship in lockstep**; there is no way to update one alone.
+- Boot device partitions: two system slots (A/B), a small `STATE` partition holding the config and host identity, and an `EPHEMERAL` partition for container images and logs. Losing `EPHEMERAL` costs a re-pull, never data.
+- Data pools never live on the boot device.
+
+### Host daemons
+
+| Daemon | Owns |
+| --- | --- |
+| `apid` | gRPC API over mTLS; the only way in. Every call is audit-logged. |
+| `configd` | Validates config, computes a plan, applies changes in order, records generations for rollback. |
+| `storaged` | Disk inventory and claiming, pool import/create, datasets, zvols, snapshots, send/receive, dataset bindings. Talks to ZFS through libzfs/ioctls, not by shelling out. |
+| `healthd` | SMART polling, scrub scheduling and results, pool and capacity state, disk temperatures. Emits events and Prometheus metrics. |
+| `supervisor` | Runs workloads on containerd: pulls, starts, restarts, applies the capability model, mounts bound datasets. |
+| `identityd` | Users, groups and UID/GID allocation shared by every workload; optional directory join. |
+
+`knfsd` (the kernel NFS server) runs on the host as a deliberate exception: see Shares.
+
+### Request paths
+
+- **Config change:** `tarnctl apply` sends the full config; `configd` diffs it against the live state, produces a plan, and refuses destructive steps unless the plan was approved (see Safety).
+- **Workload start:** `supervisor` asks `storaged` to resolve each binding, then starts the container with exactly those mounts, the mapped UID/GID and the granted capabilities. Nothing else from the host is visible.
+- **Health:** `healthd` reads SMART and ZFS events, exports metrics on one endpoint and streams events over `apid` for alerting.
+
+## Config model
+
+One document, applied whole. Illustrative, field names not final:
+
+```yaml
+version: v1alpha1
+host:
+  hostname: tank-01
+  network:
+    interfaces:
+      - name: bond0
+        addresses: [10.0.10.40/24]
+identity:
+  groups: [{ name: media, gid: 2000 }]
+  users:  [{ name: media, uid: 2000, groups: [media] }]
+storage:
+  pools:
+    - name: tank
+      mode: import            # import | create; create needs an approved plan
+      guid: "1234567890123456789"
+      layout: raidz2
+      disks:
+        - wwn: "0x5000c500a1b2c3d4"
+        - wwn: "0x5000c500a1b2c3d5"
+      spares:
+        - wwn: "0x5000c500a1b2c3d9"
+      scrub: { schedule: "0 2 1 * *" }
+  datasets:
+    - name: tank/media
+      owner: { uid: 2000, gid: 2000, mode: "0775" }
+      properties: { recordsize: 1M, compression: zstd }
+      quota: 20T
+    - name: tank/apps
+  snapshotPolicies:
+    - name: hourly
+      datasets: [tank/apps]
+      schedule: "0 * * * *"
+      keep: { hourly: 48, daily: 14 }
+  replication:
+    - name: offsite
+      datasets: [tank/apps]
+      target: { workload: zrepl-push }
+workloads:
+  - name: samba
+    image: ghcr.io/tarn-os/samba:latest
+    network: host
+    bind:
+      - dataset: tank/media
+        path: /shares/media
+        access: rw
+    capabilities: [net_bind_service]
+    config:
+      shares:
+        - { name: media, path: /shares/media, group: media }
+  - name: jellyfin
+    image: docker.io/jellyfin/jellyfin:latest
+    user: media
+    bind:
+      - dataset: tank/apps/jellyfin     # created on demand under tank/apps
+        path: /config
+        properties: { recordsize: 16K }
+      - dataset: tank/media
+        path: /media
+        access: ro
+    devices: [gpu.render]
+    ports: [{ host: 8096, container: 8096 }]
+    update: { snapshotBefore: true }
+```
+
+## Dataset bindings and the capability model
+
+A binding is the only way a workload sees host storage. It names:
+
+- **dataset:** existing, or created on demand under a parent the workload is allowed to create in.
+- **access:** `ro` or `rw`. Read-only is enforced by a read-only bind mount, not trust.
+- **identity:** the workload runs as a named Tarn user; there are no raw UIDs in workload specs.
+- **properties and quota:** a workload may request properties (recordsize, compression) on datasets it owns, never on shared ones.
+
+Capabilities are an allow-list per workload: `net_bind_service`, `host_network`, named devices (`gpu.render`, `disk.<wwn>` for block targets), `zfs.snapshot` on bound datasets. There is no `privileged: true`. A workload that needs raw block devices, such as an NVMe-oF target exporting zvols, gets **zvol device nodes only**, never whole disks.
+
+What bindings enable:
+
+- **Snapshot before update:** with `snapshotBefore`, the supervisor snapshots every rw dataset the workload owns, pulls the new image, starts it, and on `tarnctl rollback workload jellyfin` restores both the previous image digest and the snapshot.
+- **Per-app backup:** replicating a workload means its owned datasets plus its spec, so it can be restored as a unit on another Tarn host.
+- **Teardown:** deleting a workload never deletes its datasets. They become orphaned and are reported until explicitly removed.
+
+## Shares
+
+| Protocol | Where | Why |
+| --- | --- | --- |
+| NFS | Host (`knfsd`), exports declared in config | The kernel server can't run in a container cleanly, and userspace NFS-Ganesha trades performance and maturity for isolation. NFS is common enough to justify a host feature. Ganesha remains an optional image. |
+| SMB | Container (Samba), host networking | Runs fine containerized. Needs `identityd` for consistent UIDs; directory join and idmap are the hard part. |
+| S3 | Container (Garage or similar) | Ordinary app on a bound dataset. |
+| iSCSI / NVMe-oF | Container with zvol device capabilities | Kernel target modules (LIO, nvmet) are loaded by the host; the container only configures them. Needs care: configfs is host-global, so only one target workload is allowed. |
+
+### ACLs
+
+ZFS on Linux supports POSIX ACLs; NFSv4-style ACLs on Linux exist in TrueNAS's OpenZFS builds, and their upstream status needs checking. SMB clients expect NT-style semantics. **MVP uses POSIX ACLs plus `identityd` users**, which covers homelab use; NFSv4 ACLs and AD join come later. This is the area most likely to grow without bound, so it needs a fixed scope.
+
+## Safety
+
+This is the part that decides whether anyone trusts it with their data.
+
+- **Disks are claimed by WWN or serial, never by `/dev/sdX`.** A disk that isn't in the config is never touched.
+- **Foreign data is never overwritten implicitly.** If a disk to be claimed has any partition table, filesystem or ZFS label, `configd` refuses unless the plan contains an explicit `wipe` entry naming that disk's serial.
+- **Plan, then apply.** `tarnctl plan` prints every step. Destructive steps (create, destroy, wipe, detach, dataset delete, property changes that rewrite data) need `tarnctl apply --approve <plan-hash>`, so a stale plan can't be applied to a changed system.
+- **Import by GUID, never by name,** so a second pool called `tank` from another box is never imported by accident.
+- **No automatic `zpool upgrade`.** Feature flags are only enabled by an explicit API call, after warning that older Tarn releases can no longer import the pool.
+- **Config generations.** Every applied config is kept; rolling back config never rolls back data.
+
+## Updates
+
+- A/B: the new image is written to the inactive slot and booted once on trial. If the API doesn't report healthy, with all configured pools imported, within a timeout, the bootloader returns to the old slot.
+- Before staging, `storaged` checks that the new image's ZFS can read every feature enabled on every pool. If not, the update is refused.
+- Workload images update independently of the host, with optional snapshot-before-update.
+
+## Recovery
+
+No shell, but no dead ends either:
+
+- **Maintenance mode:** booting with pools not imported. The API stays up, pools can be imported read-only, and `zpool status`-equivalent data is available.
+- **Toolbox:** `tarnctl toolbox` starts a first-party image containing the ZFS and disk utilities with full host access, only after an explicit API call, with a time limit, and audit-logged. This replaces the "privileged pod with host binaries mounted in" pattern people use on Talos today.
+- **Rebuild:** fresh install plus config file plus existing disks must reproduce the same system. Tested in CI.
+
+## Observability
+
+- One Prometheus endpoint from the host: pool state, vdev errors, scrub age and result, capacity, ARC stats, SMART attributes and temperature per disk (labelled by WWN, serial and bay if known), workload restarts.
+- An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling.
+- Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%.
+
+## Kubernetes integration
+
+Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to the storage host or the TrueNAS API, neither of which Tarn has. A small Tarn CSI driver calls `apid` with a scoped client certificate to create datasets for NFS PVCs and zvols for NVMe-oF/iSCSI PVCs, and to take snapshots. The scoped certificate can only touch datasets under one parent, such as `tank/k8s`.
+
+## First-party images
+
+`samba`, `nfs-ganesha` (optional), `garage`, `nvmeof-target`, `iscsi-target`, `replication` (push and receive over ZFS send/receive), `ui`, `toolbox`. Each is versioned against the Tarn API and published with signatures that `supervisor` can verify.
+
+## Milestones
+
+| | Scope | Done when |
+| --- | --- | --- |
+| M0 | Image builds and boots; `apid`, `storaged` read-only; import an existing pool by GUID | Existing pool imports read-only and `tarnctl pool status` matches `zpool status` |
+| M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset |
+| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies | A pulled disk raises an event within a minute; scrub results are visible as metrics |
+| M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
+| M4 | Pool create/replace/spare with plan approval; replication image | Disk replacement end to end through the API on real hardware |
+| M5 | CSI driver, NVMe-oF image, UI | A Kubernetes cluster runs its PVCs from Tarn |
+
+## Open questions
+
+1. **Base build system.** Reuse Talos's open-source build tooling (fast start, familiar model, ties to an upstream whose direction is uncertain), mkosi (systemd-oriented, well suited to image builds), or Buildroot (smallest, most work). Needs a short spike.
+2. **Shipping ZFS.** ZFS is CDDL and Linux is GPL. Distributions disagree on whether shipping a prebuilt module is acceptable. Shipping it as a separately built, separately signed extension image is the conservative route. Needs a deliberate decision, not a default.
+3. **Init system.** Own PID 1 (Talos model, full control, more code) or systemd (more features for free, larger surface).
+4. **ACL scope** beyond POSIX for v1.
+5. **UI.** First-party image only, or part of the core? Leaning image.
+6. **Name.** "Tarn" is a placeholder.
+
+## Risks
+
+- **Data-loss bugs** are fatal to trust. Mitigation: read-only first milestone, plan approval, never touching unclaimed disks, a fault-injection test rig (power loss during resilver, disks dropping mid-write) before M4 ships.
+- **Kernel/ZFS lockstep** means every kernel security fix waits on OpenZFS compatibility.
+- **Hardware variety** (HBAs, enclosure LEDs, bay mapping) is unbounded. Support a short, tested list.
+- **SMB and identity** can absorb unlimited effort. Keep it scoped.
+- **Solo maintenance.** The project is only viable if the core stays small; most features should be images, not host code.

@@ -1,0 +1,143 @@
+use tarn_disks::Inventory;
+use tarn_zfs::{CreatePool, Zfs};
+
+use crate::{Plan, Step};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApplyError {
+    #[error("plan is blocked:\n{}", .0.iter().map(|b| format!("  - {b}")).collect::<Vec<_>>().join("\n"))]
+    Blocked(Vec<String>),
+    #[error("plan {hash} has destructive steps; review it, then apply with approval {hash}")]
+    NeedsApproval { hash: String },
+    #[error(
+        "approval {given} does not match the current plan {current}; the host or config changed since it was planned"
+    )]
+    StaleApproval { given: String, current: String },
+    #[error("step {} failed ({step}): {error}; {index} earlier step(s) completed", index + 1)]
+    StepFailed {
+        index: usize,
+        step: Box<Step>,
+        error: String,
+    },
+}
+
+/// Execute a plan computed from the current state. Stops at the first failing step.
+/// Returns the number of steps run.
+pub fn apply(
+    plan: &Plan,
+    approval: Option<&str>,
+    inv: &dyn Inventory,
+    zfs: &dyn Zfs,
+) -> Result<usize, ApplyError> {
+    if !plan.blockers.is_empty() {
+        return Err(ApplyError::Blocked(plan.blockers.clone()));
+    }
+    match approval {
+        Some(given) if given != plan.hash => {
+            return Err(ApplyError::StaleApproval {
+                given: given.to_string(),
+                current: plan.hash.clone(),
+            });
+        }
+        None if plan.needs_approval() => {
+            return Err(ApplyError::NeedsApproval {
+                hash: plan.hash.clone(),
+            });
+        }
+        _ => {}
+    }
+    for (index, step) in plan.steps.iter().enumerate() {
+        run(step, inv, zfs).map_err(|error| ApplyError::StepFailed {
+            index,
+            step: Box::new(step.clone()),
+            error,
+        })?;
+    }
+    Ok(plan.steps.len())
+}
+
+fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
+    let z = |r: tarn_zfs::Result<()>| r.map_err(|e| e.to_string());
+    match step {
+        Step::WipeDisk {
+            disk,
+            serial,
+            device,
+            ..
+        } => {
+            // Re-resolve right before writing: kernel names can move between plan and apply.
+            let disks = inv.disks().map_err(|e| e.to_string())?;
+            let d = disks
+                .iter()
+                .find(|d| &d.name == disk && d.serial.as_deref() == Some(serial.as_str()))
+                .ok_or_else(|| format!("{disk} no longer has serial {serial}; plan again"))?;
+            if &d.path != device {
+                return Err(format!(
+                    "{disk} is now at {}, not {}; plan again",
+                    d.path.display(),
+                    device.display()
+                ));
+            }
+            inv.wipe(d).map_err(|e| e.to_string())
+        }
+        Step::CreatePool {
+            pool,
+            vdev_type,
+            devices,
+            disks,
+            spares,
+            spare_disks,
+            properties,
+            root_properties,
+        } => {
+            for (device, disk) in devices
+                .iter()
+                .zip(disks)
+                .chain(spares.iter().zip(spare_disks))
+            {
+                same_disk(inv, device, disk)?;
+            }
+            z(zfs.create_pool(&CreatePool {
+                name: pool.clone(),
+                vdev_type: vdev_type.clone(),
+                devices: devices.clone(),
+                spares: spares.clone(),
+                properties: properties.clone(),
+                root_properties: root_properties.clone(),
+            }))
+        }
+        Step::ImportPool {
+            guid, read_only, ..
+        } => z(zfs.import(*guid, *read_only)),
+        Step::AddSpare { pool, device, disk } => {
+            same_disk(inv, device, disk)?;
+            z(zfs.add_spare(pool, device))
+        }
+        Step::CreateDataset {
+            dataset,
+            properties,
+        } => z(zfs.create_dataset(dataset, properties)),
+        Step::SetProperty {
+            dataset,
+            property,
+            to,
+            ..
+        } => z(zfs.set_property(dataset, property, to)),
+    }
+}
+
+/// Check that a device path still leads to the disk it did when planned:
+/// by-id links can be retargeted between plan and apply.
+fn same_disk(inv: &dyn Inventory, device: &std::path::Path, disk: &str) -> Result<(), String> {
+    match inv.disk_for_path(device) {
+        Some(now) if now == disk => Ok(()),
+        Some(now) => Err(format!(
+            "{} now points at {now}, not {disk}; plan again",
+            device.display()
+        )),
+        None => Err(format!(
+            "{} no longer resolves to a disk; plan again",
+            device.display()
+        )),
+    }
+}

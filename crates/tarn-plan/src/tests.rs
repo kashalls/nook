@@ -1,0 +1,525 @@
+use tarn_config::Config;
+use tarn_disks::Signature;
+use tarn_disks::fake::FakeInventory;
+use tarn_zfs::Zfs;
+use tarn_zfs::fake::FakeZfs;
+
+use crate::{ApplyError, Plan, Step, apply, observe, plan};
+
+const GIB: u64 = 1 << 30;
+
+struct Host {
+    inv: FakeInventory,
+    zfs: FakeZfs,
+}
+
+impl Host {
+    /// Four blank disks sda..sdd with serials A..D and WWNs 0x...a..0x...d.
+    fn new() -> Self {
+        let disks = ["a", "b", "c", "d"]
+            .iter()
+            .map(|n| {
+                (
+                    FakeInventory::disk(
+                        &format!("sd{n}"),
+                        &format!("0x500000000000000{n}"),
+                        &n.to_uppercase(),
+                        10 * GIB,
+                    ),
+                    vec![],
+                )
+            })
+            .collect();
+        Self {
+            inv: FakeInventory::new(disks),
+            zfs: FakeZfs::new(),
+        }
+    }
+
+    fn plan(&self, yaml: &str) -> Plan {
+        let cfg = Config::from_yaml(yaml).unwrap();
+        let obs = observe(&cfg, &self.inv, &self.zfs).unwrap();
+        plan(&cfg, &obs)
+    }
+
+    fn apply(&self, yaml: &str, approval: Option<&str>) -> Result<usize, ApplyError> {
+        let p = self.plan(yaml);
+        apply(&p, approval, &self.inv, &self.zfs)
+    }
+
+    fn apply_approved(&self, yaml: &str) -> usize {
+        let p = self.plan(yaml);
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+        apply(&p, Some(&p.hash), &self.inv, &self.zfs).unwrap()
+    }
+}
+
+const CREATE: &str = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: raidz1
+      disks: [ { wwn: "0x500000000000000a" }, { serial: B }, { wwn: "naa.500000000000000C" } ]
+      properties: { ashift: "12" }
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M }
+    - name: tank/apps
+"#;
+
+fn has(list: &[String], needle: &str) -> bool {
+    list.iter().any(|m| m.contains(needle))
+}
+
+#[test]
+fn create_on_blank_disks_needs_approval_then_converges() {
+    let h = Host::new();
+    let p = h.plan(CREATE);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    assert_eq!(p.steps.len(), 3);
+    let Step::CreatePool {
+        vdev_type, devices, ..
+    } = &p.steps[0]
+    else {
+        panic!("first step should create the pool: {:?}", p.steps)
+    };
+    assert_eq!(vdev_type.as_deref(), Some("raidz1"));
+    assert_eq!(
+        devices[0].to_str().unwrap(),
+        "/dev/disk/by-id/wwn-0x500000000000000a"
+    );
+    assert!(matches!(&p.steps[1], Step::CreateDataset { dataset, .. } if dataset == "tank/apps"));
+    assert!(p.needs_approval());
+
+    let err = h.apply(CREATE, None).unwrap_err();
+    assert!(matches!(err, ApplyError::NeedsApproval { ref hash } if *hash == p.hash));
+    assert!(h.zfs.calls().is_empty(), "nothing runs without approval");
+
+    assert_eq!(h.apply_approved(CREATE), 3);
+    let again = h.plan(CREATE);
+    assert!(again.is_noop(), "{:?}", again.steps);
+    assert!(
+        has(&again.warnings, "set mode: import"),
+        "{:?}",
+        again.warnings
+    );
+}
+
+#[test]
+fn existing_data_blocks_until_wipe_is_named() {
+    let h = Host::new();
+    h.inv
+        .set_signatures("sdb", vec![Signature::Gpt, Signature::Zfs]);
+    let p = h.plan(CREATE);
+    assert!(
+        has(&p.blockers, "add `{ serial: B }` to storage.wipe"),
+        "{:?}",
+        p.blockers
+    );
+    assert!(matches!(
+        h.apply(CREATE, Some(&p.hash)),
+        Err(ApplyError::Blocked(_))
+    ));
+
+    let with_wipe = format!("{CREATE}  wipe: [ {{ serial: B }} ]\n");
+    let p = h.plan(&with_wipe);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    assert!(
+        matches!(&p.steps[0], Step::WipeDisk { disk, signatures, .. } if disk == "sdb" && signatures.len() == 2)
+    );
+    h.apply_approved(&with_wipe);
+    assert_eq!(h.inv.wiped(), ["sdb"]);
+}
+
+#[test]
+fn wipe_never_applies_to_unclaimed_disks() {
+    let h = Host::new();
+    h.inv.set_signatures("sdd", vec![Signature::Ext]);
+    let cfg = format!("{CREATE}  wipe: [ {{ serial: D }} ]\n");
+    let p = h.plan(&cfg);
+    assert!(!p.steps.iter().any(|s| matches!(s, Step::WipeDisk { .. })));
+    assert!(
+        has(&p.warnings, "serial D is not needed"),
+        "{:?}",
+        p.warnings
+    );
+    h.apply_approved(&cfg);
+    assert!(h.inv.wiped().is_empty());
+}
+
+#[test]
+fn missing_and_ambiguous_disks_block() {
+    let h = Host::new();
+    h.inv.remove("sdc");
+    let p = h.plan(CREATE);
+    assert!(
+        has(&p.blockers, "no disk with wwn naa.500000000000000C"),
+        "{:?}",
+        p.blockers
+    );
+    assert!(!p.steps.iter().any(|s| matches!(s, Step::CreatePool { .. })));
+
+    let dup = Host {
+        inv: FakeInventory::new(vec![
+            (FakeInventory::disk("sda", "0x1", "SAME", GIB), vec![]),
+            (FakeInventory::disk("sdb", "0x2", "SAME", GIB), vec![]),
+        ]),
+        zfs: FakeZfs::new(),
+    };
+    let p = dup.plan(
+        "version: v1alpha1\nstorage: { pools: [ { name: t, mode: create, layout: stripe, disks: [ { serial: SAME } ] } ] }",
+    );
+    assert!(
+        has(&p.blockers, "matches more than one disk (sda, sdb)"),
+        "{:?}",
+        p.blockers
+    );
+}
+
+#[test]
+fn disks_in_other_pools_are_never_claimed() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("old", 9, vec!["/dev/sdb1".into()]);
+    h.zfs.import(9, false).unwrap();
+    let p = h.plan(CREATE);
+    assert!(
+        has(&p.blockers, "(sdb) is already part of pool old"),
+        "{:?}",
+        p.blockers
+    );
+}
+
+#[test]
+fn create_refuses_to_shadow_an_exported_pool() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("tank", 77, vec!["/dev/sdd1".into()]);
+    let p = h.plan(CREATE);
+    assert!(
+        has(&p.blockers, "exported pool named tank (guid 77)"),
+        "{:?}",
+        p.blockers
+    );
+}
+
+const IMPORT: &str = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: import
+      guid: "77"
+      disks: [ { serial: A } ]
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M, atime: "off" }
+"#;
+
+#[test]
+fn import_is_not_destructive_and_datasets_follow() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("tank", 77, vec!["/dev/sda1".into()]);
+    let p = h.plan(IMPORT);
+    assert_eq!(
+        p.steps,
+        [Step::ImportPool {
+            pool: "tank".into(),
+            guid: 77,
+            read_only: false
+        }]
+    );
+    assert!(!p.needs_approval());
+    assert!(
+        has(&p.warnings, "apply again afterwards"),
+        "{:?}",
+        p.warnings
+    );
+    assert_eq!(h.apply(IMPORT, None).unwrap(), 1);
+
+    let p = h.plan(IMPORT);
+    assert!(
+        matches!(&p.steps[..], [Step::CreateDataset { dataset, .. }] if dataset == "tank/media")
+    );
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    h.apply(IMPORT, None).unwrap();
+    assert!(h.plan(IMPORT).is_noop());
+}
+
+#[test]
+fn import_guid_mismatches_block() {
+    let h = Host::new();
+    let p = h.plan(IMPORT);
+    assert!(
+        has(&p.blockers, "neither imported nor found"),
+        "{:?}",
+        p.blockers
+    );
+
+    h.zfs.add_exported_pool("tank", 5, vec![]);
+    h.zfs.import(5, false).unwrap();
+    let p = h.plan(IMPORT);
+    assert!(
+        has(&p.blockers, "a different pool named tank (guid 5)"),
+        "{:?}",
+        p.blockers
+    );
+
+    let renamed = Host::new();
+    renamed.zfs.add_exported_pool("puddle", 77, vec![]);
+    renamed.zfs.import(77, false).unwrap();
+    let p = renamed.plan(IMPORT);
+    assert!(has(&p.blockers, "imported as puddle"), "{:?}", p.blockers);
+}
+
+#[test]
+fn property_drift_is_reconciled_by_normalized_value() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("tank", 77, vec!["/dev/sda1".into()]);
+    h.zfs.import(77, false).unwrap();
+    h.zfs
+        .create_dataset(
+            "tank/media",
+            &[("recordsize".to_string(), "1048576".to_string())].into(),
+        )
+        .unwrap();
+    let p = h.plan(IMPORT);
+    assert_eq!(
+        p.steps,
+        [Step::SetProperty {
+            dataset: "tank/media".into(),
+            property: "atime".into(),
+            from: Some("on".into()),
+            to: "off".into()
+        }]
+    );
+    assert!(!p.needs_approval());
+}
+
+#[test]
+fn create_only_properties_block_instead_of_changing() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("tank", 77, vec![]);
+    h.zfs.import(77, false).unwrap();
+    h.zfs
+        .create_dataset(
+            "tank/smb",
+            &[("casesensitivity".to_string(), "sensitive".to_string())].into(),
+        )
+        .unwrap();
+    let p = h.plan(
+        r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "77" } ]
+  datasets: [ { name: tank/smb, properties: { casesensitivity: insensitive } } ]
+"#,
+    );
+    assert!(
+        has(&p.blockers, "can only be set when the dataset is created"),
+        "{:?}",
+        p.blockers
+    );
+}
+
+#[test]
+fn unmanaged_datasets_are_reported_not_touched() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("tank", 77, vec![]);
+    h.zfs.import(77, false).unwrap();
+    for i in 0..12 {
+        h.zfs
+            .create_dataset(&format!("tank/x{i:02}"), &Default::default())
+            .unwrap();
+    }
+    let p = h.plan(
+        "version: v1alpha1\nstorage: { pools: [ { name: tank, mode: import, guid: \"77\" } ] }",
+    );
+    assert!(p.is_noop());
+    assert!(
+        has(&p.warnings, "12 dataset(s) not in the config"),
+        "{:?}",
+        p.warnings
+    );
+    assert!(has(&p.warnings, "tank/x09, ..."), "{:?}", p.warnings);
+}
+
+#[test]
+fn spares_are_added_to_existing_pools_with_approval() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("tank", 77, vec!["/dev/sda1".into()]);
+    h.zfs.import(77, false).unwrap();
+    let cfg = r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "77", spares: [ { serial: D } ] } ]
+"#;
+    let p = h.plan(cfg);
+    assert!(
+        matches!(&p.steps[..], [Step::AddSpare { device, .. }] if device.to_str() == Some("/dev/disk/by-id/wwn-0x500000000000000d"))
+    );
+    assert!(p.needs_approval());
+    h.apply_approved(cfg);
+    assert!(h.plan(cfg).is_noop(), "spare is now a member");
+}
+
+#[test]
+fn approval_goes_stale_when_the_host_changes() {
+    let h = Host::new();
+    let first = h.plan(CREATE);
+    h.inv.set_signatures("sdb", vec![Signature::Mbr]);
+    let cfg = format!("{CREATE}  wipe: [ {{ serial: B }} ]\n");
+    match h.apply(&cfg, Some(&first.hash)) {
+        Err(ApplyError::StaleApproval { given, current }) => {
+            assert_eq!(given, first.hash);
+            assert_ne!(current, first.hash);
+        }
+        other => panic!("expected stale approval, got {other:?}"),
+    }
+    assert!(h.inv.wiped().is_empty());
+}
+
+#[test]
+fn wipe_rechecks_identity_before_writing() {
+    let h = Host::new();
+    h.inv.set_signatures("sdb", vec![Signature::Gpt]);
+    let cfg = format!("{CREATE}  wipe: [ {{ serial: B }} ]\n");
+    let p = h.plan(&cfg);
+    // The disk disappears between plan and apply.
+    h.inv.remove("sdb");
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    assert!(
+        matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer has serial B")),
+        "{err}"
+    );
+    assert!(h.zfs.calls().is_empty());
+}
+
+#[test]
+fn create_rechecks_device_links_before_writing() {
+    let h = Host::new();
+    let p = h.plan(CREATE);
+    // The by-id link for sdc goes away (or is retargeted) between plan and apply.
+    h.inv.remove("sdc");
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    assert!(
+        matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer resolves")),
+        "{err}"
+    );
+    assert!(h.zfs.calls().is_empty());
+}
+
+#[test]
+fn the_same_disk_cannot_be_claimed_twice() {
+    let h = Host::new();
+    // One disk named by WWN and by serial.
+    let cfg = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { wwn: "0x500000000000000a" }, { serial: A } ]
+"#;
+    let p = h.plan(cfg);
+    assert!(
+        has(&p.blockers, "are the same disk (sda)"),
+        "{:?}",
+        p.blockers
+    );
+    assert!(p.steps.is_empty());
+}
+
+#[test]
+fn disks_of_a_pool_being_imported_are_never_claimed() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("old", 77, vec!["/dev/sda1".into(), "/dev/sdb1".into()]);
+    h.inv
+        .set_signatures("sdb", vec![Signature::Gpt, Signature::Zfs]);
+    let cfg = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: old
+      mode: import
+      guid: "77"
+      disks: [ { serial: A } ]
+    - name: tank
+      mode: create
+      layout: stripe
+      disks: [ { serial: B } ]
+  wipe: [ { serial: B } ]
+"#;
+    let p = h.plan(cfg);
+    assert!(
+        has(
+            &p.blockers,
+            "belongs to exported pool old (guid 77), which this config imports"
+        ),
+        "{:?}",
+        p.blockers
+    );
+    assert!(!p.steps.iter().any(|s| matches!(s, Step::WipeDisk { .. })));
+}
+
+#[test]
+fn root_dataset_properties_are_set_at_pool_creation() {
+    let h = Host::new();
+    let cfg = format!(
+        "{CREATE}    - name: tank\n      properties: {{ compression: zstd, atime: false }}\n"
+    );
+    let p = h.plan(&cfg);
+    let Step::CreatePool {
+        root_properties, ..
+    } = &p.steps[0]
+    else {
+        panic!("{:?}", p.steps);
+    };
+    assert_eq!(root_properties["compression"], "zstd");
+    assert_eq!(root_properties["atime"], "off");
+    assert!(
+        !p.steps
+            .iter()
+            .any(|s| matches!(s, Step::CreateDataset { dataset, .. } if dataset == "tank"))
+    );
+    h.apply_approved(&cfg);
+    assert!(h.plan(&cfg).is_noop(), "{:?}", h.plan(&cfg).steps);
+}
+
+#[test]
+fn apply_stops_at_the_first_failure() {
+    let h = Host::new();
+    h.zfs.fail_next("create_dataset tank/apps");
+    let p = h.plan(CREATE);
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    assert!(
+        matches!(err, ApplyError::StepFailed { index: 1, .. }),
+        "{err}"
+    );
+    assert_eq!(h.zfs.calls(), ["create_pool tank"]);
+}
+
+#[test]
+fn hash_is_stable_and_specific() {
+    let h = Host::new();
+    assert_eq!(h.plan(CREATE).hash, h.plan(CREATE).hash);
+    let other = CREATE.replace("recordsize: 1M", "recordsize: 512K");
+    assert_ne!(h.plan(CREATE).hash, h.plan(&other).hash);
+    assert_eq!(h.plan(CREATE).hash.len(), 16);
+}
+
+#[test]
+fn plan_serializes_for_the_api() {
+    let h = Host::new();
+    let p = h.plan(CREATE);
+    let json = serde_json::to_string(&p).unwrap();
+    assert!(json.contains(r#""action":"createPool""#), "{json}");
+    let back: Plan = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, p);
+}

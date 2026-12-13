@@ -1,1 +1,152 @@
 # tarn
+
+An immutable, API-driven NAS operating system: the host owns disks, ZFS and identity; everything else runs as containers. Design: [docs/design.md](docs/design.md).
+
+**Status: early prototype.** This repository holds the host's control plane, not a bootable image yet. Nothing here has been run against production pools.
+
+## What works today
+
+| Piece | What it does |
+| --- | --- |
+| `tarn-config` | The `v1alpha1` config document: parsing, and validation of everything that can be checked offline. |
+| `tarn-disks` | Disk discovery from sysfs by WWN and serial, `/dev/disk/by-id` resolution, and probing for existing data (GPT, MBR, ZFS labels, ext, XFS, btrfs, LUKS, NTFS, swap). |
+| `tarn-zfs` | A `Zfs` trait with a CLI backend (`zpool`/`zfs` with script-friendly output) and an in-memory fake. |
+| `tarn-plan` | Observes the host, plans the changes a config needs, and applies them under the safety rules below. |
+| `tarn-api` | The gRPC API (`proto/tarn/v1alpha1/tarn.proto`), mTLS helpers and a small PKI. |
+| `tarnd` | The host daemon: the API over mutual TLS and Prometheus metrics. |
+| `tarnctl` | The CLI, for Linux, macOS and Windows. |
+
+Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication, scrub scheduling, SMART.
+
+## Safety model
+
+- Only disks named in the config are touched, matched by WWN or serial, never by `/dev/sdX`.
+- A disk that holds anything (a known signature, ZFS labels inside a partition, or any non-zero bytes at either end) is wiped only if `storage.wipe` names its serial. Its identity is checked again right before writing, and the wipe is refused if the disk or any partition on it is mounted, in a pool, or otherwise held open.
+- A disk is never claimed twice, and never if it belongs to an imported pool or to an exported pool that the same config imports. Device links are re-resolved right before `zpool create`.
+- Pools are imported by GUID, never forced, never upgraded, and without mounting their datasets.
+- Properties that can discard data, such as `volsize`, are not accepted.
+- Datasets are never destroyed. Datasets that aren't in the config are reported and left alone.
+- Plans that write to disks (wipe, create pool, add spare) need approval: the plan's hash. If the host or config changes after you plan, the hash changes and the apply is refused.
+- Every connection is TLS 1.3 with post-quantum protection on both halves: key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768, so traffic recorded today can't be decrypted later by a quantum computer), and every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
+- Client certificates carry a role. `admin` can do everything; `read` can call everything except apply, including plans; `metrics` can only scrape metrics. Every role can scrape.
+- Every `zpool`/`zfs` command has a time limit (`--zfs-query-timeout`, default 60s; `--zfs-change-timeout`, default 30m), so a hung command can't hold the host's lock forever.
+
+## Try it without hardware
+
+```sh
+cargo build --release
+alias tarnctl=target/release/tarnctl
+
+# CA, server and admin client certificates, plus a tarnctl context.
+tarnctl pki init -o ./pki --san 127.0.0.1
+
+# The fake backend has four blank 4 TiB disks and touches nothing real.
+target/release/tarnd --backend fake --state-dir ./state \
+  --tls-cert pki/server.pem --tls-key pki/server-key.pem --client-ca pki/ca.pem &
+
+tarnctl disks
+cat > tarn.yaml <<'YAML'
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: raidz1
+      disks: [ { serial: FAKE0000 }, { serial: FAKE0001 }, { serial: FAKE0002 } ]
+      spares: [ { serial: FAKE0003 } ]
+  datasets:
+    - { name: tank/media, properties: { recordsize: 1M, compression: zstd } }
+YAML
+tarnctl plan -f tarn.yaml
+tarnctl apply -f tarn.yaml                    # refused: prints the hash to approve
+tarnctl apply -f tarn.yaml --approve <hash>
+tarnctl pools
+
+# Metrics need a client certificate too; issue one that can only scrape.
+tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom
+curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key.pem \
+  https://127.0.0.1:9273/metrics | grep tarn_pool
+```
+
+A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
+
+```yaml
+- job_name: tarn
+  scheme: https
+  tls_config:
+    ca_file: /etc/prometheus/tarn/ca.pem
+    cert_file: /etc/prometheus/tarn/prometheus.pem
+    key_file: /etc/prometheus/tarn/prometheus-key.pem
+  static_configs:
+    - targets: ["nas.lan:9273"]
+```
+
+`tarnctl apply` exits with 2 when the plan is blocked and 3 when it needs approval.
+
+## Config
+
+```yaml
+version: v1alpha1
+host:
+  hostname: tank-01
+identity:
+  groups: [ { name: media, gid: 2000 } ]
+  users: [ { name: media, uid: 2000, groups: [media] } ]
+storage:
+  pools:
+    - name: tank
+      mode: import                # or create, which needs layout and disks
+      guid: "1234567890123456789" # zpool get -H -o value guid tank
+      readOnly: false
+      spares: [ { wwn: "0x5000c500a1b2c3d9" } ]
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M, compression: zstd, quota: 20T }
+  wipe:
+    - serial: ZCH0FFE1            # allow destroying what's on this disk
+```
+
+`identity` is validated but not acted on yet.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The real-ZFS tests create file-backed pools, so they need root and the ZFS tools. They're skipped unless asked for:
+
+```sh
+bin=$(cargo test -p tarnd --test real_zfs --no-run --message-format=json \
+  | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
+sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1
+```
+
+CI runs all of this, including the real-ZFS tests on an Ubuntu runner, and checks the minimum supported Rust version from `Cargo.toml`.
+
+## Releases and verifying them
+
+Pushing a `v*` tag that matches the workspace version builds:
+
+- `tarnctl` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows (x86_64 and arm64);
+- `tarnd` for Linux (x86_64 and aarch64, static musl);
+- a `SHA256SUMS` file.
+
+Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. Pin the verification to the release tag: pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code. To verify a download of `v0.1.0`:
+
+```sh
+cosign verify-blob \
+  --bundle tarnctl-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/kashalls/tarn/.github/workflows/build.yaml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  tarnctl-x86_64-unknown-linux-musl.tar.gz
+
+gh attestation verify tarnctl-x86_64-unknown-linux-musl.tar.gz \
+  --repo kashalls/tarn \
+  --signer-workflow kashalls/tarn/.github/workflows/build.yaml \
+  --source-ref refs/tags/v0.1.0
+```
+
+Pushes to `main` build, sign and verify the same artifacts, so signing is exercised before a release. Pull request builds are not signed.

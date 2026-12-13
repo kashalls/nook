@@ -1,0 +1,195 @@
+//! Turns a config and the observed state of a host into an ordered plan, and
+//! applies a plan only when it is unblocked and, if destructive, approved.
+//!
+//! Safety rules enforced here:
+//! - only disks named in the config are ever touched, matched by WWN or serial;
+//! - a disk with any existing signature is wiped only if `storage.wipe` names its serial;
+//! - pools are imported by GUID, never forced, never upgraded;
+//! - datasets are never destroyed; unmanaged ones are reported;
+//! - destructive steps need the plan's hash as approval, so a stale plan can't be applied.
+
+mod apply;
+mod observe;
+mod planner;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tarn_disks::Signature;
+
+pub use apply::{ApplyError, apply};
+pub use observe::{ObserveError, Observed, ObservedDisk, observe};
+pub use planner::plan;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum Step {
+    #[serde(rename_all = "camelCase")]
+    WipeDisk {
+        disk: String,
+        serial: String,
+        device: PathBuf,
+        signatures: Vec<Signature>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreatePool {
+        pool: String,
+        vdev_type: Option<String>,
+        devices: Vec<PathBuf>,
+        /// Kernel names of `devices`, re-checked before the pool is created.
+        disks: Vec<String>,
+        spares: Vec<PathBuf>,
+        spare_disks: Vec<String>,
+        properties: BTreeMap<String, String>,
+        /// Properties of the pool's root dataset.
+        root_properties: BTreeMap<String, String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ImportPool {
+        pool: String,
+        guid: u64,
+        read_only: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddSpare {
+        pool: String,
+        device: PathBuf,
+        disk: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateDataset {
+        dataset: String,
+        properties: BTreeMap<String, String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetProperty {
+        dataset: String,
+        property: String,
+        from: Option<String>,
+        to: String,
+    },
+}
+
+impl Step {
+    /// Steps that write to disks which may hold data. Property changes are never
+    /// destructive because properties that can discard data are not accepted.
+    pub fn destructive(&self) -> bool {
+        matches!(
+            self,
+            Step::WipeDisk { .. } | Step::CreatePool { .. } | Step::AddSpare { .. }
+        )
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::WipeDisk {
+                disk,
+                serial,
+                signatures,
+                ..
+            } => {
+                let sigs: Vec<String> = signatures.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "wipe disk {disk} (serial {serial}), destroying: {}",
+                    sigs.join(", ")
+                )
+            }
+            Step::CreatePool {
+                pool,
+                vdev_type,
+                devices,
+                spares,
+                ..
+            } => {
+                write!(
+                    f,
+                    "create pool {pool} ({}) on {} disk(s)",
+                    vdev_type.as_deref().unwrap_or("stripe"),
+                    devices.len()
+                )?;
+                if !spares.is_empty() {
+                    write!(f, " with {} spare(s)", spares.len())?;
+                }
+                Ok(())
+            }
+            Step::ImportPool {
+                pool,
+                guid,
+                read_only,
+            } => write!(
+                f,
+                "import pool {pool} (guid {guid}){}",
+                if *read_only { " read-only" } else { "" }
+            ),
+            Step::AddSpare { pool, device, .. } => {
+                write!(f, "add spare {} to pool {pool}", device.display())
+            }
+            Step::CreateDataset {
+                dataset,
+                properties,
+            } => {
+                write!(f, "create dataset {dataset}")?;
+                if !properties.is_empty() {
+                    let p: Vec<String> =
+                        properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    write!(f, " ({})", p.join(", "))?;
+                }
+                Ok(())
+            }
+            Step::SetProperty {
+                dataset,
+                property,
+                from,
+                to,
+            } => write!(
+                f,
+                "set {property} on {dataset}: {} -> {to}",
+                from.as_deref().unwrap_or("unset")
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+    /// Problems that stop the plan from being applied at all.
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Identifies these exact steps; required as approval when any step is destructive.
+    pub hash: String,
+}
+
+impl Plan {
+    pub fn new(steps: Vec<Step>, blockers: Vec<String>, warnings: Vec<String>) -> Self {
+        let hash = hash_steps(&steps);
+        Self {
+            steps,
+            blockers,
+            warnings,
+            hash,
+        }
+    }
+
+    pub fn needs_approval(&self) -> bool {
+        self.steps.iter().any(Step::destructive)
+    }
+
+    pub fn is_noop(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
+fn hash_steps(steps: &[Step]) -> String {
+    let json = serde_json::to_vec(steps).expect("steps always serialize");
+    hex::encode(&Sha256::digest(&json)[..8])
+}
+
+#[cfg(test)]
+mod tests;

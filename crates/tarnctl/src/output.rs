@@ -1,0 +1,214 @@
+//! Human-readable rendering of API responses.
+
+use std::fmt::Write;
+
+use tarn_api::v1alpha1::{Disk, Pool, PoolsResponse, Vdev};
+use tarn_plan::Plan;
+
+pub fn bytes(n: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+/// Left-aligned columns separated by two spaces.
+pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
+    let mut widths: Vec<usize> = header.iter().map(|h| h.len()).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate() {
+            widths[i] = widths[i].max(c.chars().count());
+        }
+    }
+    let line = |cells: Vec<&str>| {
+        let s: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        s.join("  ").trim_end().to_string()
+    };
+    let mut out = line(header.to_vec());
+    for r in rows {
+        out.push('\n');
+        out.push_str(&line(r.iter().map(String::as_str).collect()));
+    }
+    out.push('\n');
+    out
+}
+
+fn dash(s: &str) -> String {
+    if s.is_empty() { "-".into() } else { s.into() }
+}
+
+pub fn disks(disks: &[Disk]) -> String {
+    let rows: Vec<Vec<String>> = disks
+        .iter()
+        .map(|d| {
+            vec![
+                d.name.clone(),
+                bytes(d.size_bytes),
+                dash(&d.wwn),
+                dash(&d.serial),
+                dash(&d.model),
+                dash(&d.member_of),
+            ]
+        })
+        .collect();
+    table(&["NAME", "SIZE", "WWN", "SERIAL", "MODEL", "POOL"], &rows)
+}
+
+fn vdev_rows(v: &Vdev, depth: usize, rows: &mut Vec<Vec<String>>) {
+    let mut name = format!("{}{}", "  ".repeat(depth), v.name);
+    if !v.note.is_empty() {
+        name = format!("{name} ({})", v.note);
+    }
+    rows.push(vec![
+        name,
+        v.state.clone(),
+        v.read_errors.to_string(),
+        v.write_errors.to_string(),
+        v.checksum_errors.to_string(),
+    ]);
+    for c in &v.children {
+        vdev_rows(c, depth + 1, rows);
+    }
+}
+
+fn pool(p: &Pool) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "pool:   {} (guid {})", p.name, p.guid);
+    let _ = writeln!(
+        out,
+        "health: {}{}",
+        p.health,
+        if p.read_only { ", read-only" } else { "" }
+    );
+    let _ = writeln!(
+        out,
+        "space:  {} used of {} ({} free)",
+        bytes(p.allocated),
+        bytes(p.size),
+        bytes(p.free)
+    );
+    if !p.scan.is_empty() {
+        let _ = writeln!(out, "scan:   {}", p.scan);
+    }
+    if !p.errors.is_empty() {
+        let _ = writeln!(out, "errors: {}", p.errors);
+    }
+    let mut rows = Vec::new();
+    for v in &p.vdevs {
+        vdev_rows(v, 1, &mut rows);
+    }
+    for g in &p.groups {
+        rows.push(vec![
+            format!("  {}", g.name),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ]);
+        for v in &g.vdevs {
+            vdev_rows(v, 2, &mut rows);
+        }
+    }
+    out.push('\n');
+    out.push_str(&table(
+        &["DEVICE", "STATE", "READ", "WRITE", "CKSUM"],
+        &rows,
+    ));
+    out
+}
+
+pub fn pools(r: &PoolsResponse) -> String {
+    let mut parts: Vec<String> = r.pools.iter().map(pool).collect();
+    if r.pools.is_empty() {
+        parts.push("no pools imported\n".into());
+    }
+    if !r.importable.is_empty() {
+        let rows: Vec<Vec<String>> = r
+            .importable
+            .iter()
+            .map(|i| vec![i.name.clone(), i.guid.to_string(), i.state.clone()])
+            .collect();
+        parts.push(format!(
+            "importable pools (not imported):\n{}",
+            table(&["NAME", "GUID", "STATE"], &rows)
+        ));
+    }
+    parts.join("\n")
+}
+
+pub fn plan(p: &Plan) -> String {
+    let mut out = String::new();
+    if p.steps.is_empty() {
+        out.push_str("No changes: the host matches the config.\n");
+    } else {
+        let _ = writeln!(out, "Plan {}:", p.hash);
+        for (i, s) in p.steps.iter().enumerate() {
+            let mark = if s.destructive() { "!" } else { " " };
+            let _ = writeln!(out, " {mark} {:>2}. {s}", i + 1);
+        }
+        if p.needs_approval() {
+            out.push_str("\nSteps marked ! write to disks and destroy whatever is on them.\n");
+        }
+    }
+    if !p.warnings.is_empty() {
+        out.push_str("\nWarnings:\n");
+        for w in &p.warnings {
+            let _ = writeln!(out, "  - {w}");
+        }
+    }
+    if !p.blockers.is_empty() {
+        out.push_str("\nBlocked, nothing will be applied:\n");
+        for b in &p.blockers {
+            let _ = writeln!(out, "  - {b}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn humanizes_bytes() {
+        assert_eq!(bytes(512), "512 B");
+        assert_eq!(bytes(1536), "1.5 KiB");
+        assert_eq!(bytes(12 << 40), "12.0 TiB");
+    }
+
+    #[test]
+    fn aligns_tables() {
+        let t = table(&["A", "LONGER"], &[vec!["xyz".into(), "1".into()]]);
+        assert_eq!(t, "A    LONGER\nxyz  1\n");
+    }
+
+    #[test]
+    fn renders_plans() {
+        let p = Plan::new(
+            vec![tarn_plan::Step::ImportPool {
+                pool: "tank".into(),
+                guid: 1,
+                read_only: true,
+            }],
+            vec!["nope".into()],
+            vec!["careful".into()],
+        );
+        let s = plan(&p);
+        assert!(s.contains("import pool tank (guid 1) read-only"), "{s}");
+        assert!(s.contains("Warnings:\n  - careful"), "{s}");
+        assert!(s.contains("Blocked"), "{s}");
+        assert!(!s.contains("Steps marked !"), "{s}");
+    }
+}

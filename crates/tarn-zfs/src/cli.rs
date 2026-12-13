@@ -1,0 +1,548 @@
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::{
+    CreatePool, Error, Importable, Pool, PropValue, Result, Zfs, parse_importable, parse_status,
+};
+
+#[derive(Debug)]
+pub struct Output {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs external programs; swapped out in tests.
+pub trait Runner: Send + Sync {
+    /// Run `program` and wait at most `timeout`, failing with
+    /// [`io::ErrorKind::TimedOut`] after killing it.
+    fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output>;
+}
+
+pub struct SystemRunner;
+
+impl Runner for SystemRunner {
+    fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
+        // The parsers match English output.
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let drain = |mut r: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        };
+        let stdout = drain(Box::new(child.stdout.take().expect("piped")));
+        let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                // A process stuck in the kernel can't die until its call returns;
+                // reap it in the background rather than wait here.
+                std::thread::spawn(move || child.wait());
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("timed out after {}s", timeout.as_secs_f64()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Ok(Output {
+            code: status.code(),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
+        })
+    }
+}
+
+/// Default limit for commands that only read state.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default limit for commands that change pools or datasets.
+pub const CHANGE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Query,
+    Change,
+}
+
+/// Drives the `zpool` and `zfs` command-line tools with script-friendly flags.
+pub struct CliZfs<R: Runner = SystemRunner> {
+    runner: R,
+    zpool: String,
+    zfs: String,
+    search_dirs: Vec<PathBuf>,
+    query_timeout: Duration,
+    change_timeout: Duration,
+}
+
+impl CliZfs<SystemRunner> {
+    pub fn system() -> Self {
+        Self::new(SystemRunner)
+    }
+}
+
+impl<R: Runner> CliZfs<R> {
+    pub fn new(runner: R) -> Self {
+        Self {
+            runner,
+            zpool: "zpool".into(),
+            zfs: "zfs".into(),
+            search_dirs: Vec::new(),
+            query_timeout: QUERY_TIMEOUT,
+            change_timeout: CHANGE_TIMEOUT,
+        }
+    }
+
+    /// How long a command may run: `query` for reads, `change` for writes.
+    pub fn with_timeouts(mut self, query: Duration, change: Duration) -> Self {
+        self.query_timeout = query;
+        self.change_timeout = change;
+        self
+    }
+
+    pub fn with_binaries(mut self, zpool: impl Into<String>, zfs: impl Into<String>) -> Self {
+        self.zpool = zpool.into();
+        self.zfs = zfs.into();
+        self
+    }
+
+    /// Directories `zpool import` searches for devices (`-d`), instead of the default.
+    pub fn with_search_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.search_dirs = dirs;
+        self
+    }
+
+    fn run(&self, program: &str, args: &[String], kind: Kind) -> Result<Output> {
+        let timeout = match kind {
+            Kind::Query => self.query_timeout,
+            Kind::Change => self.change_timeout,
+        };
+        self.runner
+            .run(program, args, timeout)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::TimedOut => Error::Timeout {
+                    cmd: format!("{program} {}", args.join(" ")),
+                    after: timeout,
+                    changing: matches!(kind, Kind::Change),
+                },
+                _ => Error::Io(e),
+            })
+    }
+
+    fn exec(&self, program: &str, args: Vec<String>, kind: Kind) -> Result<Output> {
+        let cmd = format!("{program} {}", args.join(" "));
+        let out = self.run(program, &args, kind)?;
+        if out.code != Some(0) {
+            return Err(Error::Command {
+                cmd,
+                code: out.code,
+                stderr: out.stderr.trim().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    fn zpool(&self, kind: Kind, args: Vec<String>) -> Result<String> {
+        self.exec(&self.zpool, args, kind).map(|o| o.stdout)
+    }
+
+    fn zfs(&self, kind: Kind, args: Vec<String>) -> Result<String> {
+        self.exec(&self.zfs, args, kind).map(|o| o.stdout)
+    }
+
+    fn search_args(&self) -> Vec<String> {
+        self.search_dirs
+            .iter()
+            .flat_map(|d| ["-d".to_string(), d.display().to_string()])
+            .collect()
+    }
+}
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn parse_err(cmd: &str, detail: impl Into<String>) -> Error {
+    Error::Parse {
+        cmd: cmd.into(),
+        detail: detail.into(),
+    }
+}
+
+fn kv_args(flag: &str, props: &BTreeMap<String, String>) -> Vec<String> {
+    props
+        .iter()
+        .flat_map(|(k, v)| [s(flag), format!("{k}={v}")])
+        .collect()
+}
+
+impl<R: Runner> Zfs for CliZfs<R> {
+    fn pools(&self) -> Result<Vec<Pool>> {
+        let list = self.zpool(
+            Kind::Query,
+            vec![
+                s("list"),
+                s("-H"),
+                s("-p"),
+                s("-o"),
+                s("name,guid,health,size,allocated,free,readonly"),
+            ],
+        )?;
+        let mut pools = Vec::new();
+        for line in list.lines().filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [name, guid, health, size, alloc, free, ro] = f[..] else {
+                return Err(parse_err("zpool list", format!("bad row {line:?}")));
+            };
+            let num = |v: &str| {
+                v.parse::<u64>()
+                    .map_err(|_| parse_err("zpool list", format!("bad number {v:?}")))
+            };
+            let out = self.zpool(Kind::Query, vec![s("status"), s("-P"), s("-p"), s(name)])?;
+            let status = parse_status(&out).map_err(|d| parse_err("zpool status", d))?;
+            pools.push(Pool {
+                name: name.into(),
+                guid: num(guid)?,
+                health: health.into(),
+                size: num(size)?,
+                allocated: num(alloc)?,
+                free: num(free)?,
+                read_only: ro == "on",
+                status,
+            });
+        }
+        Ok(pools)
+    }
+
+    fn importable(&self) -> Result<Vec<Importable>> {
+        let mut args = vec![s("import")];
+        args.extend(self.search_args());
+        let out = self.run(&self.zpool, &args, Kind::Query)?;
+        let text = format!("{}{}", out.stdout, out.stderr);
+        if out.code != Some(0) {
+            if text.contains("no pools available") {
+                return Ok(Vec::new());
+            }
+            return Err(Error::Command {
+                cmd: format!("{} {}", self.zpool, args.join(" ")),
+                code: out.code,
+                stderr: out.stderr.trim().to_string(),
+            });
+        }
+        parse_importable(&text).map_err(|d| parse_err("zpool import", d))
+    }
+
+    fn import(&self, guid: u64, read_only: bool) -> Result<()> {
+        // -N: datasets of a pool from elsewhere could mount over host paths, and
+        // Tarn does not manage mounts yet.
+        let mut args = vec![s("import"), s("-N")];
+        args.extend(self.search_args());
+        if read_only {
+            args.extend([s("-o"), s("readonly=on")]);
+        }
+        args.push(guid.to_string());
+        self.zpool(Kind::Change, args).map(drop)
+    }
+
+    fn create_pool(&self, req: &CreatePool) -> Result<()> {
+        let mut args = vec![s("create")];
+        args.extend(kv_args("-o", &req.properties));
+        args.extend(kv_args("-O", &req.root_properties));
+        args.push(req.name.clone());
+        args.extend(req.vdev_type.clone());
+        args.extend(req.devices.iter().map(|d| d.display().to_string()));
+        if !req.spares.is_empty() {
+            args.push(s("spare"));
+            args.extend(req.spares.iter().map(|d| d.display().to_string()));
+        }
+        self.zpool(Kind::Change, args).map(drop)
+    }
+
+    fn add_spare(&self, pool: &str, device: &Path) -> Result<()> {
+        self.zpool(
+            Kind::Change,
+            vec![s("add"), s(pool), s("spare"), device.display().to_string()],
+        )
+        .map(drop)
+    }
+
+    fn datasets(&self, pool: &str) -> Result<Vec<String>> {
+        let out = self.zfs(
+            Kind::Query,
+            vec![
+                s("list"),
+                s("-H"),
+                s("-o"),
+                s("name"),
+                s("-t"),
+                s("filesystem,volume"),
+                s("-r"),
+                s(pool),
+            ],
+        )?;
+        Ok(out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect())
+    }
+
+    fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let out = self.zfs(
+            Kind::Query,
+            vec![
+                s("get"),
+                s("-H"),
+                s("-p"),
+                s("-o"),
+                s("property,value,source"),
+                keys.join(","),
+                s(dataset),
+            ],
+        )?;
+        let mut props = BTreeMap::new();
+        for line in out.lines().filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [key, value, source] = f[..] else {
+                return Err(parse_err("zfs get", format!("bad row {line:?}")));
+            };
+            // Unset user properties come back as `-` with source `-`.
+            if value == "-" && source == "-" {
+                continue;
+            }
+            props.insert(
+                key.to_string(),
+                PropValue {
+                    value: value.to_string(),
+                    source: source.to_string(),
+                },
+            );
+        }
+        Ok(props)
+    }
+
+    fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()> {
+        let mut args = vec![s("create"), s("-p")];
+        args.extend(kv_args("-o", props));
+        args.push(s(name));
+        self.zfs(Kind::Change, args).map(drop)
+    }
+
+    fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()> {
+        self.zfs(
+            Kind::Change,
+            vec![s("set"), format!("{key}={value}"), s(dataset)],
+        )
+        .map(drop)
+    }
+
+    fn scrub(&self, pool: &str) -> Result<()> {
+        self.zpool(Kind::Change, vec![s("scrub"), s(pool)])
+            .map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Replays canned outputs and records every command line it was asked to run.
+    #[derive(Default)]
+    struct Script {
+        replies: Mutex<Vec<(i32, &'static str, &'static str)>>,
+        calls: Mutex<Vec<String>>,
+        timeouts: Mutex<Vec<Duration>>,
+    }
+
+    impl Script {
+        fn new(replies: Vec<(i32, &'static str, &'static str)>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into_iter().rev().collect()),
+                calls: Mutex::default(),
+                timeouts: Mutex::default(),
+            }
+        }
+    }
+
+    impl Runner for &Script {
+        fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
+            self.timeouts.lock().unwrap().push(timeout);
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", args.join(" ")));
+            let (code, stdout, stderr) =
+                self.replies.lock().unwrap().pop().expect("unexpected call");
+            Ok(Output {
+                code: Some(code),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        }
+    }
+
+    const STATUS: &str = "  pool: tank
+ state: ONLINE
+config:
+
+\tNAME          STATE     READ WRITE CKSUM
+\ttank          ONLINE       0     0     0
+\t  /dev/sdb    ONLINE       0     0     0
+
+errors: No known data errors
+";
+
+    #[test]
+    fn lists_pools_with_status() {
+        let script = Script::new(vec![
+            (0, "tank\t42\tONLINE\t1000\t10\t990\toff\n", ""),
+            (0, STATUS, ""),
+        ]);
+        let pools = CliZfs::new(&script).pools().unwrap();
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].guid, 42);
+        assert!(!pools[0].read_only);
+        assert_eq!(pools[0].status.device_paths(), ["/dev/sdb"]);
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            [
+                "zpool list -H -p -o name,guid,health,size,allocated,free,readonly",
+                "zpool status -P -p tank"
+            ]
+        );
+    }
+
+    #[test]
+    fn import_is_by_guid_and_never_forced() {
+        let script = Script::new(vec![(0, "", "")]);
+        CliZfs::new(&script)
+            .with_search_dirs(vec!["/tmp/vdevs".into()])
+            .import(42, true)
+            .unwrap();
+        let call = script.calls.lock().unwrap()[0].clone();
+        assert_eq!(call, "zpool import -N -d /tmp/vdevs -o readonly=on 42");
+        assert!(!call.contains("-f"));
+    }
+
+    #[test]
+    fn no_importable_pools_is_not_an_error() {
+        let script = Script::new(vec![(1, "", "no pools available to import\n")]);
+        assert!(CliZfs::new(&script).importable().unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_pool_args() {
+        let script = Script::new(vec![(0, "", "")]);
+        CliZfs::new(&script)
+            .create_pool(&CreatePool {
+                name: "tank".into(),
+                vdev_type: Some("raidz2".into()),
+                devices: vec!["/d/a".into(), "/d/b".into(), "/d/c".into()],
+                spares: vec!["/d/s".into()],
+                properties: [("ashift".to_string(), "12".to_string())].into(),
+                root_properties: [("compression".to_string(), "zstd".to_string())].into(),
+            })
+            .unwrap();
+        assert_eq!(
+            script.calls.lock().unwrap()[0],
+            "zpool create -o ashift=12 -O compression=zstd tank raidz2 /d/a /d/b /d/c spare /d/s"
+        );
+    }
+
+    #[test]
+    fn properties_skip_unset_user_props() {
+        let script = Script::new(vec![(
+            0,
+            "recordsize\t1048576\tlocal\ncompression\tzstd\tinherited from tank\nex:note\t-\t-\n",
+            "",
+        )]);
+        let keys = vec!["recordsize".into(), "compression".into(), "ex:note".into()];
+        let props = CliZfs::new(&script)
+            .properties("tank/media", &keys)
+            .unwrap();
+        assert_eq!(props.len(), 2);
+        assert_eq!(props["recordsize"].value, "1048576");
+        assert_eq!(props["compression"].source, "inherited from tank");
+    }
+
+    #[test]
+    fn command_failure_carries_stderr() {
+        let script = Script::new(vec![(1, "", "cannot create 'tank/x': permission denied\n")]);
+        let err = CliZfs::new(&script)
+            .create_dataset("tank/x", &BTreeMap::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("permission denied"), "{err}");
+    }
+
+    #[test]
+    fn reads_and_writes_get_their_own_timeouts() {
+        let script = Script::new(vec![(0, "", ""), (0, "", "")]);
+        let zfs =
+            CliZfs::new(&script).with_timeouts(Duration::from_secs(5), Duration::from_secs(500));
+        zfs.datasets("tank").unwrap();
+        zfs.set_property("tank", "atime", "off").unwrap();
+        assert_eq!(
+            *script.timeouts.lock().unwrap(),
+            [Duration::from_secs(5), Duration::from_secs(500)]
+        );
+    }
+
+    #[test]
+    fn timeouts_are_reported_with_the_command() {
+        struct Hang;
+        impl Runner for Hang {
+            fn run(&self, _: &str, _: &[String], _: Duration) -> io::Result<Output> {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
+            }
+        }
+        let err = CliZfs::new(Hang).import(42, false).unwrap_err();
+        assert!(
+            matches!(&err, Error::Timeout { cmd, changing: true, .. } if cmd == "zpool import -N 42"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("plan again"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_kills_commands_that_overrun() {
+        let start = Instant::now();
+        let err = SystemRunner
+            .run("sleep", &[s("10")], Duration::from_millis(200))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        let out = SystemRunner
+            .run(
+                "sh",
+                &[s("-c"), s("echo out; echo err >&2; exit 3")],
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (Some(3), "out\n", "err\n")
+        );
+    }
+}

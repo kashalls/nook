@@ -1,0 +1,486 @@
+//! End-to-end tests of the API over real mTLS, backed by the fake disks and ZFS.
+
+use std::sync::Arc;
+
+use tarn_api::pki::{self, Bundle};
+use tarn_api::v1alpha1::{
+    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
+};
+use tarn_disks::fake::FakeInventory;
+use tarn_plan::{Plan, Step};
+use tarn_zfs::fake::FakeZfs;
+use tarnd::Service;
+use tarnd::store::Store;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tonic::Code;
+
+struct Server {
+    addr: String,
+    pki: Bundle,
+    _stop: oneshot::Sender<()>,
+    _state: tempfile::TempDir,
+}
+
+fn inventory() -> Arc<FakeInventory> {
+    Arc::new(FakeInventory::new(
+        ["a", "b", "c"]
+            .iter()
+            .map(|n| {
+                (
+                    FakeInventory::disk(
+                        &format!("sd{n}"),
+                        &format!("0x500000000000000{n}"),
+                        &n.to_uppercase(),
+                        1 << 40,
+                    ),
+                    vec![],
+                )
+            })
+            .collect(),
+    ))
+}
+
+async fn start() -> Server {
+    let pki = pki::generate(&["localhost".into(), "127.0.0.1".into()], "admin", 30, 30).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let svc = Service {
+        inv: inventory(),
+        zfs: Arc::new(FakeZfs::new()),
+        store: Arc::new(Store::open(state.path()).unwrap()),
+        hostname: "test-host".into(),
+        lock: Arc::default(),
+    };
+    let tls = tarn_api::server_tls(
+        pki.server.cert.as_bytes(),
+        pki.server.key.as_bytes(),
+        pki.ca.cert.as_bytes(),
+    );
+    let (tx, rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        tarnd::serve_api(listener, tls, svc, async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    Server {
+        addr,
+        pki,
+        _stop: tx,
+        _state: state,
+    }
+}
+
+async fn client(s: &Server) -> tarn_api::TarnClient<tonic::transport::Channel> {
+    tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        s.pki.client.cert.as_bytes(),
+        s.pki.client.key.as_bytes(),
+    )
+    .await
+    .unwrap()
+}
+
+const MIRROR: &str = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { serial: A }, { serial: B } ]
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M }
+"#;
+
+#[tokio::test]
+async fn version_over_mtls() {
+    let s = start().await;
+    let v = client(&s)
+        .await
+        .version(VersionRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(v.hostname, "test-host");
+    assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn rejects_clients_from_another_ca() {
+    let s = start().await;
+    let other = pki::generate(&["localhost".into()], "intruder", 30, 30).unwrap();
+    let result = async {
+        let mut c = tarn_api::connect(
+            &s.addr,
+            s.pki.ca.cert.as_bytes(),
+            other.client.cert.as_bytes(),
+            other.client.key.as_bytes(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        c.version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(
+        result.is_err(),
+        "a client cert from another CA must be refused"
+    );
+}
+
+#[tokio::test]
+async fn rejects_server_certs_used_as_client_certs() {
+    let s = start().await;
+    let result = async {
+        let mut c = tarn_api::connect(
+            &s.addr,
+            s.pki.ca.cert.as_bytes(),
+            s.pki.server.cert.as_bytes(),
+            s.pki.server.key.as_bytes(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        c.version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(
+        result.is_err(),
+        "a certificate without the clientAuth EKU must be refused"
+    );
+}
+
+#[tokio::test]
+async fn rejects_clients_without_a_certificate() {
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+    let s = start().await;
+    let result = async {
+        let tls =
+            ClientTlsConfig::new().ca_certificate(Certificate::from_pem(s.pki.ca.cert.as_bytes()));
+        let channel = Endpoint::from_shared(tarn_api::endpoint_url(&s.addr))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+            .connect()
+            .await
+            .map_err(|e| e.to_string())?;
+        tarn_api::TarnClient::new(channel)
+            .version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(result.is_err(), "anonymous clients must be refused");
+}
+
+#[tokio::test]
+async fn rejects_servers_from_another_ca() {
+    let s = start().await;
+    let other = pki::generate(&["localhost".into()], "admin", 30, 30).unwrap();
+    let result = async {
+        let mut c = tarn_api::connect(
+            &s.addr,
+            other.ca.cert.as_bytes(),
+            s.pki.client.cert.as_bytes(),
+            s.pki.client.key.as_bytes(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        c.version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(
+        result.is_err(),
+        "a server the client's CA didn't sign must be refused"
+    );
+}
+
+#[tokio::test]
+async fn plan_approve_apply_roundtrip() {
+    let s = start().await;
+    let mut c = client(&s).await;
+
+    let plan: Plan = serde_json::from_str(
+        &c.plan(PlanRequest {
+            config_yaml: MIRROR.into(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .plan_json,
+    )
+    .unwrap();
+    assert!(plan.needs_approval());
+    assert!(matches!(plan.steps[0], Step::CreatePool { .. }));
+
+    let refused = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        refused.message().contains(&plan.hash),
+        "{}",
+        refused.message()
+    );
+
+    let stale = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: "0000000000000000".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), Code::FailedPrecondition);
+    assert!(
+        stale.message().contains("does not match"),
+        "{}",
+        stale.message()
+    );
+
+    let done = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: plan.hash.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(done.steps_run, 2);
+    assert_eq!(done.generation, 1);
+
+    let cfg = c
+        .get_config(GetConfigRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(cfg.generation, 1);
+    assert!(cfg.config_yaml.contains("tank/media"));
+
+    let disks = c.disks(DisksRequest {}).await.unwrap().into_inner().disks;
+    let member: Vec<(&str, &str)> = disks
+        .iter()
+        .map(|d| (d.name.as_str(), d.member_of.as_str()))
+        .collect();
+    assert_eq!(member, [("sda", "tank"), ("sdb", "tank"), ("sdc", "")]);
+
+    let pools = c.pools(PoolsRequest {}).await.unwrap().into_inner();
+    assert_eq!(pools.pools.len(), 1);
+    assert_eq!(pools.pools[0].vdevs[0].name, "mirror-0");
+
+    let again = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(again.steps_run, 0, "converged config is a no-op");
+    assert_eq!(again.generation, 1);
+}
+
+#[tokio::test]
+async fn invalid_config_is_invalid_argument() {
+    let s = start().await;
+    let err = client(&s)
+        .await
+        .plan(PlanRequest {
+            config_yaml: "version: v9\n".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(
+        err.message().contains("unsupported version"),
+        "{}",
+        err.message()
+    );
+}
+
+async fn scrape(
+    addr: std::net::SocketAddr,
+    ca: &str,
+    cert: &str,
+    key: &str,
+) -> std::io::Result<String> {
+    scrape_with(tarn_api::crypto_provider(), addr, ca, cert, key).await
+}
+
+async fn scrape_with(
+    provider: rustls::crypto::CryptoProvider,
+    addr: std::net::SocketAddr,
+    ca: &str,
+    cert: &str,
+    key: &str,
+) -> std::io::Result<String> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    let provider = Arc::new(provider);
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(ca.as_bytes()).unwrap())
+        .unwrap();
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots);
+    let cfg = if cert.is_empty() {
+        builder.with_no_client_auth()
+    } else {
+        builder
+            .with_client_auth_cert(
+                vec![CertificateDer::from_pem_slice(cert.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap(),
+            )
+            .unwrap()
+    };
+    let tcp = tokio::net::TcpStream::connect(addr).await?;
+    let mut conn = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await?;
+    conn.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut body = String::new();
+    conn.read_to_string(&mut body).await?;
+    Ok(body)
+}
+
+#[tokio::test]
+async fn metrics_need_a_metrics_or_admin_certificate() {
+    let pki = pki::generate(&["localhost".into()], "admin", 30, 30).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tls = tarnd::metrics_tls(
+        pki.server.cert.as_bytes(),
+        pki.server.key.as_bytes(),
+        pki.ca.cert.as_bytes(),
+    )
+    .unwrap();
+    let (tx, rx) = oneshot::channel::<()>();
+    tokio::spawn(tarnd::serve_metrics(
+        listener,
+        tls,
+        inventory(),
+        Arc::new(FakeZfs::new()),
+        async {
+            let _ = rx.await;
+        },
+    ));
+    let ca = &pki.ca.cert;
+
+    let prom = pki::issue_client(&pki.ca.key, "prometheus", pki::Role::Metrics, 30).unwrap();
+    let viewer = pki::issue_client(&pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    for (who, pem) in [
+        ("metrics", &prom),
+        ("read", &viewer),
+        ("admin", &pki.client),
+    ] {
+        let body = scrape(addr, ca, &pem.cert, &pem.key).await.unwrap();
+        assert!(body.starts_with("HTTP/1.1 200"), "{who}: {body}");
+        assert!(body.contains("tarn_disk_info{disk=\"sda\""), "{body}");
+        assert!(
+            body.contains("tarn_collector_error{source=\"zfs\"} 0"),
+            "{body}"
+        );
+    }
+
+    let other = pki::generate(&["localhost".into()], "intruder", 30, 30).unwrap();
+    let refused = [
+        ("no certificate", String::new(), String::new()),
+        (
+            "another CA",
+            other.client.cert.clone(),
+            other.client.key.clone(),
+        ),
+        (
+            "server certificate",
+            pki.server.cert.clone(),
+            pki.server.key.clone(),
+        ),
+    ];
+    for (who, cert, key) in refused {
+        let r = scrape(addr, ca, &cert, &key).await;
+        assert!(
+            !r.as_deref().is_ok_and(|b| b.contains("tarn_")),
+            "{who} must not get metrics: {r:?}"
+        );
+    }
+
+    // A client that offers only classical key exchange can't connect at all.
+    let classical = rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        ],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    };
+    let r = scrape_with(classical, addr, ca, &prom.cert, &prom.key).await;
+    assert!(r.is_err(), "classical key exchange must be refused: {r:?}");
+    drop(tx);
+}
+
+#[tokio::test]
+async fn read_certificates_can_look_but_not_apply() {
+    let s = start().await;
+    let viewer = pki::issue_client(&s.pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    let mut c = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        viewer.cert.as_bytes(),
+        viewer.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    c.version(VersionRequest {}).await.unwrap();
+    c.disks(DisksRequest {}).await.unwrap();
+    c.pools(PoolsRequest {}).await.unwrap();
+    c.get_config(GetConfigRequest {}).await.unwrap();
+    let plan = c
+        .plan(PlanRequest {
+            config_yaml: MIRROR.into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+    let err = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: plan.hash,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
+    assert!(err.message().contains("admin"), "{err}");
+}
+
+#[tokio::test]
+async fn metrics_certificates_cannot_use_the_api() {
+    let s = start().await;
+    let prom = pki::issue_client(&s.pki.ca.key, "prometheus", pki::Role::Metrics, 30).unwrap();
+    let mut c = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        prom.cert.as_bytes(),
+        prom.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let err = c.version(VersionRequest {}).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
+}

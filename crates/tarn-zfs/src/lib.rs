@@ -1,0 +1,153 @@
+//! ZFS access behind a trait: a CLI-driven implementation for real hosts and an
+//! in-memory fake for tests.
+
+mod cli;
+pub mod fake;
+mod parse;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use cli::{CHANGE_TIMEOUT, CliZfs, Output, QUERY_TIMEOUT, Runner, SystemRunner};
+pub use parse::{parse_importable, parse_status};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{cmd} failed (exit {code:?}): {stderr}")]
+    Command {
+        cmd: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("unexpected output from {cmd}: {detail}")]
+    Parse { cmd: String, detail: String },
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{cmd} did not finish within {}s and was killed{}", after.as_secs(), if *changing { "; it may still have taken effect, so plan again to see the current state" } else { "" })]
+    Timeout {
+        cmd: String,
+        after: std::time::Duration,
+        changing: bool,
+    },
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A node in a pool's vdev tree, as `zpool status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vdev {
+    pub name: String,
+    pub state: String,
+    pub read_errors: u64,
+    pub write_errors: u64,
+    pub checksum_errors: u64,
+    /// Free text after the counters, such as `was /dev/sdd1` or `currently in use`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Vdev>,
+}
+
+impl Vdev {
+    pub fn leaves(&self) -> Vec<&Vdev> {
+        if self.children.is_empty() {
+            vec![self]
+        } else {
+            self.children.iter().flat_map(Vdev::leaves).collect()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<String>,
+    /// The pool's data vdevs: the children of the pool's root line.
+    pub vdevs: Vec<Vdev>,
+    /// Auxiliary groups by header: `spares`, `logs`, `cache`, `special`, `dedup`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, Vec<Vdev>>,
+}
+
+impl PoolStatus {
+    /// Every leaf device path: data, auxiliary and spare devices.
+    pub fn device_paths(&self) -> Vec<&str> {
+        self.vdevs
+            .iter()
+            .chain(self.groups.values().flatten())
+            .flat_map(Vdev::leaves)
+            .map(|v| v.name.as_str())
+            .collect()
+    }
+
+    pub fn spares(&self) -> &[Vdev] {
+        self.groups.get("spares").map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pool {
+    pub name: String,
+    pub guid: u64,
+    pub health: String,
+    pub size: u64,
+    pub allocated: u64,
+    pub free: u64,
+    pub read_only: bool,
+    pub status: PoolStatus,
+}
+
+/// A pool found on disks but not imported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Importable {
+    pub name: String,
+    pub guid: u64,
+    pub state: String,
+    /// Names from the pool's config listing, as `zpool import` prints them: vdev
+    /// names, devices relative to `/dev` or `/dev/disk/by-id`, or absolute paths.
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePool {
+    pub name: String,
+    /// `mirror`, `raidz2`, ...; `None` for a stripe.
+    pub vdev_type: Option<String>,
+    pub devices: Vec<PathBuf>,
+    pub spares: Vec<PathBuf>,
+    pub properties: BTreeMap<String, String>,
+    /// Root dataset properties, passed with `-O`.
+    #[serde(default)]
+    pub root_properties: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropValue {
+    pub value: String,
+    pub source: String,
+}
+
+pub trait Zfs: Send + Sync {
+    fn pools(&self) -> Result<Vec<Pool>>;
+    fn importable(&self) -> Result<Vec<Importable>>;
+    /// Import by GUID, never by name, never forced, and without mounting datasets.
+    fn import(&self, guid: u64, read_only: bool) -> Result<()>;
+    fn create_pool(&self, req: &CreatePool) -> Result<()>;
+    fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
+    /// Filesystems and volumes in a pool, the root dataset included.
+    fn datasets(&self, pool: &str) -> Result<Vec<String>>;
+    /// Values of the requested properties; unset user properties are left out.
+    fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>>;
+    /// Create a dataset and any missing parents; `props` apply to the dataset itself.
+    fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()>;
+    fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()>;
+    fn scrub(&self, pool: &str) -> Result<()>;
+}

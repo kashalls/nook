@@ -1,0 +1,393 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use tarn_config::{Config, DiskRef, Pool as PoolCfg, PoolMode, props};
+
+use crate::observe::{ObservedDisk, matches};
+use crate::{Observed, Plan, Step};
+
+const MAX_UNMANAGED_LISTED: usize = 10;
+
+#[derive(Default)]
+struct Planner<'a> {
+    wipes: Vec<Step>,
+    creates: Vec<Step>,
+    imports: Vec<Step>,
+    spares: Vec<Step>,
+    datasets: Vec<Step>,
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+    wipe_allowed: BTreeSet<&'a str>,
+    wipe_used: BTreeSet<String>,
+    /// Pools that already exist and are imported, so their datasets can be reconciled.
+    live: BTreeSet<String>,
+    /// Pools this plan creates: every configured dataset in them is new.
+    created: BTreeSet<String>,
+    /// Pools that have datasets in the config.
+    with_datasets: BTreeSet<&'a str>,
+    /// GUIDs of pools the config imports.
+    import_guids: BTreeSet<u64>,
+    /// Disks claimed so far in this plan, by kernel name, with what claimed them.
+    claimed: BTreeMap<String, String>,
+}
+
+/// Compute the plan that moves the observed host to the config.
+pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
+    let mut p = Planner {
+        wipe_allowed: cfg.storage.wipe.iter().map(|w| w.serial.as_str()).collect(),
+        with_datasets: cfg.storage.datasets.iter().map(|d| d.pool()).collect(),
+        import_guids: cfg
+            .storage
+            .pools
+            .iter()
+            .filter(|p| p.mode == PoolMode::Import)
+            .filter_map(|p| p.guid_u64())
+            .collect(),
+        ..Planner::default()
+    };
+    for pool in &cfg.storage.pools {
+        match pool.mode {
+            PoolMode::Import => p.import_pool(pool, obs),
+            PoolMode::Create => {
+                // Properties of the pool's root dataset go to `zpool create -O`.
+                let root = cfg
+                    .storage
+                    .datasets
+                    .iter()
+                    .find(|d| d.name == pool.name)
+                    .map(|d| normalized(&d.properties))
+                    .unwrap_or_default();
+                p.create_pool(pool, &root, obs)
+            }
+        }
+    }
+    p.datasets(cfg, obs);
+    for w in &cfg.storage.wipe {
+        if !p.wipe_used.contains(&w.serial) {
+            p.warnings.push(format!(
+                "storage.wipe serial {} is not needed: no pool being created claims it with existing data",
+                w.serial
+            ));
+        }
+    }
+
+    let steps = [p.wipes, p.creates, p.imports, p.spares, p.datasets].concat();
+    Plan::new(steps, p.blockers, p.warnings)
+}
+
+impl<'a> Planner<'a> {
+    fn resolve<'o>(
+        &mut self,
+        pool: &str,
+        r: &DiskRef,
+        obs: &'o Observed,
+    ) -> Option<&'o ObservedDisk> {
+        let found: Vec<&ObservedDisk> = obs.disks.iter().filter(|d| matches(&d.disk, r)).collect();
+        match found[..] {
+            [d] => Some(d),
+            [] => {
+                self.blockers
+                    .push(format!("pool {pool}: no disk with {r} is attached"));
+                None
+            }
+            _ => {
+                let names: Vec<&str> = found.iter().map(|d| d.disk.name.as_str()).collect();
+                self.blockers.push(format!(
+                    "pool {pool}: {r} matches more than one disk ({}); use a wwn",
+                    names.join(", ")
+                ));
+                None
+            }
+        }
+    }
+
+    /// Check that a disk may be written to for `pool`, adding a wipe step if allowed.
+    /// Returns the device path to use and the disk's kernel name.
+    fn claim(&mut self, pool: &str, r: &DiskRef, obs: &Observed) -> Option<(PathBuf, String)> {
+        let od = self.resolve(pool, r, obs)?;
+        let name = &od.disk.name;
+        if let Some(prev) = self.claimed.insert(name.clone(), format!("{r}")) {
+            self.blockers.push(format!(
+                "pool {pool}: {r} and {prev} are the same disk ({name})"
+            ));
+            return None;
+        }
+        if let Some(owner) = &od.member_of {
+            self.blockers.push(format!(
+                "pool {pool}: {r} ({name}) is already part of pool {owner}"
+            ));
+            return None;
+        }
+        if let Some((exported, guid)) = &od.exported_member_of {
+            if self.import_guids.contains(guid) {
+                self.blockers.push(format!(
+                    "pool {pool}: {r} ({name}) belongs to exported pool {exported} (guid {guid}), which this config imports"
+                ));
+                return None;
+            }
+        }
+        let sigs = match &od.signatures {
+            Some(Ok(s)) => s,
+            Some(Err(e)) => {
+                self.blockers
+                    .push(format!("pool {pool}: cannot read {r} ({name}): {e}"));
+                return None;
+            }
+            None => {
+                self.blockers.push(format!(
+                    "pool {pool}: {r} ({name}) was not probed for existing data"
+                ));
+                return None;
+            }
+        };
+        if !sigs.is_empty() {
+            let list: Vec<String> = sigs.iter().map(ToString::to_string).collect();
+            match od.disk.serial.as_deref() {
+                Some(serial) if self.wipe_allowed.contains(serial) => {
+                    self.wipe_used.insert(serial.to_string());
+                    self.wipes.push(Step::WipeDisk {
+                        disk: name.clone(),
+                        serial: serial.to_string(),
+                        device: od.disk.path.clone(),
+                        signatures: sigs.clone(),
+                    });
+                }
+                Some(serial) => self.blockers.push(format!(
+                    "pool {pool}: {r} ({name}) holds existing data ({}); to destroy it, add `{{ serial: {serial} }}` to storage.wipe",
+                    list.join(", ")
+                )),
+                None => self.blockers.push(format!(
+                    "pool {pool}: {r} ({name}) holds existing data ({}) and has no serial, so it cannot be approved for wiping; clear it by hand",
+                    list.join(", ")
+                )),
+            }
+        }
+        Some((od.disk.stable_path().to_path_buf(), name.clone()))
+    }
+
+    fn import_pool(&mut self, pool: &PoolCfg, obs: &Observed) {
+        let guid = pool.guid_u64().expect("validated: import has a guid");
+        if let Some(live) = obs.pools.iter().find(|p| p.guid == guid) {
+            if live.name != pool.name {
+                self.blockers.push(format!(
+                    "pool guid {guid} is imported as {}, but the config calls it {}",
+                    live.name, pool.name
+                ));
+                return;
+            }
+            if live.read_only != pool.read_only {
+                self.warnings.push(format!(
+                    "pool {} is imported {}; changing that needs an export and re-import, which Tarn does not do automatically",
+                    pool.name,
+                    if live.read_only { "read-only" } else { "read-write" }
+                ));
+            }
+            self.check_members(pool, obs);
+            self.add_spares(pool, obs);
+            self.live.insert(pool.name.clone());
+        } else if let Some(other) = obs.pools.iter().find(|p| p.name == pool.name) {
+            self.blockers.push(format!(
+                "a different pool named {} (guid {}) is imported; expected guid {guid}",
+                pool.name, other.guid
+            ));
+        } else if let Some(found) = obs.importable.iter().find(|p| p.guid == guid) {
+            if found.state == "UNAVAIL" || found.state == "FAULTED" {
+                self.blockers.push(format!(
+                    "pool {} (guid {guid}) is {} and cannot be imported; check for missing disks",
+                    pool.name, found.state
+                ));
+                return;
+            }
+            self.imports.push(Step::ImportPool {
+                pool: pool.name.clone(),
+                guid,
+                read_only: pool.read_only,
+            });
+            if !pool.spares.is_empty() || self.with_datasets.contains(pool.name.as_str()) {
+                self.warnings.push(format!(
+                    "spares and datasets of pool {} are reconciled once it is imported; apply again afterwards",
+                    pool.name
+                ));
+            }
+        } else {
+            self.blockers.push(format!(
+                "pool {} (guid {guid}) is neither imported nor found on any attached disk",
+                pool.name
+            ));
+        }
+    }
+
+    fn create_pool(
+        &mut self,
+        pool: &PoolCfg,
+        root_properties: &BTreeMap<String, String>,
+        obs: &Observed,
+    ) {
+        if let Some(live) = obs.pools.iter().find(|p| p.name == pool.name) {
+            self.warnings.push(format!(
+                "pool {} already exists; set mode: import and guid: \"{}\" so it can never be created again",
+                pool.name, live.guid
+            ));
+            self.add_spares(pool, obs);
+            self.live.insert(pool.name.clone());
+            return;
+        }
+        if let Some(found) = obs.importable.iter().find(|p| p.name == pool.name) {
+            self.blockers.push(format!(
+                "an exported pool named {} (guid {}) is on attached disks; import it instead of creating a new one",
+                pool.name, found.guid
+            ));
+            return;
+        }
+        let before = self.blockers.len();
+        let (devices, disks): (Vec<PathBuf>, Vec<String>) = pool
+            .disks
+            .iter()
+            .filter_map(|r| self.claim(&pool.name, r, obs))
+            .unzip();
+        let (spares, spare_disks): (Vec<PathBuf>, Vec<String>) = pool
+            .spares
+            .iter()
+            .filter_map(|r| self.claim(&pool.name, r, obs))
+            .unzip();
+        if self.blockers.len() > before {
+            return;
+        }
+        self.creates.push(Step::CreatePool {
+            pool: pool.name.clone(),
+            vdev_type: pool
+                .layout
+                .expect("validated: create has a layout")
+                .vdev_keyword()
+                .map(String::from),
+            disks,
+            spare_disks,
+            root_properties: root_properties
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            devices,
+            spares,
+            properties: pool.properties.clone(),
+        });
+        self.created.insert(pool.name.clone());
+    }
+
+    /// Warn about configured disks that aren't in the pool.
+    fn check_members(&mut self, pool: &PoolCfg, obs: &Observed) {
+        for r in &pool.disks {
+            match obs.disks.iter().find(|d| matches(&d.disk, r)) {
+                Some(d) if d.member_of.as_deref() == Some(pool.name.as_str()) => {}
+                Some(d) => self.warnings.push(format!(
+                    "pool {}: configured disk {r} ({}) is not part of the pool",
+                    pool.name, d.disk.name
+                )),
+                None => self.warnings.push(format!(
+                    "pool {}: configured disk {r} is not attached",
+                    pool.name
+                )),
+            }
+        }
+    }
+
+    fn add_spares(&mut self, pool: &PoolCfg, obs: &Observed) {
+        for r in &pool.spares {
+            let already = obs
+                .disks
+                .iter()
+                .any(|d| matches(&d.disk, r) && d.member_of.as_deref() == Some(pool.name.as_str()));
+            if already {
+                continue;
+            }
+            if let Some((device, disk)) = self.claim(&pool.name, r, obs) {
+                self.spares.push(Step::AddSpare {
+                    pool: pool.name.clone(),
+                    device,
+                    disk,
+                });
+            }
+        }
+    }
+
+    fn datasets(&mut self, cfg: &Config, obs: &Observed) {
+        let mut wanted: Vec<_> = cfg.storage.datasets.iter().collect();
+        // Parents sort before their children.
+        wanted.sort_by(|a, b| a.name.cmp(&b.name));
+        for ds in wanted {
+            let pool = ds.pool();
+            let exists = self.live.contains(pool)
+                && obs
+                    .datasets
+                    .get(pool)
+                    .is_some_and(|names| names.contains(&ds.name));
+            if !exists {
+                if ds.name == pool {
+                    // A pool being created gets its root properties from `zpool create -O`.
+                    continue;
+                }
+                if self.live.contains(pool) || self.created.contains(pool) {
+                    self.datasets.push(Step::CreateDataset {
+                        dataset: ds.name.clone(),
+                        properties: normalized(&ds.properties),
+                    });
+                }
+                continue;
+            }
+            let live = obs.properties.get(&ds.name);
+            for (key, value) in &ds.properties {
+                let want = props::normalize(key, value).expect("validated");
+                let have = live.and_then(|l| l.get(key)).map(|v| v.value.clone());
+                if have.as_deref() == Some(want.as_str()) {
+                    continue;
+                }
+                if props::CREATE_ONLY.contains(&key.as_str()) {
+                    self.blockers.push(format!(
+                        "dataset {}: {key} can only be set when the dataset is created (is {}, want {value})",
+                        ds.name,
+                        have.as_deref().unwrap_or("unset")
+                    ));
+                    continue;
+                }
+                self.datasets.push(Step::SetProperty {
+                    dataset: ds.name.clone(),
+                    property: key.clone(),
+                    from: have,
+                    to: want,
+                });
+            }
+        }
+
+        let configured: BTreeSet<&str> = cfg
+            .storage
+            .datasets
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        let mut unmanaged: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for pool in &self.live {
+            for name in obs.datasets.get(pool).into_iter().flatten() {
+                if name != pool && !configured.contains(name.as_str()) {
+                    unmanaged.entry(pool).or_default().push(name);
+                }
+            }
+        }
+        for (pool, names) in unmanaged {
+            let mut shown: Vec<&str> = names.iter().take(MAX_UNMANAGED_LISTED).copied().collect();
+            if names.len() > MAX_UNMANAGED_LISTED {
+                shown.push("...");
+            }
+            self.warnings.push(format!(
+                "pool {pool} has {} dataset(s) not in the config, left untouched: {}",
+                names.len(),
+                shown.join(", ")
+            ));
+        }
+    }
+}
+
+/// Property values in the form `zfs get -p` reports, so a later plan sees them as converged.
+fn normalized(p: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    p.iter()
+        .map(|(k, v)| (k.clone(), props::normalize(k, v).expect("validated")))
+        .collect()
+}

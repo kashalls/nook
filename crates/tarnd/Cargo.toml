@@ -1,0 +1,35 @@
+[package]
+name = "tarnd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hex = "0.4.3"
+hyper-util = { version = "0.1.22", features = ["server-auto", "tokio", "service"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+serde_json = "1.0.157"
+sha2 = "0.11.0"
+tarn-api = { version = "0.1.0", path = "../tarn-api" }
+tarn-config = { version = "0.1.0", path = "../tarn-config" }
+tarn-disks = { version = "0.1.0", path = "../tarn-disks" }
+tarn-plan = { version = "0.1.0", path = "../tarn-plan" }
+tarn-zfs = { version = "0.1.0", path = "../tarn-zfs" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+tonic = "0.14.5"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

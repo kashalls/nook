@@ -1,0 +1,432 @@
+mod context;
+mod output;
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context as _, bail};
+use clap::{Args, Parser, Subcommand};
+use context::{Context, Overrides, TarnConfig};
+use tarn_api::v1alpha1::{
+    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
+};
+use tarn_api::{TarnClient, pki};
+use tarn_config::Config;
+use tarn_plan::Plan;
+use tonic::transport::Channel;
+
+/// Manage Tarn hosts.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(flatten)]
+    conn: Conn,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Args)]
+struct Conn {
+    /// Path to the tarnconfig file.
+    #[arg(long, global = true, env = "TARNCONFIG")]
+    tarnconfig: Option<PathBuf>,
+    /// Context to use instead of the current one.
+    #[arg(long, global = true)]
+    context: Option<String>,
+    /// Host API address: host, host:port or https://host:port.
+    #[arg(long, short = 'e', global = true, env = "TARN_ENDPOINT")]
+    endpoint: Option<String>,
+    /// CA certificate that signed the host (PEM).
+    #[arg(long, global = true)]
+    ca: Option<PathBuf>,
+    /// Client certificate (PEM).
+    #[arg(long, global = true)]
+    cert: Option<PathBuf>,
+    /// Client private key (PEM).
+    #[arg(long, global = true)]
+    key: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show client and host versions.
+    Version,
+    /// List the host's disks and the pools they belong to.
+    Disks,
+    /// Show imported pools and pools available to import.
+    Pools,
+    /// Check a config file without contacting a host.
+    Validate {
+        #[arg(long, short = 'f')]
+        file: PathBuf,
+    },
+    /// Show what applying a config would change. Changes nothing.
+    Plan {
+        #[arg(long, short = 'f')]
+        file: PathBuf,
+        /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply a config. Destructive plans need --approve with the plan's hash.
+    Apply {
+        #[arg(long, short = 'f')]
+        file: PathBuf,
+        /// Hash of the plan you reviewed, from `tarnctl plan`.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Applied configuration.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+    /// Certificates for the host API.
+    #[command(subcommand)]
+    Pki(PkiCmd),
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print the last applied config.
+    Get,
+}
+
+#[derive(Subcommand)]
+enum PkiCmd {
+    /// Create a CA, a server certificate and an admin client certificate, and a context using them.
+    Init {
+        /// Directory to write the PEM files to.
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        /// DNS name or IP address the host is reached by; repeat for several.
+        #[arg(long = "san", required = true)]
+        sans: Vec<String>,
+        /// Name for the context; defaults to the first --san.
+        #[arg(long = "context-name")]
+        context_name: Option<String>,
+        #[arg(long, default_value = "admin")]
+        client_name: String,
+        #[arg(long, default_value_t = 3650)]
+        ca_days: u32,
+        #[arg(long, default_value_t = 825)]
+        days: u32,
+        /// Overwrite existing files in the output directory.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Issue another client certificate from an existing CA key.
+    Client {
+        #[arg(long)]
+        ca_key: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// admin: the whole API. read: everything except apply. metrics: only the
+        /// metrics endpoint, for Prometheus.
+        #[arg(long, value_enum, default_value = "admin")]
+        role: Role,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        #[arg(long, default_value_t = 825)]
+        days: u32,
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Role {
+    Admin,
+    Read,
+    Metrics,
+}
+
+/// Exit codes beyond 0 (success) and 1 (error).
+const EXIT_BLOCKED: u8 = 2;
+const EXIT_NEEDS_APPROVAL: u8 = 3;
+
+fn tarnconfig_path(conn: &Conn) -> PathBuf {
+    conn.tarnconfig
+        .clone()
+        .unwrap_or_else(context::default_path)
+}
+
+fn resolve(conn: &Conn) -> anyhow::Result<Context> {
+    TarnConfig::load(&tarnconfig_path(conn))?.resolve(&Overrides {
+        context: conn.context.clone(),
+        endpoint: conn.endpoint.clone(),
+        ca: conn.ca.clone(),
+        cert: conn.cert.clone(),
+        key: conn.key.clone(),
+    })
+}
+
+async fn client(conn: &Conn) -> anyhow::Result<TarnClient<Channel>> {
+    let c = resolve(conn)?;
+    let read = |p: &Path| fs::read(p).with_context(|| format!("read {}", p.display()));
+    tarn_api::connect(&c.endpoint, &read(&c.ca)?, &read(&c.cert)?, &read(&c.key)?)
+        .await
+        .with_context(|| format!("connect to {}", c.endpoint))
+}
+
+fn read_config(file: &Path) -> anyhow::Result<String> {
+    let yaml = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    Config::from_yaml(&yaml).with_context(|| format!("{}", file.display()))?;
+    Ok(yaml)
+}
+
+fn status(s: tonic::Status) -> anyhow::Error {
+    anyhow::anyhow!("{}", s.message())
+}
+
+fn write_file(path: &Path, contents: &str, secret: bool, force: bool) -> anyhow::Result<()> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    let mut f = opts.open(path).with_context(|| {
+        format!(
+            "create {}{}",
+            path.display(),
+            if force {
+                ""
+            } else {
+                " (use --force to overwrite)"
+            }
+        )
+    })?;
+    // `mode` only applies when the file is created; an overwritten key keeps
+    // whatever permissions it had.
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    f.write_all(contents.as_bytes())?;
+    Ok(())
+}
+
+fn write_pem(
+    dir: &Path,
+    name: &str,
+    pem: &pki::Pem,
+    force: bool,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let cert = dir.join(format!("{name}.pem"));
+    let key = dir.join(format!("{name}-key.pem"));
+    write_file(&cert, &pem.cert, false, force)?;
+    write_file(&key, &pem.key, true, force)?;
+    Ok((cert, key))
+}
+
+fn absolute(p: &Path) -> anyhow::Result<PathBuf> {
+    Ok(std::path::absolute(p)?)
+}
+
+async fn run(cli: Cli) -> anyhow::Result<u8> {
+    match cli.cmd {
+        Cmd::Validate { file } => {
+            read_config(&file)?;
+            println!("{} is valid", file.display());
+        }
+        Cmd::Version => {
+            println!("client: {}", env!("CARGO_PKG_VERSION"));
+            let v = client(&cli.conn)
+                .await?
+                .version(VersionRequest {})
+                .await
+                .map_err(status)?
+                .into_inner();
+            println!("host:   {} {} (commit {})", v.hostname, v.version, v.commit);
+        }
+        Cmd::Disks => {
+            let r = client(&cli.conn)
+                .await?
+                .disks(DisksRequest {})
+                .await
+                .map_err(status)?
+                .into_inner();
+            print!("{}", output::disks(&r.disks));
+        }
+        Cmd::Pools => {
+            let r = client(&cli.conn)
+                .await?
+                .pools(PoolsRequest {})
+                .await
+                .map_err(status)?
+                .into_inner();
+            print!("{}", output::pools(&r));
+        }
+        Cmd::Plan { file, json } => {
+            let yaml = read_config(&file)?;
+            let r = client(&cli.conn)
+                .await?
+                .plan(PlanRequest { config_yaml: yaml })
+                .await
+                .map_err(status)?
+                .into_inner();
+            let plan: Plan = serde_json::from_str(&r.plan_json)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                print!("{}", output::plan(&plan));
+                if plan.needs_approval() && plan.blockers.is_empty() {
+                    println!(
+                        "\nTo apply: tarnctl apply -f {} --approve {}",
+                        file.display(),
+                        plan.hash
+                    );
+                }
+            }
+            if !plan.blockers.is_empty() {
+                return Ok(EXIT_BLOCKED);
+            }
+        }
+        Cmd::Apply { file, approve } => {
+            let yaml = read_config(&file)?;
+            let mut c = client(&cli.conn).await?;
+            let plan: Plan = serde_json::from_str(
+                &c.plan(PlanRequest {
+                    config_yaml: yaml.clone(),
+                })
+                .await
+                .map_err(status)?
+                .into_inner()
+                .plan_json,
+            )?;
+            print!("{}", output::plan(&plan));
+            if !plan.blockers.is_empty() {
+                return Ok(EXIT_BLOCKED);
+            }
+            if plan.needs_approval() && approve.is_none() {
+                println!(
+                    "\nNot applied. Review the plan, then run:\n  tarnctl apply -f {} --approve {}",
+                    file.display(),
+                    plan.hash
+                );
+                return Ok(EXIT_NEEDS_APPROVAL);
+            }
+            // Without --approve, pin the plan just shown so that a different plan
+            // is never applied unseen.
+            let r = c
+                .apply(ApplyRequest {
+                    config_yaml: yaml,
+                    approval: approve.unwrap_or(plan.hash),
+                })
+                .await
+                .map_err(status)?
+                .into_inner();
+            println!(
+                "\nApplied {} step(s); config generation {}.",
+                r.steps_run, r.generation
+            );
+        }
+        Cmd::Config(ConfigCmd::Get) => {
+            let r = client(&cli.conn)
+                .await?
+                .get_config(GetConfigRequest {})
+                .await
+                .map_err(status)?
+                .into_inner();
+            if r.generation == 0 {
+                bail!("no config has been applied to this host yet");
+            }
+            print!("# generation {}\n{}", r.generation, r.config_yaml);
+        }
+        Cmd::Pki(PkiCmd::Init {
+            out,
+            sans,
+            context_name,
+            client_name,
+            ca_days,
+            days,
+            force,
+        }) => {
+            fs::create_dir_all(&out)?;
+            let b = pki::generate(&sans, &client_name, ca_days, days)?;
+            write_pem(&out, "ca", &b.ca, force)?;
+            write_pem(&out, "server", &b.server, force)?;
+            let (cert, key) = write_pem(&out, "client", &b.client, force)?;
+
+            let path = tarnconfig_path(&cli.conn);
+            let mut tc = TarnConfig::load(&path)?;
+            let name = context_name.unwrap_or_else(|| sans[0].clone());
+            tc.contexts.insert(
+                name.clone(),
+                Context {
+                    endpoint: sans[0].clone(),
+                    ca: absolute(&out.join("ca.pem"))?,
+                    cert: absolute(&cert)?,
+                    key: absolute(&key)?,
+                },
+            );
+            tc.context = Some(name.clone());
+            tc.save(&path)?;
+            println!(
+                "Wrote ca, server and client certificates to {}",
+                out.display()
+            );
+            println!("Context {name:?} added to {} and selected.", path.display());
+            println!(
+                "Start tarnd with --tls-cert {0}/server.pem --tls-key {0}/server-key.pem --client-ca {0}/ca.pem",
+                out.display()
+            );
+            println!("Keep ca-key.pem offline: anyone holding it can issue admin certificates.");
+        }
+        Cmd::Pki(PkiCmd::Client {
+            ca_key,
+            name,
+            role,
+            out,
+            days,
+            force,
+        }) => {
+            if matches!(name.as_str(), "ca" | "server") {
+                bail!("{name:?} would overwrite the {name} certificate; choose another --name");
+            }
+            let key = fs::read_to_string(&ca_key)
+                .with_context(|| format!("read {}", ca_key.display()))?;
+            fs::create_dir_all(&out)?;
+            let role = match role {
+                Role::Admin => pki::Role::Admin,
+                Role::Read => pki::Role::Read,
+                Role::Metrics => pki::Role::Metrics,
+            };
+            let pem = pki::issue_client(&key, &name, role, days)?;
+            let (c, k) = write_pem(&out, &name, &pem, force)?;
+            println!("Wrote {} and {}", c.display(), k.display());
+        }
+    }
+    Ok(0)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run(Cli::parse()).await {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        super::Cli::command().debug_assert();
+    }
+}
