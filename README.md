@@ -159,8 +159,9 @@ CI runs all of this, including the real-ZFS tests on an Ubuntu runner, and check
 Pushing a `v*` tag that matches the workspace version builds:
 
 - `tarnctl` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows (x86_64 and arm64);
-- `tarnd` for Linux (x86_64 and aarch64, static musl);
-- a `SHA256SUMS` file.
+- `tarnd`, `tarn-helper` and `tarn-health` for Linux (x86_64 and aarch64, static musl);
+- `SHA256SUMS.binaries` for all of the above;
+- the Tarn OS image (`tarn_<version>.raw.xz`) and the pieces `systemd-sysupdate` installs on running hosts: the `usr` partition, its verity hash and signature, and the UKI. Their `SHA256SUMS` is signed by the update key in `image/keys/tarn-updates.asc` (`SHA256SUMS.gpg`), which every image trusts. systemd-boot and the UKI are signed by the key in `image/keys/tarn-image.crt`.
 
 Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. Pin the verification to the release tag: pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code. To verify a download of `v0.1.0`:
 
@@ -177,4 +178,12 @@ gh attestation verify tarnctl-x86_64-unknown-linux-musl.tar.gz \
   --source-ref refs/tags/v0.1.0
 ```
 
-Pushes to `main` build, sign and verify the same artifacts, so signing is exercised before a release. Pull request builds are not signed.
+To check an image download by hand:
+
+```sh
+gpg --import image/keys/tarn-updates.asc
+gpg --verify SHA256SUMS.gpg SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Pushes to `main` build, sign and verify the same binaries, so signing is exercised before a release. Pull request builds are not signed. The image keys are long-lived and sit in the `release` environment's secrets; `image/keys/generate.sh` makes them once. The image CI job signs with throwaway keys and checks the boot chain verifies against them.

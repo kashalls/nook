@@ -4,6 +4,7 @@
 #   TARN_BIN_DIR         where tarnd, tarn-helper and tarn-health are (../target/release)
 #   TARN_UPDATE_URL      where sysupdate looks for new versions (GitHub releases)
 #   TARN_UPDATE_KEYRING  OpenPGP public keyring that signs SHA256SUMS
+#                        (default: the release key in keys/tarn-updates.asc)
 set -eu
 cd "$(dirname "$0")"
 zfs_version=2.4.5
@@ -34,4 +35,6 @@ done
 rm -f mkosi.extra/usr/lib/systemd/import-pubring.gpg
 if [ -n "${TARN_UPDATE_KEYRING:-}" ]; then
     install -D -m 0644 "$TARN_UPDATE_KEYRING" mkosi.extra/usr/lib/systemd/import-pubring.gpg
+elif [ -f keys/tarn-updates.asc ]; then
+    gpg --dearmor <keys/tarn-updates.asc >mkosi.extra/usr/lib/systemd/import-pubring.gpg
 fi
