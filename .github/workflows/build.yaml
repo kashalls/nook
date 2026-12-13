@@ -69,7 +69,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           BINS: ${{ matrix.bins }}
         run: |
-          mkdir -p dist
+          mkdir -p packages
           ext=""
           [[ "$TARGET" == *windows* ]] && ext=".exe"
           for b in $BINS; do
@@ -78,17 +78,17 @@ jobs:
             cp "target/$TARGET/release/$b$ext" "stage/$name/"
             cp README.md "stage/$name/"
             if [[ -n "$ext" ]]; then
-              (cd stage && 7z a -tzip "../dist/$name.zip" "$name" >/dev/null)
+              (cd stage && 7z a -tzip "../packages/$name.zip" "$name" >/dev/null)
             else
-              tar -C stage -czf "dist/$name.tar.gz" "$name"
+              tar -C stage -czf "packages/$name.tar.gz" "$name"
             fi
           done
-          ls -l dist
+          ls -l packages
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-${{ matrix.target }}
-          path: dist/*
+          path: packages/*
           if-no-files-found: error
 
   sign:
