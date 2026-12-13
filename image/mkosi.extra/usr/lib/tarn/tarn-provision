@@ -2,9 +2,13 @@
 # Seal the keys `tarnctl image prepare` left on the ESP into encrypted
 # credentials for tarnd and tarn-helper, then destroy the plain copies.
 set -eu
-src=/efi/tarn/provision
+# systemd mounts the ESP on /boot or /efi, whichever the root has.
+src=$(bootctl --print-esp-path)/tarn/provision
 store=/etc/credstore.encrypted
-[ -d "$src" ] || exit 0
+if [ ! -d "$src" ]; then
+    echo "nothing to seal: no $src"
+    exit 0
+fi
 
 # Both keys when there is a TPM: decrypting then needs this machine's TPM and
 # this installation's host key, so the disk alone is not enough.
