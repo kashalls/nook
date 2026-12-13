@@ -266,8 +266,25 @@ fn whole_disk_member_is_detected_refused_while_busy_and_wiped() {
     let pool = format!("tarnloop{}", std::process::id());
     let _guard = PoolGuard(pool.clone());
 
-    // On a whole disk ZFS writes a GPT and keeps its labels in partition 1.
-    zpool(&["create", &pool, &dev]);
+    // Lay the disk out the way `zpool create` does on a whole physical disk: a GPT
+    // with the vdev in partition 1, starting at 1 MiB. (ZFS does not partition
+    // loop devices itself.)
+    let sectors = (size - 9 * 1024 * 1024) / 512;
+    let mut sfdisk = Command::new("sfdisk")
+        .arg(&dev)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        sfdisk.stdin.as_mut().unwrap(),
+        format!("label: gpt\nstart=2048, size={sectors}\n").as_bytes(),
+    )
+    .unwrap();
+    assert!(sfdisk.wait().unwrap().success());
+    let _ = Command::new("udevadm").arg("settle").status();
+    let part = format!("{dev}p1");
+    zpool(&["create", &pool, &part]);
     let busy = tarn_disks::wipe(Path::new(&dev), size).unwrap_err();
     assert!(busy.to_string().contains("in use"), "{busy}");
 
