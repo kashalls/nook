@@ -52,14 +52,6 @@ struct Args {
     backend: Backend,
 }
 
-fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|h| h.trim().to_string())
-        .ok()
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "tarn".into())
-}
-
 async fn shutdown_signal(tx: watch::Sender<bool>) {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]
@@ -109,7 +101,9 @@ async fn main() -> anyhow::Result<()> {
         ),
         Backend::Fake => {
             tracing::warn!("using the fake backend: no real disks or pools are touched");
-            Arc::new(Local::fake())
+            let approvals = tarn_api::pki::approval::Verifier::new(&ca, tarn_host::hostname())
+                .context("client CA")?;
+            Arc::new(Local::fake(approvals))
         }
     };
 
@@ -140,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     let svc = Service {
         host: host.clone(),
         store,
-        hostname: hostname(),
+        hostname: tarn_host::hostname(),
     };
     let metrics_task = tokio::spawn(tarnd::serve_metrics(
         metrics,

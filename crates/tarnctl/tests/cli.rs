@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tarn_disks::fake::FakeInventory;
 use tarn_host::Local;
+use tarn_pki::approval::Verifier;
 use tarn_zfs::fake::FakeZfs;
 use tarnd::Service;
 use tarnd::store::Store;
@@ -103,7 +104,11 @@ async fn setup() -> Env {
     env.endpoint = listener.local_addr().unwrap().to_string();
     let state = env.dir.path().join("state");
     let svc = Service {
-        host: Arc::new(Local::new(Arc::new(inv), Arc::new(FakeZfs::new()))),
+        host: Arc::new(Local::new(
+            Arc::new(inv),
+            Arc::new(FakeZfs::new()),
+            Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
+        )),
         store: Arc::new(Store::open(&state).unwrap()),
         hostname: "cli-test".into(),
     };

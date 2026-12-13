@@ -114,7 +114,7 @@ jobs:
           systemd-analyze verify /etc/systemd/system/tarn-helper.service /etc/systemd/system/tarnd.service
           # File-backed vdevs stand in for disks.
           sudo mkdir -p /etc/systemd/system/tarn-helper.service.d /var/tmp/tarn-vdevs
-          printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn --zfs-search-dir /var/tmp/tarn-vdevs\n' \
+          printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn --approval-ca /etc/tarn/pki/ca.pem --zfs-search-dir /var/tmp/tarn-vdevs\n' \
             | sudo tee /etc/systemd/system/tarn-helper.service.d/ci.conf
           target/debug/tarnctl pki init -o pki --san localhost --san 127.0.0.1
           sudo install -d -m 0700 /etc/tarn/pki
@@ -154,6 +154,23 @@ jobs:
           test "$(sudo zfs get -H -o value compression tarnci/media)" = zstd
           # Mounted by the helper, and visible outside its service.
           findmnt -n /tarnci/media
+      - name: The tarn user can't change anything without a signature
+        run: |
+          out=$(sudo -u tarn env GUID="$GUID" python3 - <<'EOF'
+          import json, os, socket
+          s = socket.socket(socket.AF_UNIX)
+          s.connect("/run/tarn/helper.sock")
+          cfg = {"version": "v1alpha1", "storage": {
+              "pools": [{"name": "tarnci", "mode": "import", "guid": os.environ["GUID"]}],
+              "datasets": [{"name": "tarnci/evil", "properties": {"mountpoint": "/etc/evil"}}]}}
+          s.sendall((json.dumps({"op": "apply", "config": cfg, "approval": None, "caller": "ci"}) + "\n").encode())
+          s.shutdown(socket.SHUT_WR)
+          print(s.makefile().read())
+          EOF
+          )
+          echo "$out"
+          grep -q "signed approval" <<<"$out"
+          ! sudo zfs list tarnci/evil
       - name: Sandbox report
         if: always()
         run: systemd-analyze security --no-pager tarnd.service tarn-helper.service || true

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tarn_api::pki::Role;
+use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
     ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, GetConfigRequest, GetConfigResponse,
     PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, VersionRequest, VersionResponse,
@@ -51,6 +52,7 @@ fn status(e: HostError) -> Status {
         ErrorKind::Invalid => Status::invalid_argument(e.message),
         ErrorKind::Unavailable => Status::unavailable(e.message),
         ErrorKind::Precondition => Status::failed_precondition(e.message),
+        ErrorKind::Denied => Status::permission_denied(e.message),
         ErrorKind::Aborted => Status::aborted(e.message),
         ErrorKind::Internal => Status::internal(e.message),
     }
@@ -132,16 +134,26 @@ impl tarn_api::Tarn for Service {
     async fn apply(&self, req: Request<ApplyRequest>) -> Result<Response<ApplyResponse>, Status> {
         allow(&req, Role::Admin)?;
         let who = caller(&req);
+        let cert = req
+            .peer_certs()
+            .and_then(|c| c.first().map(|c| c.to_vec()))
+            .unwrap_or_default();
         let ApplyRequest {
             config_yaml,
             approval,
         } = req.into_inner();
         let cfg = parse(&config_yaml)?;
-        let approval = (!approval.is_empty()).then_some(approval);
+        let approval = approval.map(|a| Approval {
+            digest: a.digest,
+            host: a.host,
+            not_after: a.not_after,
+            signature: a.signature,
+            cert,
+        });
 
         let (c, w) = (cfg.clone(), who.clone());
         let result = self
-            .blocking(move |h| h.apply(&c, approval.as_deref(), &w))
+            .blocking(move |h| h.apply(&c, approval.as_ref(), &w))
             .await;
         let applied = match result {
             Ok(a) => a,

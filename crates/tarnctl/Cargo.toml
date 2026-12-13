@@ -24,6 +24,7 @@ workspace = true
 [dev-dependencies]
 tarn-disks = { path = "../tarn-disks" }
 tarn-host = { path = "../tarn-host" }
+tarn-pki = { path = "../tarn-pki" }
 tarn-zfs = { path = "../tarn-zfs" }
 tarnd = { path = "../tarnd" }
 tempfile = "3.27.0"

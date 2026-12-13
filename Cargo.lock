@@ -1490,17 +1490,15 @@ dependencies = [
  "aws-lc-rs",
  "prost",
  "protox",
- "rcgen",
  "rustls",
  "rustls-pki-types",
  "tarn-disks",
+ "tarn-pki",
  "tarn-zfs",
  "thiserror",
- "time",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "x509-parser",
 ]
 
 [[package]]
@@ -1529,6 +1527,7 @@ dependencies = [
  "clap",
  "tarn-disks",
  "tarn-host",
+ "tarn-pki",
  "tarn-zfs",
  "tempfile",
  "tracing",
@@ -1539,15 +1538,33 @@ dependencies = [
 name = "tarn-host"
 version = "0.1.0"
 dependencies = [
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tarn-config",
  "tarn-disks",
+ "tarn-pki",
  "tarn-plan",
  "tarn-zfs",
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "tarn-pki"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "hex",
+ "rcgen",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "x509-parser",
 ]
 
 [[package]]
@@ -1587,6 +1604,7 @@ dependencies = [
  "tarn-config",
  "tarn-disks",
  "tarn-host",
+ "tarn-pki",
  "tarn-plan",
  "tarn-zfs",
  "tarnd",

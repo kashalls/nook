@@ -16,6 +16,7 @@ mod unix {
     use clap::{Parser, ValueEnum};
     use tarn_disks::SysfsInventory;
     use tarn_host::{Host, Local};
+    use tarn_pki::approval::Verifier;
     use tarn_zfs::CliZfs;
 
     #[derive(Clone, Copy, ValueEnum)]
@@ -41,6 +42,13 @@ mod unix {
         /// 0660 root:<group>. Without it, only the socket's owner can connect.
         #[arg(long)]
         socket_group: Option<String>,
+        /// CA whose admin certificates may approve changes (PEM): the same CA
+        /// tarnd checks clients against.
+        #[arg(long, default_value = "/etc/tarn/pki/ca.pem")]
+        approval_ca: PathBuf,
+        /// The name approvals must be for. Default: the kernel's hostname.
+        #[arg(long, hide = true)]
+        hostname: Option<String>,
         /// Directory for `zpool import -d`; repeat for several. Default: zpool's own search.
         #[arg(long = "zfs-search-dir")]
         zfs_search_dirs: Vec<PathBuf>,
@@ -113,6 +121,14 @@ mod unix {
             }
         };
 
+        let ca = fs::read(&args.approval_ca)
+            .with_context(|| format!("read {}", args.approval_ca.display()))?;
+        let approvals = Verifier::new(
+            &ca,
+            args.hostname.clone().unwrap_or_else(tarn_host::hostname),
+        )
+        .with_context(|| format!("{}", args.approval_ca.display()))?;
+
         let host: Arc<dyn Host> = match args.backend {
             Backend::Host => Arc::new(Local::new(
                 Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
@@ -124,10 +140,11 @@ mod unix {
                             Duration::from_secs(args.zfs_change_timeout),
                         ),
                 ),
+                approvals,
             )),
             Backend::Fake => {
                 tracing::warn!("using the fake backend: no real disks or pools are touched");
-                Arc::new(Local::fake())
+                Arc::new(Local::fake(approvals))
             }
         };
 
