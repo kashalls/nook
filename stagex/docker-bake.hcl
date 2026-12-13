@@ -6,6 +6,24 @@ variable "TARN_MODULE_KEY" {
   default = ""
 }
 
+variable "TARN_COMMIT" {
+  default = ""
+}
+
+variable "IMAGE_VERSION" {
+  default = "0.0.0"
+}
+
+# The image signing key and certificate (PEM), as in image/mkosi.key and
+# image/mkosi.crt.
+variable "TARN_IMAGE_KEY" {
+  default = ""
+}
+
+variable "TARN_IMAGE_CERT" {
+  default = ""
+}
+
 group "default" {
   targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs"]
 }
@@ -74,4 +92,39 @@ target "zfs" {
     "tarn/libtirpc" = "target:libtirpc"
     "tarn/systemd"  = "target:systemd"
   }
+}
+
+target "binaries" {
+  context    = "."
+  dockerfile = "stagex/tarn.Containerfile"
+  args = {
+    TARN_COMMIT = TARN_COMMIT
+  }
+}
+
+# Run image/stage.sh first: it fills image/mkosi.extra.
+target "image" {
+  inherits = ["_package"]
+  context  = "stagex/image"
+  args = {
+    IMAGE_VERSION = IMAGE_VERSION
+  }
+  contexts = {
+    "extra"           = "image/mkosi.extra"
+    "repart"          = "image/mkosi.repart"
+    "tarn/lvm2"       = "target:lvm2"
+    "tarn/popt"       = "target:popt"
+    "tarn/cryptsetup" = "target:cryptsetup"
+    "tarn/libtirpc"   = "target:libtirpc"
+    "tarn/systemd"    = "target:systemd"
+    "tarn/zfs"        = "target:zfs"
+    "tarn/linux"      = "target:linux"
+    "tarn/lz4"        = "target:lz4"
+    "tarn/erofs-utils" = "target:erofs-utils"
+  }
+  secret = [
+    "id=image_key,src=${TARN_IMAGE_KEY}",
+    "id=image_cert,src=${TARN_IMAGE_CERT}",
+  ]
+  output = ["type=local,dest=image/mkosi.output/stagex-${IMAGE_VERSION}"]
 }

@@ -2,10 +2,10 @@ name: stagex
 
 on:
   pull_request:
-    paths: [stagex/**, .github/workflows/stagex.yaml]
+    paths: [stagex/**, image/**, .github/workflows/stagex.yaml]
   push:
     branches: [main]
-    paths: [stagex/**, .github/workflows/stagex.yaml]
+    paths: [stagex/**, image/**, .github/workflows/stagex.yaml]
 
 permissions:
   contents: read
@@ -54,3 +54,66 @@ jobs:
           set: |
             *.cache-from=type=gha,scope=stagex
             *.cache-to=type=gha,scope=stagex,mode=max
+
+  image:
+    name: build and boot the StageX image
+    needs: packages
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make throwaway signing keys
+        run: |
+          k=$RUNNER_TEMP
+          openssl req -new -x509 -newkey rsa:4096 -sha512 -days 3650 -nodes \
+            -subj "/CN=Tarn CI module signing" -keyout "$k/module_key.pem" -out "$k/module_cert.pem" 2>/dev/null
+          cat "$k/module_cert.pem" >> "$k/module_key.pem"
+          openssl req -new -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+            -subj "/CN=Tarn CI image signing" -keyout "$k/image.key" -out "$k/image.crt" 2>/dev/null
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Tarn CI updates' ed25519 sign never
+          gpg --export > "$k/updates.gpg"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build Tarn's binaries
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          TARN_COMMIT: ${{ github.sha }}
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: binaries
+          set: |
+            binaries.output=type=local,dest=${{ runner.temp }}/bin
+      - name: Stage the image's files
+        env:
+          TARN_BIN_DIR: ${{ runner.temp }}/bin
+          TARN_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
+          TARN_UPDATE_URL: http://10.0.2.2:8080
+        run: image/stage.sh
+      - name: Build the image
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          IMAGE_VERSION: 0.1.0
+          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
+          TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
+          TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: image
+          set: |
+            *.cache-from=type=gha,scope=stagex
+            *.cache-to=type=gha,scope=stagex,mode=max
+      - run: ls -lh image/mkosi.output/stagex-0.1.0
+      - name: Install the test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat fdisk jq mtools
+      - name: Boot it and drive it with tarnctl
+        env:
+          TARNCTL: ${{ runner.temp }}/bin/tarnctl
+        run: image/test.sh "$PWD/image/mkosi.output/stagex-0.1.0"

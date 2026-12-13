@@ -1,0 +1,65 @@
+# The Tarn OS image, assembled from StageX packages and Tarn's own. It writes
+# the same files as the mkosi build: tarn_<v>.raw.xz, the split usr
+# partitions and the signed UKI, tarn_<v>.efi.
+#
+# Named contexts: extra (image/mkosi.extra, after image/stage.sh) and repart
+# (image/mkosi.repart). Secrets: image_key and image_cert sign systemd-boot,
+# the UKI and the usr verity signature.
+FROM stagex/core-filesystem AS root
+COPY --from=stagex/core-musl . /
+COPY --from=stagex/core-busybox . /
+COPY --from=stagex/core-bzip2 . /
+COPY --from=stagex/core-curl . /
+COPY --from=stagex/core-libzstd . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/core-xz . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-e2fsprogs . /
+COPY --from=stagex/user-gpg . /
+COPY --from=stagex/user-json-c . /
+COPY --from=stagex/user-kmod . /
+COPY --from=stagex/user-libaio . /
+COPY --from=stagex/user-libassuan . /
+COPY --from=stagex/user-libgcrypt . /
+COPY --from=stagex/user-libgpg-error . /
+COPY --from=stagex/user-libksba . /
+COPY --from=stagex/user-npth . /
+COPY --from=stagex/user-tpm2-tss . /
+COPY --from=tarn/lvm2 . /
+COPY --from=tarn/popt . /
+COPY --from=tarn/cryptsetup . /
+COPY --from=tarn/libtirpc . /
+COPY --from=tarn/systemd . /
+COPY --from=tarn/zfs . /
+COPY --from=tarn/linux . /
+COPY --from=extra . /
+ARG IMAGE_VERSION
+COPY finalize.sh /finalize.sh
+RUN --network=none IMAGE_VERSION="${IMAGE_VERSION}" sh /finalize.sh && rm /finalize.sh
+
+FROM root AS tools
+COPY --from=stagex/core-python . /
+COPY --from=stagex/core-libffi . /
+COPY --from=stagex/user-cpio . /
+COPY --from=stagex/user-dosfstools . /
+COPY --from=stagex/user-mtools . /
+COPY --from=tarn/lz4 . /
+COPY --from=tarn/erofs-utils . /
+ADD --checksum=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f \
+    https://files.pythonhosted.org/packages/54/16/12b82f791c7f50ddec566873d5bdd245baa1491bac11d15ffb98aecc8f8b/pefile-2024.8.26-py3-none-any.whl /opt/
+ADD --checksum=sha256:116432ee9dce9bfef4c7da7963c6de41899ab44197f2876ee99545707a5c7c1f \
+    https://github.com/systemd/systemd/archive/v262.2/systemd-262.2.tar.gz /opt/
+RUN cd /opt && tar -xzf systemd-262.2.tar.gz systemd-262.2/src/ukify/ukify.py \
+    && unzip -q pefile-2024.8.26-py3-none-any.whl -d /opt/python
+COPY --from=repart . /defs/
+COPY --from=root / /work/root/
+COPY assemble.sh /opt/assemble.sh
+ARG IMAGE_VERSION
+RUN --network=none \
+    --mount=type=secret,id=image_key,required=true \
+    --mount=type=secret,id=image_cert,required=true \
+    IMAGE_VERSION="${IMAGE_VERSION}" sh /opt/assemble.sh
+
+FROM scratch
+COPY --from=tools /out/ /

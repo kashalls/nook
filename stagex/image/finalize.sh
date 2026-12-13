@@ -1,0 +1,35 @@
+#!/bin/sh
+# Runs inside the image's root: name the image, keep the factory /etc, drop
+# build-only files, and check every program finds its libraries.
+set -eu
+: "${IMAGE_VERSION:?}"
+
+cat >/usr/lib/os-release <<EOF
+NAME="Tarn"
+ID=tarn
+PRETTY_NAME="Tarn $IMAGE_VERSION"
+IMAGE_ID=tarn
+IMAGE_VERSION=$IMAGE_VERSION
+HOME_URL="https://github.com/kashalls/tarn"
+EOF
+rm -f /etc/os-release
+ln -s ../usr/lib/os-release /etc/os-release
+: >/etc/machine-id
+
+rm -rf /usr/include /usr/share/man /usr/share/doc /usr/share/info \
+    /usr/lib/pkgconfig /usr/share/pkgconfig /usr/share/aclocal
+find /usr/lib -name '*.a' -delete
+
+# The image ships only /usr; tmpfiles links what the host needs from here.
+mkdir -p /usr/share/factory
+rm -rf /usr/share/factory/etc
+cp -a /etc /usr/share/factory/etc
+
+missing=$(find /usr -type f \( -perm -u+x -o -name '*.so*' \) | while read -r f; do
+    head -c 4 "$f" | grep -q 'ELF' || continue
+    /lib/ld-musl-x86_64.so.1 --list "$f" 2>&1 >/dev/null | sed "s|^|$f: |"
+done)
+if [ -n "$missing" ]; then
+    echo "$missing" >&2
+    exit 1
+fi
