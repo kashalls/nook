@@ -1,6 +1,5 @@
 [Unit]
 Description=Seal the keys from tarnctl image prepare into credentials
-RequiresMountsFor=/efi
 After=tpm2.target
 Before=tarnd.service tarn-helper.service
 
