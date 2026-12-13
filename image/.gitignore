@@ -1,0 +1,7 @@
+/sources/
+/mkosi.output/
+/mkosi.cache/
+/mkosi.tools/
+/mkosi.extra/usr/local/
+/mkosi.extra/usr/lib/systemd/system/*.service
+/mkosi.extra/usr/lib/sysusers.d/
