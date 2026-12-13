@@ -13,6 +13,8 @@ use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject;
 use time::{Duration, OffsetDateTime};
 
+pub mod approval;
+
 pub const CA_COMMON_NAME: &str = "tarn ca";
 pub const ADMIN_ORG: &str = "tarn:admin";
 pub const READ_ORG: &str = "tarn:read";
@@ -132,11 +134,14 @@ impl SigningKey for MlDsaKey {
 /// The signer for a CA key created by [`generate`]. The issuer name is fixed, so
 /// only the key is needed to sign more certificates later.
 fn issuer(ca_key_pem: &str) -> Result<Issuer<'static, MlDsaKey>, Error> {
-    let der = PrivatePkcs8KeyDer::from_pem_slice(ca_key_pem.as_bytes())
-        .map_err(|e| Error::CaKey(e.to_string()))?;
-    let key = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_pkcs8_der())
-        .map_err(|e| Error::CaKey(format!("not an ML-DSA-65 key: {e}")))?;
+    let key = load_key(ca_key_pem).map_err(Error::CaKey)?;
     Ok(Issuer::new(ca_params(1), MlDsaKey(key)))
+}
+
+fn load_key(pem: &str) -> Result<PqdsaKeyPair, String> {
+    let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes()).map_err(|e| e.to_string())?;
+    PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_pkcs8_der())
+        .map_err(|e| format!("not an ML-DSA-65 key: {e}"))
 }
 
 fn leaf(

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
     ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
@@ -45,8 +46,9 @@ fn inventory() -> Arc<FakeInventory> {
 
 /// The fake host, behind a real helper socket where there are Unix sockets, so
 /// these tests cover the privilege split too.
-fn host(dir: &std::path::Path) -> Arc<dyn Host> {
-    let local = Arc::new(Local::new(inventory(), Arc::new(FakeZfs::new())));
+fn host(dir: &std::path::Path, ca_pem: &str) -> Arc<dyn Host> {
+    let approvals = Verifier::new(ca_pem.as_bytes(), "test-host").unwrap();
+    let local = Arc::new(Local::new(inventory(), Arc::new(FakeZfs::new()), approvals));
     #[cfg(unix)]
     {
         let path = dir.join("helper.sock");
@@ -61,13 +63,23 @@ fn host(dir: &std::path::Path) -> Arc<dyn Host> {
     }
 }
 
+fn approve(key_pem: &str, digest: &str, host: &str) -> tarn_api::v1alpha1::Approval {
+    let not_after = approval::deadline(approval::LIFETIME);
+    tarn_api::v1alpha1::Approval {
+        signature: approval::sign(key_pem, digest, host, not_after).unwrap(),
+        digest: digest.into(),
+        host: host.into(),
+        not_after,
+    }
+}
+
 async fn start() -> Server {
     let pki = pki::generate(&["localhost".into(), "127.0.0.1".into()], "admin", 30, 30).unwrap();
     let state = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let svc = Service {
-        host: host(state.path()),
+        host: host(state.path(), &pki.ca.cert),
         store: Arc::new(Store::open(state.path()).unwrap()),
         hostname: "test-host".into(),
     };
@@ -244,7 +256,7 @@ async fn plan_approve_apply_roundtrip() {
     let refused = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
-            approval: String::new(),
+            approval: None,
         })
         .await
         .unwrap_err();
@@ -255,24 +267,49 @@ async fn plan_approve_apply_roundtrip() {
         refused.message()
     );
 
+    let other_plan = "0".repeat(64);
     let stale = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
-            approval: "0000000000000000".into(),
+            approval: Some(approve(&s.pki.client.key, &other_plan, "test-host")),
         })
         .await
         .unwrap_err();
     assert_eq!(stale.code(), Code::FailedPrecondition);
     assert!(
-        stale.message().contains("does not match"),
+        stale.message().contains("different plan"),
         "{}",
         stale.message()
+    );
+
+    let elsewhere = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: Some(approve(&s.pki.client.key, &plan.digest(), "other-host")),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(elsewhere.code(), Code::PermissionDenied, "{elsewhere}");
+
+    let other = pki::generate(&["localhost".into()], "admin", 30, 30).unwrap();
+    let not_ours = c
+        .apply(ApplyRequest {
+            config_yaml: MIRROR.into(),
+            approval: Some(approve(&other.client.key, &plan.digest(), "test-host")),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(not_ours.code(), Code::PermissionDenied, "{not_ours}");
+    assert!(
+        not_ours.message().contains("signature"),
+        "{}",
+        not_ours.message()
     );
 
     let done = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
-            approval: plan.hash.clone(),
+            approval: Some(approve(&s.pki.client.key, &plan.digest(), "test-host")),
         })
         .await
         .unwrap()
@@ -302,7 +339,7 @@ async fn plan_approve_apply_roundtrip() {
     let again = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
-            approval: String::new(),
+            approval: None,
         })
         .await
         .unwrap()
@@ -393,7 +430,7 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
     tokio::spawn(tarnd::serve_metrics(
         listener,
         tls,
-        host(dir.path()),
+        host(dir.path(), &pki.ca.cert),
         async {
             let _ = rx.await;
         },
@@ -478,7 +515,7 @@ async fn read_certificates_can_look_but_not_apply() {
     let err = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
-            approval: plan.hash,
+            approval: Some(approve(&viewer.key, &plan.digest(), "test-host")),
         })
         .await
         .unwrap_err();

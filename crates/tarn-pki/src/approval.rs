@@ -1,0 +1,273 @@
+//! Signed approvals. Before a host changes anything, an admin signs the exact
+//! steps of the plan with their client key, for that host and for a few
+//! minutes. The privileged helper checks the signature against the CA itself,
+//! so whatever relays the request (tarnd) can neither change what runs nor
+//! approve anything on its own.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aws_lc_rs::signature::ML_DSA_65_SIGNING;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, UnixTime};
+use serde::{Deserialize, Serialize};
+
+use crate::Role;
+
+/// How long the approvals tarnctl makes are valid.
+pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
+/// The longest validity a host accepts, whatever an approval asks for.
+pub const MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
+/// An admin's approval of one plan on one host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    /// SHA-256 of the plan's steps, hex.
+    pub digest: String,
+    /// The hostname of the host it is for.
+    pub host: String,
+    /// Unix seconds after which it is refused.
+    pub not_after: u64,
+    /// ML-DSA-65 signature over [`statement`] by the key of `cert`.
+    #[serde(with = "hex_bytes")]
+    pub signature: Vec<u8>,
+    /// The signer's certificate, DER.
+    #[serde(with = "hex_bytes")]
+    pub cert: Vec<u8>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("signing key: {0}")]
+    Key(String),
+    #[error("CA certificate: {0}")]
+    Ca(String),
+    #[error("could not sign")]
+    Sign,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    #[error(
+        "the approval's certificate is not a valid client certificate from this host's CA: {0}"
+    )]
+    Certificate(String),
+    #[error("approvals need an admin certificate")]
+    NotAdmin,
+    #[error("the approval's signature does not match its certificate")]
+    Signature,
+    #[error("the approval is for host {approved}, not {this}")]
+    WrongHost { approved: String, this: String },
+    #[error("the approval expired; plan again")]
+    Expired,
+    #[error("the approval is valid for longer than this host allows")]
+    TooLong,
+    #[error(
+        "the approval is for a different plan; the host or config changed since it was planned"
+    )]
+    Stale,
+}
+
+/// The bytes an approval signs.
+pub fn statement(digest: &str, host: &str, not_after: u64) -> Vec<u8> {
+    format!("tarn approval v1\nhost {host}\nplan {digest}\nnot-after {not_after}\n").into_bytes()
+}
+
+/// Sign an approval of the plan with `digest` on `host`, valid until `not_after`
+/// (Unix seconds). The caller's certificate is added by whoever receives it over TLS.
+pub fn sign(key_pem: &str, digest: &str, host: &str, not_after: u64) -> Result<Vec<u8>, Error> {
+    let key = crate::load_key(key_pem).map_err(Error::Key)?;
+    let mut sig = vec![0; ML_DSA_65_SIGNING.signature_len()];
+    let len = key
+        .sign(&statement(digest, host, not_after), &mut sig)
+        .map_err(|_| Error::Sign)?;
+    sig.truncate(len);
+    Ok(sig)
+}
+
+/// Unix seconds `after` from now.
+pub fn deadline(after: Duration) -> u64 {
+    (SystemTime::now() + after)
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Checks approvals for one host against its CA.
+#[derive(Debug, Clone)]
+pub struct Verifier {
+    ca: Vec<u8>,
+    host: String,
+}
+
+impl Verifier {
+    pub fn new(ca_pem: &[u8], host: impl Into<String>) -> Result<Self, Error> {
+        let ca = CertificateDer::from_pem_slice(ca_pem).map_err(|e| Error::Ca(e.to_string()))?;
+        webpki::anchor_from_trusted_cert(&ca).map_err(|e| Error::Ca(e.to_string()))?;
+        Ok(Self {
+            ca: ca.to_vec(),
+            host: host.into(),
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Accept `a` as approval of the plan with `digest`, now. Returns the signer's name.
+    pub fn verify(&self, a: &Approval, digest: &str, now: SystemTime) -> Result<String, Refused> {
+        let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let ca = CertificateDer::from(self.ca.as_slice());
+        let anchor = webpki::anchor_from_trusted_cert(&ca)
+            .map_err(|e| Refused::Certificate(e.to_string()))?;
+        let cert = CertificateDer::from(a.cert.as_slice());
+        let ee = webpki::EndEntityCert::try_from(&cert)
+            .map_err(|e| Refused::Certificate(e.to_string()))?;
+        ee.verify_for_usage(
+            &[webpki::aws_lc_rs::ML_DSA_65],
+            &[anchor],
+            &[],
+            UnixTime::since_unix_epoch(since_epoch),
+            webpki::KeyUsage::client_auth(),
+            None,
+            None,
+        )
+        .map_err(|e| Refused::Certificate(e.to_string()))?;
+        if crate::role_of(&a.cert) != Some(Role::Admin) {
+            return Err(Refused::NotAdmin);
+        }
+        ee.verify_signature(
+            webpki::aws_lc_rs::ML_DSA_65,
+            &statement(&a.digest, &a.host, a.not_after),
+            &a.signature,
+        )
+        .map_err(|_| Refused::Signature)?;
+
+        if a.host != self.host {
+            return Err(Refused::WrongHost {
+                approved: a.host.clone(),
+                this: self.host.clone(),
+            });
+        }
+        let now = since_epoch.as_secs();
+        if a.not_after < now {
+            return Err(Refused::Expired);
+        }
+        if a.not_after > now + MAX_LIFETIME.as_secs() {
+            return Err(Refused::TooLong);
+        }
+        if a.digest != digest {
+            return Err(Refused::Stale);
+        }
+        Ok(common_name(&a.cert).unwrap_or_default())
+    }
+}
+
+fn common_name(der: &[u8]) -> Option<String> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    let cn = cert.subject().iter_common_name().next()?;
+    cn.as_str().ok().map(str::to_string)
+}
+
+mod hex_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(b))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        hex::decode(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{generate, issue_client};
+
+    const DIGEST: &str = "4f2b0c3e9a7d1b6e5c8f0a2d4b6e8c1a3f5d7b9e0c2a4f6d8b1e3c5a7f9d0b2e";
+
+    fn der(pem: &str) -> Vec<u8> {
+        CertificateDer::from_pem_slice(pem.as_bytes())
+            .unwrap()
+            .to_vec()
+    }
+
+    fn approve(key: &str, cert: &str, host: &str, not_after: u64) -> Approval {
+        Approval {
+            digest: DIGEST.into(),
+            host: host.into(),
+            not_after,
+            signature: sign(key, DIGEST, host, not_after).unwrap(),
+            cert: der(cert),
+        }
+    }
+
+    #[test]
+    fn an_admins_approval_is_accepted_once_and_only_as_signed() {
+        let b = generate(&["nas.lan".into()], "alice", 30, 30).unwrap();
+        let v = Verifier::new(b.ca.cert.as_bytes(), "nas").unwrap();
+        let now = SystemTime::now();
+        let soon = deadline(LIFETIME);
+        let a = approve(&b.client.key, &b.client.cert, "nas", soon);
+
+        assert_eq!(v.verify(&a, DIGEST, now), Ok("alice".into()));
+        let round_trip: Approval =
+            serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(round_trip, a);
+
+        let other_plan = DIGEST.replace('4', "5");
+        assert_eq!(v.verify(&a, &other_plan, now), Err(Refused::Stale));
+        let mut forged = a.clone();
+        forged.digest = other_plan.clone();
+        assert_eq!(v.verify(&forged, &other_plan, now), Err(Refused::Signature));
+        let mut forged = a.clone();
+        forged.not_after += 1;
+        assert_eq!(v.verify(&forged, DIGEST, now), Err(Refused::Signature));
+
+        let later = now + LIFETIME + Duration::from_secs(5);
+        assert_eq!(v.verify(&a, DIGEST, later), Err(Refused::Expired));
+        let far = approve(
+            &b.client.key,
+            &b.client.cert,
+            "nas",
+            deadline(MAX_LIFETIME * 2),
+        );
+        assert_eq!(v.verify(&far, DIGEST, now), Err(Refused::TooLong));
+        let elsewhere = approve(&b.client.key, &b.client.cert, "other", soon);
+        assert!(matches!(
+            v.verify(&elsewhere, DIGEST, now),
+            Err(Refused::WrongHost { .. })
+        ));
+    }
+
+    #[test]
+    fn only_admin_certificates_from_this_ca_can_approve() {
+        let b = generate(&["nas.lan".into()], "alice", 30, 30).unwrap();
+        let v = Verifier::new(b.ca.cert.as_bytes(), "nas").unwrap();
+        let now = SystemTime::now();
+        let soon = deadline(LIFETIME);
+
+        let viewer = issue_client(&b.ca.key, "viewer", Role::Read, 30).unwrap();
+        let a = approve(&viewer.key, &viewer.cert, "nas", soon);
+        assert_eq!(v.verify(&a, DIGEST, now), Err(Refused::NotAdmin));
+
+        let other = generate(&["nas.lan".into()], "mallory", 30, 30).unwrap();
+        let a = approve(&other.client.key, &other.client.cert, "nas", soon);
+        assert!(matches!(
+            v.verify(&a, DIGEST, now),
+            Err(Refused::Certificate(_))
+        ));
+
+        let a = approve(&b.server.key, &b.server.cert, "nas", soon);
+        assert!(matches!(
+            v.verify(&a, DIGEST, now),
+            Err(Refused::Certificate(_))
+        ));
+
+        let mut swapped = approve(&other.client.key, &other.client.cert, "nas", soon);
+        swapped.cert = der(&b.client.cert);
+        assert_eq!(v.verify(&swapped, DIGEST, now), Err(Refused::Signature));
+    }
+}

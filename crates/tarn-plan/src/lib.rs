@@ -184,11 +184,20 @@ impl Plan {
     pub fn is_noop(&self) -> bool {
         self.steps.is_empty()
     }
+
+    /// SHA-256 of the steps, hex: what a signed approval covers. `hash` is its start.
+    pub fn digest(&self) -> String {
+        digest_steps(&self.steps)
+    }
+}
+
+fn digest_steps(steps: &[Step]) -> String {
+    let json = serde_json::to_vec(steps).expect("steps always serialize");
+    hex::encode(Sha256::digest(&json))
 }
 
 fn hash_steps(steps: &[Step]) -> String {
-    let json = serde_json::to_vec(steps).expect("steps always serialize");
-    hex::encode(&Sha256::digest(&json)[..8])
+    digest_steps(steps)[..16].to_string()
 }
 
 #[cfg(test)]
