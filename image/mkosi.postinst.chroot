@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+depmod -a "$(ls /usr/lib/modules)"
+systemd-sysusers
+systemctl enable systemd-networkd.service systemd-resolved.service \
+    zfs-import-cache.service zfs-mount.service zfs.target \
+    tarn-helper.service tarnd.service

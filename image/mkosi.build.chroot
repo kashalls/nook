@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build OpenZFS against the image's own kernel and install it into /usr.
+set -eu
+kver=$(ls /usr/lib/modules)
+mkdir -p /var/tmp/zfs
+tar -xzf "$SRCDIR/tarn/image/sources/zfs.tar.gz" -C /var/tmp/zfs --strip-components=1
+cd /var/tmp/zfs
+./configure \
+    --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+    --with-config=all \
+    --with-linux="/usr/src/linux-headers-$kver" \
+    --with-linux-obj="/usr/src/linux-headers-$kver" \
+    --with-udevdir=/usr/lib/udev \
+    --with-systemdunitdir=/usr/lib/systemd/system \
+    --with-systemdpresetdir=/usr/lib/systemd/system-preset \
+    --with-mounthelperdir=/usr/sbin \
+    --disable-pyzfs --disable-sysvinit
+make -j"$(nproc)"
+make install DESTDIR="$DESTDIR" INSTALL_MOD_PATH="$DESTDIR/usr" DEPMOD=true
