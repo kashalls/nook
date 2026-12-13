@@ -1,19 +1,18 @@
 //! The Tarn host daemon: serves the mTLS API and metrics.
 
-pub mod metrics;
 pub mod service;
 pub mod store;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tarn_api::pki::Role;
 
-use tarn_disks::Inventory;
-use tarn_zfs::Zfs;
+use tarn_host::{ErrorKind, Host, HostError};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Server, ServerTlsConfig};
@@ -63,21 +62,27 @@ pub fn metrics_tls(
     Ok(Arc::new(cfg))
 }
 
-fn metrics_router(inv: Arc<dyn Inventory>, zfs: Arc<dyn Zfs>) -> axum::Router {
+fn metrics_router(host: Arc<dyn Host>) -> axum::Router {
     axum::Router::new().route(
         "/metrics",
         axum::routing::get(move || {
-            let (inv, zfs) = (inv.clone(), zfs.clone());
+            let host = host.clone();
             async move {
-                let body = tokio::task::spawn_blocking(move || {
-                    metrics::render(inv.as_ref(), zfs.as_ref(), service::VERSION)
-                })
-                .await
-                .unwrap_or_else(|e| format!("# collection panicked: {e}\n"));
-                (
-                    [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-                    body,
-                )
+                let result = tokio::task::spawn_blocking(move || host.metrics())
+                    .await
+                    .unwrap_or_else(|e| Err(HostError::new(ErrorKind::Internal, e)));
+                match result {
+                    Ok(body) => (
+                        StatusCode::OK,
+                        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+                        body,
+                    ),
+                    Err(e) => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [("content-type", "text/plain; charset=utf-8")],
+                        format!("{e}\n"),
+                    ),
+                }
             }
         }),
     )
@@ -88,11 +93,10 @@ fn metrics_router(inv: Arc<dyn Inventory>, zfs: Arc<dyn Zfs>) -> axum::Router {
 pub async fn serve_metrics(
     listener: TcpListener,
     tls: Arc<rustls::ServerConfig>,
-    inv: Arc<dyn Inventory>,
-    zfs: Arc<dyn Zfs>,
+    host: Arc<dyn Host>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = metrics_router(inv, zfs);
+    let app = metrics_router(host);
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     tokio::pin!(shutdown);
     loop {

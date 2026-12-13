@@ -1,14 +1,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
-use tarn_disks::fake::FakeInventory;
-use tarn_disks::{Inventory, SysfsInventory};
-use tarn_zfs::fake::FakeZfs;
-use tarn_zfs::{CliZfs, Zfs};
+use tarn_host::{Host, Local};
 use tarnd::Service;
 use tarnd::store::Store;
 use tokio::net::TcpListener;
@@ -16,8 +12,8 @@ use tokio::sync::watch;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Backend {
-    /// Real disks from sysfs and ZFS through zpool/zfs.
-    Host,
+    /// The privileged tarn-helper, over its Unix socket.
+    Helper,
     /// In-memory disks and pools, for trying the API without touching hardware.
     Fake,
 }
@@ -45,20 +41,14 @@ struct Args {
     /// Where applied config generations are kept.
     #[arg(long, env = "TARN_STATE_DIR", default_value = "/var/lib/tarn")]
     state_dir: PathBuf,
-    /// Directory for `zpool import -d`; repeat for several. Default: zpool's own search.
-    #[arg(long = "zfs-search-dir")]
-    zfs_search_dirs: Vec<PathBuf>,
-    /// Seconds a read-only zpool/zfs command may run before it is killed.
-    #[arg(long, env = "TARN_ZFS_QUERY_TIMEOUT", default_value_t = tarn_zfs::QUERY_TIMEOUT.as_secs())]
-    zfs_query_timeout: u64,
-    /// Seconds a zpool/zfs command that changes pools or datasets may run before it is killed.
-    #[arg(long, env = "TARN_ZFS_CHANGE_TIMEOUT", default_value_t = tarn_zfs::CHANGE_TIMEOUT.as_secs())]
-    zfs_change_timeout: u64,
-    #[arg(long, default_value = "/sys", hide = true)]
-    sys_root: PathBuf,
-    #[arg(long, default_value = "/dev", hide = true)]
-    dev_root: PathBuf,
-    #[arg(long, value_enum, default_value = "host")]
+    /// The tarn-helper socket.
+    #[arg(
+        long,
+        env = "TARN_HELPER_SOCKET",
+        default_value = "/run/tarn/helper.sock"
+    )]
+    helper_socket: PathBuf,
+    #[arg(long, value_enum, default_value = "helper")]
     backend: Backend,
 }
 
@@ -68,25 +58,6 @@ fn hostname() -> String {
         .ok()
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "tarn".into())
-}
-
-fn fake_backends() -> (Arc<dyn Inventory>, Arc<dyn Zfs>) {
-    let disks = (0..4u8)
-        .map(|i| {
-            let c = char::from(b'a' + i);
-            let d = FakeInventory::disk(
-                &format!("sd{c}"),
-                &format!("0x5000c5000000000{c}"),
-                &format!("FAKE000{i}"),
-                4 << 40,
-            );
-            (d, Vec::new())
-        })
-        .collect();
-    (
-        Arc::new(FakeInventory::new(disks)),
-        Arc::new(FakeZfs::new()),
-    )
 }
 
 async fn shutdown_signal(tx: watch::Sender<bool>) {
@@ -128,21 +99,17 @@ async fn main() -> anyhow::Result<()> {
     let tls = tarn_api::server_tls(&cert, &key, &ca);
     let metrics_tls = tarnd::metrics_tls(&cert, &key, &ca).context("metrics TLS")?;
 
-    let (inv, zfs): (Arc<dyn Inventory>, Arc<dyn Zfs>) = match args.backend {
-        Backend::Host => (
-            Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
-            Arc::new(
-                CliZfs::system()
-                    .with_search_dirs(args.zfs_search_dirs.clone())
-                    .with_timeouts(
-                        Duration::from_secs(args.zfs_query_timeout),
-                        Duration::from_secs(args.zfs_change_timeout),
-                    ),
-            ),
+    let host: Arc<dyn Host> = match args.backend {
+        #[cfg(unix)]
+        Backend::Helper => Arc::new(tarn_host::Remote::new(&args.helper_socket)),
+        #[cfg(not(unix))]
+        Backend::Helper => anyhow::bail!(
+            "the helper backend ({}) needs Unix sockets; use --backend fake",
+            args.helper_socket.display()
         ),
         Backend::Fake => {
             tracing::warn!("using the fake backend: no real disks or pools are touched");
-            fake_backends()
+            Arc::new(Local::fake())
         }
     };
 
@@ -171,17 +138,14 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(shutdown_signal(tx));
 
     let svc = Service {
-        inv: inv.clone(),
-        zfs: zfs.clone(),
+        host: host.clone(),
         store,
         hostname: hostname(),
-        lock: Arc::default(),
     };
     let metrics_task = tokio::spawn(tarnd::serve_metrics(
         metrics,
         metrics_tls,
-        inv,
-        zfs,
+        host,
         wait(rx.clone()),
     ));
     tarnd::serve_api(api, tls, svc, wait(rx)).await?;
