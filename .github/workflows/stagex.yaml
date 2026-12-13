@@ -25,6 +25,9 @@ jobs:
   packages:
     name: build ${{ matrix.target }}
     needs: pins
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -42,6 +45,11 @@ jobs:
             -keyout "$RUNNER_TEMP/module_key.pem" -out "$RUNNER_TEMP/module_cert.pem" 2>/dev/null
           cat "$RUNNER_TEMP/module_cert.pem" >> "$RUNNER_TEMP/module_key.pem"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
@@ -52,12 +60,16 @@ jobs:
             stagex/pins.hcl
           targets: ${{ matrix.target }}
           set: |
-            *.cache-from=type=gha,scope=stagex-${{ matrix.target }}
-            *.cache-to=type=gha,scope=stagex-${{ matrix.target }},mode=max
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }}
+            # The kernel keeps only its package: its build tree is several GB.
+            *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }},mode=${{ matrix.target == 'linux' && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
 
   image:
     name: build, boot and update the StageX image
     needs: packages
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +86,11 @@ jobs:
           gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Tarn CI updates' ed25519 sign never
           gpg --export > "$k/updates.gpg"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build Tarn's binaries
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -106,10 +123,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex-erofs-utils
-            *.cache-from=type=gha,scope=stagex-linux
-            *.cache-from=type=gha,scope=stagex-systemd
-            *.cache-from=type=gha,scope=stagex-zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
       - name: Build 0.2.0
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -124,10 +141,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex-erofs-utils
-            *.cache-from=type=gha,scope=stagex-linux
-            *.cache-from=type=gha,scope=stagex-systemd
-            *.cache-from=type=gha,scope=stagex-zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
       - name: Stage a tarnd that never starts
         run: |
           broken=$RUNNER_TEMP/broken
@@ -155,10 +172,10 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
-            *.cache-from=type=gha,scope=stagex-erofs-utils
-            *.cache-from=type=gha,scope=stagex-linux
-            *.cache-from=type=gha,scope=stagex-systemd
-            *.cache-from=type=gha,scope=stagex-zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
       - run: ls -lhR image/mkosi.output
       - name: Install the test tools
         run: |
