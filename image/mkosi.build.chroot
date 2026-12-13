@@ -8,12 +8,13 @@ cd /var/tmp/zfs
 ./configure \
     --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
     --with-config=all \
-    --with-linux="/usr/src/linux-headers-$kver" \
-    --with-linux-obj="/usr/src/linux-headers-$kver" \
+    --with-linux="/usr/lib/modules/$kver/source" \
+    --with-linux-obj="/usr/lib/modules/$kver/build" \
     --with-udevdir=/usr/lib/udev \
     --with-systemdunitdir=/usr/lib/systemd/system \
     --with-systemdpresetdir=/usr/lib/systemd/system-preset \
     --with-mounthelperdir=/usr/sbin \
     --disable-pyzfs --disable-sysvinit
+grep -E 'STACK_FRAME_NON_STANDARD|OBJTOOL' zfs_config.h || true
 make -j"$(nproc)"
 make install DESTDIR="$DESTDIR" INSTALL_MOD_PATH="$DESTDIR/usr" DEPMOD=true
