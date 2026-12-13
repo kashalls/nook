@@ -1,0 +1,36 @@
+[Unit]
+Description=Tarn privileged helper (disks and ZFS)
+Documentation=https://github.com/kashalls/tarn
+After=zfs.target
+Wants=zfs.target
+
+[Service]
+ExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn
+Restart=on-failure
+RuntimeDirectory=tarn
+RuntimeDirectoryMode=0755
+UMask=0077
+
+# Root, because ZFS pool operations need CAP_SYS_ADMIN, but with only the
+# capabilities that zpool, zfs and raw disk access use.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN
+NoNewPrivileges=yes
+
+# No mount-namespace options (ProtectSystem=, PrivateTmp=, ProtectHome=,
+# PrivateDevices=, ...): datasets the helper creates are mounted by zfs, and
+# those mounts must be visible to the rest of the host.
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount
+SystemCallFilter=~@clock @cpu-emulation @debug @module @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
