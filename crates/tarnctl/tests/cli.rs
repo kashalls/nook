@@ -181,6 +181,16 @@ async fn full_workflow() {
     assert_eq!(plan.code, 0);
     assert!(plan.stdout.contains("No changes"), "{}", plan.stdout);
 
+    let again = env.tarnctl(&["apply", "-f", &cfg]).await;
+    assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
+    assert!(
+        again
+            .stdout
+            .contains("Applied 0 step(s); config generation 1."),
+        "{}",
+        again.stdout
+    );
+
     let pools = env.tarnctl(&["pools"]).await;
     assert!(pools.stdout.contains("mirror-0"), "{}", pools.stdout);
 
@@ -301,4 +311,45 @@ async fn issued_client_certs_are_accepted() {
         ])
         .await;
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+
+    let issue = |name: &'static str, force: bool| {
+        let mut args = vec![
+            "pki".to_string(),
+            "client".into(),
+            "--ca-key".into(),
+            env.pki().join("ca-key.pem").to_str().unwrap().into(),
+            "--name".into(),
+            name.into(),
+            "-o".into(),
+            env.pki().to_str().unwrap().into(),
+        ];
+        if force {
+            args.push("--force".into());
+        }
+        args
+    };
+    let args = issue("ca", true);
+    let r = env
+        .tarnctl(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("would overwrite the ca certificate"),
+        "{}",
+        r.stderr
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let key = env.pki().join("client-key.pem");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let args = issue("client", true);
+        let r = env
+            .tarnctl(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .await;
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "overwritten keys are private again");
+    }
 }

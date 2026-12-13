@@ -194,6 +194,13 @@ fn write_file(path: &Path, contents: &str, secret: bool, force: bool) -> anyhow:
             }
         )
     })?;
+    // `mode` only applies when the file is created; an overwritten key keeps
+    // whatever permissions it had.
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     f.write_all(contents.as_bytes())?;
     Ok(())
 }
@@ -298,13 +305,12 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 );
                 return Ok(EXIT_NEEDS_APPROVAL);
             }
-            if plan.is_noop() {
-                return Ok(0);
-            }
+            // Without --approve, pin the plan just shown so that a different plan
+            // is never applied unseen.
             let r = c
                 .apply(ApplyRequest {
                     config_yaml: yaml,
-                    approval: approve.unwrap_or_default(),
+                    approval: approve.unwrap_or(plan.hash),
                 })
                 .await
                 .map_err(status)?
@@ -373,6 +379,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             days,
             force,
         }) => {
+            if matches!(name.as_str(), "ca" | "server") {
+                bail!("{name:?} would overwrite the {name} certificate; choose another --name");
+            }
             let key = fs::read_to_string(&ca_key)
                 .with_context(|| format!("read {}", ca_key.display()))?;
             fs::create_dir_all(&out)?;

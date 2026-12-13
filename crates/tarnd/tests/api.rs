@@ -137,6 +137,52 @@ async fn rejects_clients_from_another_ca() {
 }
 
 #[tokio::test]
+async fn rejects_server_certs_used_as_client_certs() {
+    let s = start().await;
+    let result = async {
+        let mut c = tarn_api::connect(
+            &s.addr,
+            s.pki.ca.cert.as_bytes(),
+            s.pki.server.cert.as_bytes(),
+            s.pki.server.key.as_bytes(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        c.version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(
+        result.is_err(),
+        "a certificate without the clientAuth EKU must be refused"
+    );
+}
+
+#[tokio::test]
+async fn rejects_clients_without_a_certificate() {
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+    let s = start().await;
+    let result = async {
+        let tls =
+            ClientTlsConfig::new().ca_certificate(Certificate::from_pem(s.pki.ca.cert.as_bytes()));
+        let channel = Endpoint::from_shared(tarn_api::endpoint_url(&s.addr))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+            .connect()
+            .await
+            .map_err(|e| e.to_string())?;
+        tarn_api::TarnClient::new(channel)
+            .version(VersionRequest {})
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    assert!(result.is_err(), "anonymous clients must be refused");
+}
+
+#[tokio::test]
 async fn rejects_servers_from_another_ca() {
     let s = start().await;
     let other = pki::generate(&["localhost".into()], "admin", 30, 30).unwrap();
