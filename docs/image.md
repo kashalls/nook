@@ -100,6 +100,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 - Helper operations: `update` (feature check, then `systemd-sysupdate update`), `reboot`, and `version` reporting the running and staged image.
 - tarnctl: `tarnctl upgrade [--to <version>]` and `tarnctl reboot`, both admin-only. Upgrades carry a signed approval like any other change.
 - A console status screen in place of a login prompt: version, addresses, server key fingerprint and pool health. There is no getty and no sshd. Debug builds can add a console shell as a build profile.
+- The console screen and `tarnctl dashboard` (M2 in the design doc) show the same data from the same calls, so build them together.
 
 ## CI
 
