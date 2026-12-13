@@ -7,7 +7,7 @@ variable "TARN_MODULE_KEY" {
 }
 
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs"]
 }
 
 target "_package" {
@@ -65,4 +65,13 @@ target "linux" {
   inherits = ["_package"]
   context  = "stagex/packages/linux"
   secret   = ["id=module_key,src=${TARN_MODULE_KEY}"]
+}
+
+target "zfs" {
+  inherits = ["_package"]
+  context  = "stagex/packages/zfs"
+  contexts = {
+    "tarn/libtirpc" = "target:libtirpc"
+    "tarn/systemd"  = "target:systemd"
+  }
 }

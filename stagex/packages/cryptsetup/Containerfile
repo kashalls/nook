@@ -1,6 +1,7 @@
 # libcryptsetup only, without the command-line tools: systemd-veritysetup
 # and systemd-repart link against it.
 FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-bash . /
 COPY --from=stagex/core-linux-headers . /
 COPY --from=stagex/core-pkgconf . /
 COPY --from=stagex/core-openssl . /

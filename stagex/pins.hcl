@@ -27,6 +27,7 @@ target "_stagex" {
     "stagex/user-gperf" = "docker-image://docker.io/stagex/user-gperf:sx2026.11.1@sha256:92c811da4ecc99831d203d8d08d66f3eb8e314e28d6743864b3cc9367710143a"
     "stagex/user-json-c" = "docker-image://docker.io/stagex/user-json-c:sx2026.11.1@sha256:2fd471dbe77146a47337ca3eeb4151d98eebd92de81f4d06587fd32492f9d906"
     "stagex/user-kmod" = "docker-image://docker.io/stagex/user-kmod:sx2026.11.1@sha256:d5d1895e1e6958b02cf4415eea6a40b907824b314d1801041321febf4755e293"
+    "stagex/user-libaio" = "docker-image://docker.io/stagex/user-libaio:sx2026.11.1@sha256:a2a4e540d7b4473d25a87523d47acf7acd656534d9d3d300d5e4904d33a7d01b"
     "stagex/user-py-elftools" = "docker-image://docker.io/stagex/user-py-elftools:sx2026.11.1@sha256:52b0327a6482cd36bf0652874422803abb428668c165e79c4d3a1286b182d2bd"
     "stagex/user-py-jinja2" = "docker-image://docker.io/stagex/user-py-jinja2:sx2026.11.1@sha256:495299afe30ea0faa64b9208423785ae1a92213ea44317ff21a79ec784119e51"
     "stagex/user-py-markupsafe" = "docker-image://docker.io/stagex/user-py-markupsafe:sx2026.11.1@sha256:b9d1d95402fcb901a2c1c126c27b533c952b3ca2abfd2e9de81cdca488fce023"

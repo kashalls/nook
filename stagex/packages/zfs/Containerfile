@@ -1,0 +1,32 @@
+# The OpenZFS tools and libraries. The kernel modules are built with the
+# kernel, in the linux package.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-bsd-compat-headers . /
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-pkgconf . /
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-libaio . /
+COPY --from=tarn/libtirpc . /
+COPY --from=tarn/systemd . /
+ADD --checksum=sha256:d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec \
+    https://github.com/openzfs/zfs/releases/download/zfs-2.4.5/zfs-2.4.5.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf zfs-2.4.5.tar.gz
+WORKDIR /src/zfs-2.4.5
+RUN --network=none <<-EOF
+	set -eux
+	./configure \
+		--prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+		--with-config=user \
+		--with-udevdir=/usr/lib/udev \
+		--with-systemdunitdir=/usr/lib/systemd/system \
+		--with-systemdpresetdir=/usr/lib/systemd/system-preset \
+		--with-mounthelperdir=/usr/sbin \
+		--disable-pyzfs --disable-sysvinit
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs /
