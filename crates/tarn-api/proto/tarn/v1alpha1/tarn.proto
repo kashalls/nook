@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package tarn.v1alpha1;
+
+// The host API. Every call requires a client certificate signed by the host's CA.
+service Tarn {
+  rpc Version(VersionRequest) returns (VersionResponse);
+  rpc Disks(DisksRequest) returns (DisksResponse);
+  rpc Pools(PoolsRequest) returns (PoolsResponse);
+  // Compute the plan for a config without changing anything.
+  rpc Plan(PlanRequest) returns (PlanResponse);
+  // Re-plan against the current state and run it. Destructive plans need the
+  // plan hash as approval; a mismatch means the host or config changed.
+  rpc Apply(ApplyRequest) returns (ApplyResponse);
+  // The last successfully applied config.
+  rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
+}
+
+message VersionRequest {}
+
+message VersionResponse {
+  string version = 1;
+  string commit = 2;
+  string hostname = 3;
+}
+
+message DisksRequest {}
+
+message Disk {
+  string name = 1;
+  string path = 2;
+  string by_id = 3;
+  string wwn = 4;
+  string serial = 5;
+  string model = 6;
+  uint64 size_bytes = 7;
+  optional bool rotational = 8;
+  bool removable = 9;
+  // Imported pool the disk belongs to, empty if none.
+  string member_of = 10;
+}
+
+message DisksResponse {
+  repeated Disk disks = 1;
+}
+
+message PoolsRequest {}
+
+message Vdev {
+  string name = 1;
+  string state = 2;
+  uint64 read_errors = 3;
+  uint64 write_errors = 4;
+  uint64 checksum_errors = 5;
+  string note = 6;
+  repeated Vdev children = 7;
+}
+
+message VdevGroup {
+  string name = 1;
+  repeated Vdev vdevs = 2;
+}
+
+message Pool {
+  string name = 1;
+  uint64 guid = 2;
+  string health = 3;
+  uint64 size = 4;
+  uint64 allocated = 5;
+  uint64 free = 6;
+  bool read_only = 7;
+  string scan = 8;
+  string errors = 9;
+  repeated Vdev vdevs = 10;
+  repeated VdevGroup groups = 11;
+}
+
+message Importable {
+  string name = 1;
+  uint64 guid = 2;
+  string state = 3;
+}
+
+message PoolsResponse {
+  repeated Pool pools = 1;
+  repeated Importable importable = 2;
+}
+
+message PlanRequest {
+  string config_yaml = 1;
+}
+
+message PlanResponse {
+  // A tarn_plan::Plan encoded as JSON.
+  string plan_json = 1;
+}
+
+message ApplyRequest {
+  string config_yaml = 1;
+  // Plan hash; required when the plan has destructive steps.
+  string approval = 2;
+}
+
+message ApplyResponse {
+  string plan_json = 1;
+  uint32 steps_run = 2;
+  uint64 generation = 3;
+}
+
+message GetConfigRequest {}
+
+message GetConfigResponse {
+  string config_yaml = 1;
+  // 0 when no config has been applied yet.
+  uint64 generation = 2;
+}

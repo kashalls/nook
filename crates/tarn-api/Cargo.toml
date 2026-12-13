@@ -1,0 +1,23 @@
+[package]
+name = "tarn-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+prost = "0.14.6"
+rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
+tarn-disks = { path = "../tarn-disks" }
+tarn-zfs = { path = "../tarn-zfs" }
+thiserror = "2.0.21"
+time = { version = "0.3.45", default-features = false, features = ["std"] }
+tonic = { version = "0.14.5", features = ["tls-ring"] }
+tonic-prost = "0.14.5"
+
+[build-dependencies]
+protox = "0.10.0"
+tonic-prost-build = "0.14.5"
+
+[lints]
+workspace = true
