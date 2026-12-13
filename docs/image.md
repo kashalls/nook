@@ -77,7 +77,8 @@ The design doc also calls for a ZFS feature check: refuse an update whose ZFS ca
 
 A fresh image has no PKI, and `tarnd` won't start without one. Options:
 
-1. **Install-time injection (proposed).** `tarnctl image prepare --pki ./pki -o tarn.img` writes the server key, server certificate and CA onto the ESP as systemd credentials, encrypted to the TPM where there is one. `tarnd.service` already reads its keys through `LoadCredential=`, so only the source changes. **Spike item:** confirm which ESP credential paths systemd-stub picks up, and how they reach a service.
+1. **Install-time injection (proposed).** `tarnctl image prepare --pki ./pki -o tarn.img` writes the server key, server certificate and CA into the image's `var` partition. On first boot a unit moves them into systemd credentials encrypted to the TPM (`systemd-creds encrypt --with-key=tpm2`, or `host` without a TPM) and deletes the plain copies. `tarnd.service` already reads its keys as credentials; the spike passes them in as SMBIOS credentials, which only works in a VM.
+   - **Spike finding: ESP credentials don't fit.** systemd-stub does load `*.cred` files from `/loader/credentials/` and `<uki>.efi.extra.d/` on the ESP. But they are meant to be encrypted, and a machine preparing the install can't encrypt them for the target: the target's host key doesn't exist yet, and its TPM isn't reachable. The only alternative is the null key. Under the default `systemd.credentials_boot_policy=relaxed`, null-key credentials are refused once Secure Boot is on and a TPM is present, which is exactly the setup we want.
 2. **Maintenance mode.** On first boot without credentials, `tarnd` generates its own key, shows its fingerprint on the console, and accepts one CA, trusting the first use (the way Talos's insecure mode works). Easier to use, but someone on the LAN can race you to it.
 
 Network: DHCP on every wired interface by default through systemd-networkd. A `network:` section in the Tarn config comes later.
@@ -116,12 +117,15 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
   - the disk image;
   - the sysupdate artifacts (the `usr`, verity and signature partition images, and the UKI);
   - `SHA256SUMS` and `SHA256SUMS.gpg`.
-  - **Spike item:** check that sysupdate follows GitHub's release-asset redirects.
+  - **Spike finding:** systemd's download code tells curl to follow redirects, over HTTP and HTTPS only. That holds in v257 (trixie) and on main, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
 - x86_64 first; aarch64 after the first image boots.
 
 ## Order of work
 
-1. Spike (`image/`): a mkosi config that boots Debian with our units and OpenZFS built from source, tested in QEMU in CI. Answer the two spike items: ESP credentials, and sysupdate against GitHub releases.
+1. Spike (`image/`): done. A mkosi image of Debian trixie with OpenZFS 2.4.5 built from source into `/usr` boots in QEMU in CI in about 7 seconds. Driven from outside with `tarnctl`, it creates a signed mirror and dataset, and the pool comes back after a hard reset. Lessons:
+   - build with mkosi's Fedora tools tree;
+   - point OpenZFS at the kernel's `source` and `build` trees separately, as Debian's DKMS packaging does;
+   - set `systemd.firstboot=off` and mask the gettys.
 2. Disk layout with verity and repart, and the `image` CI job.
 3. Provisioning: `tarnctl image prepare`.
 4. sysupdate, boot assessment and the health gate, plus the `update` CI job.
