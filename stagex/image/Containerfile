@@ -6,6 +6,7 @@
 # (image/mkosi.repart). Secrets: image_key and image_cert sign systemd-boot,
 # the UKI and the usr verity signature.
 FROM stagex/core-filesystem AS root
+USER 0:0
 COPY --from=stagex/core-musl . /
 COPY --from=stagex/core-busybox . /
 COPY --from=stagex/core-bzip2 . /
