@@ -87,8 +87,82 @@ jobs:
             | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
           sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1 --nocapture
 
+  systemd:
+    name: run under systemd
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install ZFS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zfsutils-linux
+          sudo modprobe zfs
+      - name: Build
+        run: cargo build --locked --bin tarnd --bin tarn-helper --bin tarnctl
+      - name: Install the units as shipped
+        run: |
+          sudo install -m 0755 target/debug/tarnd target/debug/tarn-helper /usr/local/bin/
+          sudo install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
+          sudo systemd-sysusers
+          sudo install -m 0644 dist/systemd/tarn-helper.service dist/systemd/tarnd.service /etc/systemd/system/
+          systemd-analyze verify /etc/systemd/system/tarn-helper.service /etc/systemd/system/tarnd.service
+          # File-backed vdevs stand in for disks.
+          sudo mkdir -p /etc/systemd/system/tarn-helper.service.d /var/tmp/tarn-vdevs
+          printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/tarn-helper --socket /run/tarn/helper.sock --socket-group tarn --zfs-search-dir /var/tmp/tarn-vdevs\n' \
+            | sudo tee /etc/systemd/system/tarn-helper.service.d/ci.conf
+          target/debug/tarnctl pki init -o pki --san localhost --san 127.0.0.1
+          sudo install -d -m 0700 /etc/tarn/pki
+          sudo install -m 0600 pki/server.pem pki/server-key.pem pki/ca.pem /etc/tarn/pki/
+          sudo systemctl daemon-reload
+          sudo systemctl start tarnd.service
+      - name: Export a pool to import
+        run: |
+          for i in 0 1; do sudo truncate -s 256M "/var/tmp/tarn-vdevs/d$i"; done
+          sudo zpool create tarnci mirror /var/tmp/tarn-vdevs/d0 /var/tmp/tarn-vdevs/d1
+          sudo zpool export tarnci
+          echo "GUID=$(sudo zpool import -d /var/tmp/tarn-vdevs | awk '/id:/ {print $2}')" >> "$GITHUB_ENV"
+      - name: Drive the host through the units
+        run: |
+          set -x
+          systemctl is-active tarn-helper.service tarnd.service
+          pid=$(systemctl show -p MainPID --value tarnd.service)
+          test "$(ps -o user= -p "$pid")" = tarn
+          test "$(grep -cE '^Cap(Prm|Eff|Bnd):[[:space:]]+0+$' "/proc/$pid/status")" = 3
+          test "$(stat -c '%a %U %G' /run/tarn/helper.sock)" = "660 root tarn"
+
+          tarnctl=target/debug/tarnctl
+          $tarnctl version
+          $tarnctl disks
+          cat > import.yaml <<EOF
+          version: v1alpha1
+          storage:
+            pools:
+              - { name: tarnci, mode: import, guid: "$GUID" }
+            datasets:
+              - { name: tarnci/media, properties: { recordsize: 1M, compression: zstd } }
+          EOF
+          $tarnctl apply -f import.yaml
+          $tarnctl apply -f import.yaml
+          $tarnctl plan -f import.yaml | grep 'No changes'
+          $tarnctl pools | grep tarnci
+          test "$(sudo zfs get -H -o value compression tarnci/media)" = zstd
+          # Mounted by the helper, and visible outside its service.
+          findmnt -n /tarnci/media
+      - name: Sandbox report
+        if: always()
+        run: systemd-analyze security --no-pager tarnd.service tarn-helper.service || true
+      - name: Logs
+        if: always()
+        run: sudo journalctl -u tarn-helper.service -u tarnd.service --no-pager
+
   build:
-    needs: [lint, test, zfs]
+    needs: [lint, test, zfs, systemd]
     uses: ./.github/workflows/build.yaml
     with:
       # Only reviewed code on main is signed; pull request builds are not.

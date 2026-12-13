@@ -1,0 +1,54 @@
+[Unit]
+Description=Tarn host API
+Documentation=https://github.com/kashalls/tarn
+Requires=tarn-helper.service
+After=tarn-helper.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=tarn
+Group=tarn
+ExecStart=/usr/local/bin/tarnd \
+  --helper-socket /run/tarn/helper.sock \
+  --state-dir /var/lib/tarn \
+  --tls-cert ${CREDENTIALS_DIRECTORY}/server.pem \
+  --tls-key ${CREDENTIALS_DIRECTORY}/server-key.pem \
+  --client-ca ${CREDENTIALS_DIRECTORY}/ca.pem
+# Keys stay root-only on disk; systemd hands this service a private copy.
+LoadCredential=server.pem:/etc/tarn/pki/server.pem
+LoadCredential=server-key.pem:/etc/tarn/pki/server-key.pem
+LoadCredential=ca.pem:/etc/tarn/pki/ca.pem
+StateDirectory=tarn
+StateDirectoryMode=0700
+Restart=on-failure
+UMask=0077
+
+# No privileges at all: everything that needs them goes through tarn-helper.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

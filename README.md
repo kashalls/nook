@@ -13,7 +13,9 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarn-zfs` | A `Zfs` trait with a CLI backend (`zpool`/`zfs` with script-friendly output) and an in-memory fake. |
 | `tarn-plan` | Observes the host, plans the changes a config needs, and applies them under the safety rules below. |
 | `tarn-api` | The gRPC API (`proto/tarn/v1alpha1/tarn.proto`), mTLS helpers and a small PKI. |
-| `tarnd` | The host daemon: the API over mutual TLS and Prometheus metrics. |
+| `tarn-host` | The privileged operations behind one interface, and the Unix-socket protocol between `tarnd` and `tarn-helper`. |
+| `tarn-helper` | The root half: reads disks and drives ZFS, reachable only over a local socket. No network listener, no TLS. |
+| `tarnd` | The unprivileged half: the API over mutual TLS and Prometheus metrics, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
 Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication, scrub scheduling, SMART.
@@ -29,7 +31,8 @@ Not built yet: the OS image and A/B updates, workloads and dataset bindings, sha
 - Plans that write to disks (wipe, create pool, add spare) need approval: the plan's hash. If the host or config changes after you plan, the hash changes and the apply is refused.
 - Every connection is TLS 1.3 with post-quantum protection on both halves: key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768, so traffic recorded today can't be decrypted later by a quantum computer), and every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
 - Client certificates carry a role. `admin` can do everything; `read` can call everything except apply, including plans; `metrics` can only scrape metrics. Every role can scrape.
-- Every `zpool`/`zfs` command has a time limit (`--zfs-query-timeout`, default 60s; `--zfs-change-timeout`, default 30m), so a hung command can't hold the host's lock forever.
+- The network-facing daemon has no privileges. `tarnd` runs as the `tarn` user with no capabilities and never touches disks; the root `tarn-helper` answers a fixed set of requests over a Unix socket only the `tarn` group can open. An apply is planned again inside the helper and checked against its approval there, so a compromised `tarnd` can't run arbitrary commands as root.
+- Every `zpool`/`zfs` command has a time limit (`tarn-helper --zfs-query-timeout`, default 60s; `--zfs-change-timeout`, default 30m), so a hung command can't hold the host's lock forever.
 
 ## Try it without hardware
 
@@ -82,6 +85,29 @@ A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or lat
 ```
 
 `tarnctl apply` exits with 2 when the plan is blocked and 3 when it needs approval.
+
+## Run it on a host
+
+Tarn runs as two systemd services from [`dist/systemd`](dist/systemd), on a Linux host with the ZFS module loaded:
+
+- `tarn-helper.service` runs as root, limited to the capabilities ZFS and raw disk access need, with no network access.
+- `tarnd.service` runs as `tarn` with no capabilities, a read-only view of the system, and its TLS keys passed in as systemd credentials.
+
+```sh
+install -m 0755 tarnd tarn-helper /usr/local/bin/
+install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
+systemd-sysusers
+install -m 0644 dist/systemd/*.service /etc/systemd/system/
+
+# On your workstation: tarnctl pki init -o ./pki --san nas.lan
+install -d -m 0700 /etc/tarn/pki
+install -m 0600 pki/server.pem pki/server-key.pem pki/ca.pem /etc/tarn/pki/
+
+systemctl daemon-reload
+systemctl enable --now tarnd.service
+```
+
+CI installs these exact units on a runner and imports a pool and creates a dataset through them. The helper uses no mount-namespace sandboxing, because datasets it mounts must be visible to the rest of the host.
 
 ## Config
 
