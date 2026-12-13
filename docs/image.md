@@ -95,13 +95,13 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 
 ## Keys we need to hold
 
-| Key | Signs | Used by |
-| --- | --- | --- |
-| Secure Boot (db) key | UKIs, systemd-boot | firmware |
-| Verity key | `usr` root hashes | kernel and systemd at boot |
-| Update key (GPG) | `SHA256SUMS` of each release | systemd-sysupdate |
+| Key | Secret | Public half | Signs | Used by |
+| --- | --- | --- | --- | --- |
+| Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs and the `usr` verity signature | firmware, once Secure Boot is enforced |
+| Update key (OpenPGP, ed25519) | `UPDATE_SIGNING_KEY` | `image/keys/tarn-updates.asc` | `SHA256SUMS` of each release | systemd-sysupdate, through the keyring baked into every image |
 
-- None of these can be keyless like the CLI's Sigstore signing: firmware, verity and sysupdate each need a long-lived key. Keep them in GitHub environment secrets behind a protected `release` environment, or in a hardware token for tagged releases.
+- One X.509 key serves both Secure Boot and verity, as mkosi's defaults do. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
+- Neither can be keyless like the CLI's Sigstore signing: firmware and sysupdate need a long-lived key. Both live in the secrets of the `release` environment, which only tag builds can use, with an offline backup. `image/keys/generate.sh` makes them.
 - Users enroll the Secure Boot key themselves, or run with Secure Boot off. Getting a Microsoft-signed shim is out of reach for now.
 - As with ParticleOS, a user can rebuild and sign with their own keys.
 
@@ -158,7 +158,13 @@ Still to do:
    - 0.1.0 updates to 0.2.0, which is blessed (`tarn_0.2.0.efi`).
    - 0.3.0 takes over the old slot, fails its health check on its one trial boot, is marked bad (`tarn_0.3.0+0-1.efi`), and the host falls back to 0.2.0 and stays there.
 5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. Still open from this step: the ZFS feature check and the console status screen.
-6. Release signing keys and the published update channel.
+6. Release signing keys and the published update channel: built, waiting on the keys. A `v*` tag builds the image in the `release` environment and signs it:
+   - systemd-boot, the UKI and the verity signature with `IMAGE_SIGNING_KEY`;
+   - `SHA256SUMS` with `UPDATE_SIGNING_KEY`.
+   It refuses keys that don't match the public halves committed in `image/keys/`, attests build provenance, and attaches everything to the GitHub release. sysupdate fetches updates from `releases/latest/download/` there. `image/keys/generate.sh` makes the keys. The image CI job checks that systemd-boot and the UKI verify against the key that signed them.
+   - **Secure Boot is signed but not enforced.** Under Secure Boot, Debian's kernel locks down and loads only modules signed by its own built-in keys or by MOK keys added through shim; keys in the UEFI db don't count. So an enrolled db key would stop the ZFS module loading. Enforcing it needs one of:
+     - building our own kernel with our module-signing key, as Talos does;
+     - shipping shim and enrolling a MOK, which needs someone at the console of every host.
 
 ## Sources
 
