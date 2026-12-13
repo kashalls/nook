@@ -21,7 +21,7 @@ ln -sf usr/lib/systemd/systemd /work/initrd/init
     | xz --check=crc32 -9 >/work/initrd.img
 
 # systemd-boot, signed, as the removable-media path and its own path.
-mkdir -p "$root/efi/EFI/BOOT" "$root/efi/EFI/systemd" "$root/efi/EFI/Linux"
+mkdir -p "$root/boot" "$root/efi/EFI/BOOT" "$root/efi/EFI/systemd" "$root/efi/EFI/Linux"
 for out in "$root/efi/EFI/BOOT/BOOTX64.EFI" "$root/efi/EFI/systemd/systemd-bootx64.efi"; do
     systemd-sbsign sign --private-key="$key" --certificate="$cert" --output="$out" \
         "$root/usr/lib/systemd/boot/efi/systemd-bootx64.efi"

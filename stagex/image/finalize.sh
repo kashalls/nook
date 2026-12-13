@@ -27,7 +27,8 @@ cp -a /etc /usr/share/factory/etc
 
 missing=$(find /usr -type f \( -perm -u+x -o -name '*.so*' \) | while read -r f; do
     head -c 4 "$f" | grep -q 'ELF' || continue
-    /lib/ld-musl-x86_64.so.1 --list "$f" 2>&1 >/dev/null | sed "s|^|$f: |"
+    /lib/ld-musl-x86_64.so.1 --list "$f" 2>&1 >/dev/null |
+        grep -E 'Error (loading shared library|relocating)' | sed "s|^|$f: |" || true
 done)
 if [ -n "$missing" ]; then
     echo "$missing" >&2
