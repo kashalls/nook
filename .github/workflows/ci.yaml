@@ -78,7 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zfsutils-linux
           sudo modprobe zfs
-          zfs version
+          sudo zfs version
       - name: Run as root
         # Build as the runner user and run only the test binary as root, so that
         # target/ stays writable for the cache.
