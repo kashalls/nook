@@ -218,6 +218,8 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 
 ## Open questions
 
+Questions 1 to 3 have a proposed answer in [image.md](image.md): mkosi on Debian, ZFS built from source and baked into the signed `/usr`, systemd as init.
+
 1. **Base build system.** Reuse Talos's open-source build tooling (fast start, familiar model, ties to an upstream whose direction is uncertain), mkosi (systemd-oriented, well suited to image builds), or Buildroot (smallest, most work). Needs a short spike.
 2. **Shipping ZFS.** ZFS is CDDL and Linux is GPL. Distributions disagree on whether shipping a prebuilt module is acceptable. Shipping it as a separately built, separately signed extension image is the conservative route. Needs a deliberate decision, not a default.
 3. **Init system.** Own PID 1 (Talos model, full control, more code) or systemd (more features for free, larger surface).
