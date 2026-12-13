@@ -4,7 +4,6 @@
 #   TARN_BIN_DIR         where tarnd, tarn-helper and tarn-health are (../target/release)
 #   TARN_UPDATE_URL      where sysupdate looks for new versions (GitHub releases)
 #   TARN_UPDATE_KEYRING  OpenPGP public keyring that signs SHA256SUMS
-#   TARN_UPDATE_ON_BOOT  1 to look for an update on every boot (tests only)
 set -eu
 cd "$(dirname "$0")"
 zfs_version=2.4.5
@@ -35,9 +34,4 @@ done
 rm -f mkosi.extra/usr/lib/systemd/import-pubring.gpg
 if [ -n "${TARN_UPDATE_KEYRING:-}" ]; then
     install -D -m 0644 "$TARN_UPDATE_KEYRING" mkosi.extra/usr/lib/systemd/import-pubring.gpg
-fi
-# Updating on every boot is for tests until the API can start an update.
-rm -f mkosi.extra/usr/lib/systemd/system-preset/05-tarn-update.preset
-if [ "${TARN_UPDATE_ON_BOOT:-0}" = 1 ]; then
-    echo 'enable tarn-update.service' > mkosi.extra/usr/lib/systemd/system-preset/05-tarn-update.preset
 fi

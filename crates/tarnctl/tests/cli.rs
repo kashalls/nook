@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tarn_disks::fake::FakeInventory;
 use tarn_host::Local;
+use tarn_host::os::FakeOs;
 use tarn_pki::approval::Verifier;
 use tarn_zfs::fake::FakeZfs;
 use tarnd::Service;
@@ -104,11 +105,14 @@ async fn setup() -> Env {
     env.endpoint = listener.local_addr().unwrap().to_string();
     let state = env.dir.path().join("state");
     let svc = Service {
-        host: Arc::new(Local::new(
-            Arc::new(inv),
-            Arc::new(FakeZfs::new()),
-            Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
-        )),
+        host: Arc::new(
+            Local::new(
+                Arc::new(inv),
+                Arc::new(FakeZfs::new()),
+                Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
+            )
+            .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
+        ),
         store: Arc::new(Store::open(&state).unwrap()),
         hostname: "cli-test".into(),
     };
@@ -356,4 +360,35 @@ async fn issued_client_certs_are_accepted() {
         let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "overwritten keys are private again");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_install_reboot_and_wait_for_the_new_version() {
+    let env = setup().await;
+    let r = env.tarnctl(&["updates"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("running:   0.1.0"), "{}", r.stdout);
+    assert!(r.stdout.contains("available: 0.2.0"), "{}", r.stdout);
+
+    let r = env.tarnctl(&["upgrade", "--reboot"]).await;
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Installed 0.2.0."), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("cli-test is running 0.2.0."),
+        "{}",
+        r.stdout
+    );
+
+    let r = env.tarnctl(&["upgrade"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("runs 0.2.0 and nothing newer is offered"),
+        "{}",
+        r.stdout
+    );
+    let r = env.tarnctl(&["upgrade", "--to", "0.9.0"]).await;
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("isn't offered"), "{}", r.stderr);
+    let r = env.tarnctl(&["reboot"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
 }

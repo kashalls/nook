@@ -14,7 +14,7 @@ use tarn_config::Config;
 use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
 
-use crate::{Applied, DiskInfo, ErrorKind, Host, HostError, PoolsInfo};
+use crate::{Applied, DiskInfo, ErrorKind, Host, HostError, PoolsInfo, Updates};
 
 /// Longest request the helper reads. Configs are small; this bounds what a
 /// misbehaving client can make the helper buffer.
@@ -34,6 +34,16 @@ enum Request {
         caller: String,
     },
     Metrics {},
+    Updates {},
+    Upgrade {
+        version: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    Reboot {
+        approval: Option<Approval>,
+        caller: String,
+    },
 }
 
 fn reply<T: Serialize>(r: Result<T, HostError>) -> String {
@@ -68,6 +78,13 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             caller,
         } => reply(validated(config).and_then(|c| host.apply(&c, approval.as_ref(), &caller))),
         Request::Metrics {} => reply(host.metrics()),
+        Request::Updates {} => reply(host.updates()),
+        Request::Upgrade {
+            version,
+            approval,
+            caller,
+        } => reply(host.upgrade(&version, approval.as_ref(), &caller)),
+        Request::Reboot { approval, caller } => reply(host.reboot(approval.as_ref(), &caller)),
     }
 }
 
@@ -166,6 +183,30 @@ impl Host for Remote {
 
     fn metrics(&self) -> Result<String, HostError> {
         self.call(&Request::Metrics {})
+    }
+
+    fn updates(&self) -> Result<Updates, HostError> {
+        self.call(&Request::Updates {})
+    }
+
+    fn upgrade(
+        &self,
+        version: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::Upgrade {
+            version: version.into(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
+        self.call(&Request::Reboot {
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
     }
 }
 

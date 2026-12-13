@@ -1,0 +1,11 @@
+[Unit]
+Description=Install Tarn OS %i into the inactive slot
+Documentation=man:systemd-sysupdate(8)
+# Only update from a boot that passed its health check.
+Requires=boot-complete.target
+After=boot-complete.target systemd-bless-boot.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/systemd/systemd-sysupdate update %i

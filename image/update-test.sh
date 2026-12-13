@@ -1,7 +1,8 @@
 #!/bin/bash
-# Update a host with systemd-sysupdate from version 1 to 2 and check that 2 is
-# blessed after a healthy boot. Then offer a version 3 whose tarnd never starts,
-# and check that the host tries it once, marks it bad and falls back to 2 for good.
+# Upgrade a host through the API with `tarnctl upgrade --reboot` from version 1
+# to 2, and check that 2 is blessed after a healthy boot. Then offer a version 3
+# whose tarnd never starts, and check that the host tries it once, marks it bad
+# and falls back to 2 for good, and that tarnctl says so.
 # Usage: update-test.sh V1-OUTPUT-DIR V2-OUTPUT-DIR V3-OUTPUT-DIR
 # The images must fetch updates from http://10.0.2.2:8080 and trust the
 # OpenPGP key gpg signs with by default here.
@@ -39,16 +40,23 @@ wait_running "$v1"
 mirror_config
 
 publish "$2"
-monitor system_reset
-wait_running "$v2"
+c updates | tee "$work/updates"
+grep -q "available: $v2" "$work/updates"
+c upgrade --reboot | tee "$work/upgrade"
+grep -q "is running $v2" "$work/upgrade"
 wait_for 'Finished.*systemd-bless-boot.service'
 c pools | grep -q 'pool:   tank'
 echo "updated to $v2 and blessed it"
 
 publish "$3"
-monitor system_reset
-wait_for 'trial boot failed its health check' 600
-wait_running "$v2"
+if c upgrade --reboot >"$work/upgrade" 2>&1; then
+    cat "$work/upgrade"
+    echo "upgrading to the broken $v3 claimed success" >&2
+    exit 1
+fi
+cat "$work/upgrade"
+grep -q "came back running $v2: $v3 failed its trial boot and was rolled back" "$work/upgrade"
+wait_for 'trial boot failed its health check' 10
 boots=$(grep -c 'Linux version' "$work/console.log")
 sleep 60
 [ "$(grep -c 'Linux version' "$work/console.log")" = "$boots" ] || { echo "the host kept rebooting" >&2; exit 1; }

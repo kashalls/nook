@@ -11,5 +11,4 @@
 /mkosi.extra/usr/lib/systemd/system/tarn-healthy.service
 /mkosi.extra/usr/lib/sysupdate.d/
 /mkosi.extra/usr/lib/systemd/import-pubring.gpg
-/mkosi.extra/usr/lib/systemd/system-preset/05-tarn-update.preset
 /mkosi.builddir/

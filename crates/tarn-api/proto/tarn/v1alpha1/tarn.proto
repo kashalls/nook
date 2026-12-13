@@ -14,7 +14,37 @@ service Tarn {
   rpc Apply(ApplyRequest) returns (ApplyResponse);
   // The last successfully applied config.
   rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
+  // The running Tarn OS version, what is installed and what is offered.
+  rpc Updates(UpdatesRequest) returns (UpdatesResponse);
+  // Start installing a Tarn OS version into the inactive slot. Needs an admin's
+  // approval of that version for the current boot.
+  rpc Upgrade(UpgradeRequest) returns (UpgradeResponse);
+  // Reboot. Needs an admin's approval for the current boot.
+  rpc Reboot(RebootRequest) returns (RebootResponse);
 }
+
+message UpdatesRequest {}
+message UpdatesResponse {
+  string running = 1;
+  // Upgrade and reboot approvals name this, so they can't be replayed later.
+  string boot_id = 2;
+  // The newest version offered that isn't installed; empty if none.
+  string available = 3;
+  repeated string installed = 4;
+  // The last upgrade started this boot, if any, and how it is going:
+  // running, done or failed.
+  string upgrade_version = 5;
+  string upgrade_state = 6;
+}
+message UpgradeRequest {
+  string version = 1;
+  Approval approval = 2;
+}
+message UpgradeResponse {}
+message RebootRequest {
+  Approval approval = 1;
+}
+message RebootResponse {}
 
 message VersionRequest {}
 

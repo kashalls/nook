@@ -5,7 +5,9 @@ use tarn_api::pki::Role;
 use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
     ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, GetConfigRequest, GetConfigResponse,
-    PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, VersionRequest, VersionResponse,
+    PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest, RebootResponse,
+    UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, VersionRequest,
+    VersionResponse,
 };
 use tarn_config::Config;
 use tarn_host::{ErrorKind, Host, HostError};
@@ -20,20 +22,26 @@ pub const COMMIT: &str = match option_env!("TARN_COMMIT") {
     None => "unknown",
 };
 
-/// The `IMAGE_VERSION` field of an os-release file.
-fn image_version_in(os_release: &str) -> Option<String> {
-    os_release.lines().find_map(|l| {
-        let v = l.strip_prefix("IMAGE_VERSION=")?;
-        Some(v.trim_matches(|c| c == '"' || c == '\'').to_string())
-    })
-}
-
 fn image_version() -> String {
     ["/etc/os-release", "/usr/lib/os-release"]
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| image_version_in(&s))
+        .and_then(|s| tarn_host::os::image_version(&s))
         .unwrap_or_default()
+}
+
+/// An approval from the wire, signed by the key of the caller's certificate.
+fn approval_of<T>(req: &Request<T>, a: tarn_api::v1alpha1::Approval) -> Approval {
+    Approval {
+        digest: a.digest,
+        host: a.host,
+        not_after: a.not_after,
+        signature: a.signature,
+        cert: req
+            .peer_certs()
+            .and_then(|c| c.first().map(|c| c.to_vec()))
+            .unwrap_or_default(),
+    }
 }
 
 pub struct Service {
@@ -151,22 +159,8 @@ impl tarn_api::Tarn for Service {
     async fn apply(&self, req: Request<ApplyRequest>) -> Result<Response<ApplyResponse>, Status> {
         allow(&req, Role::Admin)?;
         let who = caller(&req);
-        let cert = req
-            .peer_certs()
-            .and_then(|c| c.first().map(|c| c.to_vec()))
-            .unwrap_or_default();
-        let ApplyRequest {
-            config_yaml,
-            approval,
-        } = req.into_inner();
-        let cfg = parse(&config_yaml)?;
-        let approval = approval.map(|a| Approval {
-            digest: a.digest,
-            host: a.host,
-            not_after: a.not_after,
-            signature: a.signature,
-            cert,
-        });
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let cfg = parse(&req.into_inner().config_yaml)?;
 
         let (c, w) = (cfg.clone(), who.clone());
         let result = self
@@ -215,17 +209,56 @@ impl tarn_api::Tarn for Service {
             generation,
         }))
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    async fn updates(
+        &self,
+        req: Request<UpdatesRequest>,
+    ) -> Result<Response<UpdatesResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let u = self.blocking(|h| h.updates()).await?;
+        let (upgrade_version, upgrade_state) = u
+            .upgrade
+            .map(|up| {
+                let state = match up.state {
+                    tarn_host::UpgradeState::Running => "running",
+                    tarn_host::UpgradeState::Done => "done",
+                    tarn_host::UpgradeState::Failed => "failed",
+                };
+                (up.version, state.to_string())
+            })
+            .unwrap_or_default();
+        Ok(Response::new(UpdatesResponse {
+            running: u.running,
+            boot_id: u.boot_id,
+            available: u.available.unwrap_or_default(),
+            installed: u.installed,
+            upgrade_version,
+            upgrade_state,
+        }))
+    }
 
-    #[test]
-    fn image_version_comes_from_os_release() {
-        let os = "ID=debian\nIMAGE_ID=\"tarn\"\nIMAGE_VERSION=\"0.2.0\"\n";
-        assert_eq!(image_version_in(os).as_deref(), Some("0.2.0"));
-        assert_eq!(image_version_in("IMAGE_VERSION=1\n").as_deref(), Some("1"));
-        assert_eq!(image_version_in("ID=debian\n"), None);
+    async fn upgrade(
+        &self,
+        req: Request<UpgradeRequest>,
+    ) -> Result<Response<UpgradeResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let version = req.into_inner().version;
+        self.blocking(move |h| h.upgrade(&version, approval.as_ref(), &who))
+            .await?;
+        Ok(Response::new(UpgradeResponse {}))
+    }
+
+    async fn reboot(
+        &self,
+        req: Request<RebootRequest>,
+    ) -> Result<Response<RebootResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        self.blocking(move |h| h.reboot(approval.as_ref(), &who))
+            .await?;
+        Ok(Response::new(RebootResponse {}))
     }
 }
