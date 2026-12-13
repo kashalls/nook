@@ -1,8 +1,10 @@
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-autoconf . /
 COPY --from=stagex/core-automake . /
+COPY --from=stagex/core-bash . /
 COPY --from=stagex/core-libtool . /
 COPY --from=stagex/core-m4 . /
+COPY --from=stagex/core-ncurses . /
 COPY --from=stagex/core-perl . /
 COPY --from=stagex/core-pkgconf . /
 COPY --from=stagex/core-util-linux . /
@@ -15,7 +17,8 @@ WORKDIR /src/erofs-utils-1.9.4
 RUN --network=none <<-EOF
 	set -eux
 	./autogen.sh
-	./configure --prefix=/usr --enable-lz4 --disable-fuse --without-selinux
+	# configure.ac appends to CFLAGS with bash's +=.
+	CONFIG_SHELL=/bin/bash bash ./configure --prefix=/usr --enable-lz4 --disable-fuse --without-selinux
 	make -j "$(nproc)"
 	make DESTDIR=/rootfs install
 EOF
