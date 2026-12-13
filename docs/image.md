@@ -76,7 +76,7 @@ If the check passes, `systemd-bless-boot` renames the UKI to `tarn_<v>.efi` and 
 
 Boot counting still covers a version that never reaches userspace at all.
 
-Updates come from `tarn-update.service`, which runs `systemd-sysupdate update --reboot` and only starts after `boot-complete.target`. sysupdate reboots only when it installed a version newer than the running one. A version that already failed is therefore never retried: it is still the newest installed, so the next check finds nothing to install. Nothing starts `tarn-update.service` by default yet; the API will in step 5.
+Nothing updates by itself: an admin asks for it through the API (below).
 
 The design doc also calls for a ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. That runs in the helper before it calls sysupdate. The new image publishes its supported feature list alongside its artifacts.
 
@@ -107,8 +107,23 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 
 ## API work
 
-- Helper operations: `update` (feature check, then `systemd-sysupdate update`), `reboot`, and `version` reporting the running and staged image.
-- tarnctl: `tarnctl upgrade [--to <version>]` and `tarnctl reboot`, both admin-only. Upgrades carry a signed approval like any other change.
+Built in step 5:
+
+- **RPCs:** `Updates` (read role), `Upgrade` and `Reboot` (admin role).
+  - `Updates` reports the running version, the newest version offered, the installed versions, this boot's ID and the state of the last upgrade.
+- **The helper runs the upgrade through systemd.**
+  - It checks what is installed and offered with `systemd-sysupdate --offline list` and `check-new`, each in a transient unit (`systemd-run --wait --pipe`). Its own sandbox has no network.
+  - It installs by starting `tarn-update@<version>.service`, which requires `boot-complete.target`, so a host only updates from a boot that passes its health check.
+  - It reboots with `systemctl reboot`.
+- **Signed approvals:** both changes carry one. The admin signs a digest of `upgrade <version>` or `reboot` together with the host's current boot ID, so an approval can't be replayed after the next reboot. Versions are limited to `[A-Za-z0-9._-]`, because they become unit names.
+- **tarnctl commands:**
+  - `tarnctl updates` shows what the host runs and what it can upgrade to.
+  - `tarnctl upgrade [--to <version>] [--reboot]` installs the newest offered version, or the one given, and waits for the install to finish. With `--reboot`, it also reboots the host and waits for it to come back. If the new version failed its trial boot and the host rolled back, it says so and exits non-zero.
+  - `tarnctl reboot` reboots the host.
+
+Still to do:
+
+- The ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. It needs each release to publish its supported feature list.
 - A console status screen in place of a login prompt: version, addresses, server key fingerprint and pool health. There is no getty and no sshd. Debug builds can add a console shell as a build profile.
 - The console screen and `tarnctl dashboard` (M2 in the design doc) show the same data from the same calls, so build them together.
 

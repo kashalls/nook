@@ -33,7 +33,6 @@ jobs:
       - name: Build 0.1.0 and 0.2.0, and a 0.3.0 whose tarnd never starts
         env:
           TARN_UPDATE_URL: http://10.0.2.2:8080
-          TARN_UPDATE_ON_BOOT: "1"
         run: |
           export TARN_UPDATE_KEYRING=$RUNNER_TEMP/updates.gpg
           mkdir -p image/mkosi.builddir image/mkosi.output/{0.1.0,0.2.0,0.3.0}

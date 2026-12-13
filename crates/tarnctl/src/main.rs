@@ -2,6 +2,7 @@ mod context;
 mod dashboard;
 mod image;
 mod output;
+mod upgrade;
 
 use std::fs;
 use std::io::Write as _;
@@ -87,6 +88,19 @@ enum Cmd {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Show the Tarn OS version running, installed and offered.
+    Updates,
+    /// Install a newer Tarn OS version into the inactive slot.
+    Upgrade {
+        /// Version to install. Default: the newest offered.
+        #[arg(long)]
+        to: Option<String>,
+        /// Reboot into it once installed, and wait for the host to come back.
+        #[arg(long)]
+        reboot: bool,
+    },
+    /// Reboot the host.
+    Reboot,
     /// Applied configuration.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -337,6 +351,15 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             if !plan.blockers.is_empty() {
                 return Ok(EXIT_BLOCKED);
             }
+        }
+        Cmd::Updates => upgrade::updates(&cli.conn).await?,
+        Cmd::Upgrade { to, reboot } => {
+            let ctx = resolve(&cli.conn)?;
+            upgrade::upgrade(&cli.conn, &ctx, to, reboot).await?;
+        }
+        Cmd::Reboot => {
+            let ctx = resolve(&cli.conn)?;
+            upgrade::reboot(&cli.conn, &ctx).await?;
         }
         Cmd::Apply { file, approve } => {
             let yaml = read_config(&file)?;

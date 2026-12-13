@@ -8,6 +8,7 @@
 //! caller can neither run arbitrary commands nor approve changes itself.
 
 pub mod metrics;
+pub mod os;
 #[cfg(unix)]
 mod socket;
 
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tarn_config::Config;
 use tarn_disks::fake::FakeInventory;
 use tarn_disks::{Disk, Inventory};
-use tarn_pki::approval::{Approval, Refused, Verifier};
+use tarn_pki::approval::{Approval, Refused, Verifier, reboot_digest, upgrade_digest};
 use tarn_plan::{ApplyError, Plan};
 use tarn_zfs::fake::FakeZfs;
 use tarn_zfs::{Importable, Pool, Zfs};
@@ -105,12 +106,27 @@ pub trait Host: Send + Sync {
     ) -> Result<Applied, HostError>;
     /// Prometheus text for disks and pools.
     fn metrics(&self) -> Result<String, HostError>;
+    /// The running image version, what is installed and what is offered.
+    fn updates(&self) -> Result<Updates, HostError>;
+    /// Start installing image `version` into the inactive slot, with an admin's
+    /// approval of exactly that for this boot.
+    fn upgrade(
+        &self,
+        version: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// Reboot, with an admin's approval for this boot.
+    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError>;
 }
+
+pub use os::{Updates, Upgrade, UpgradeState};
 
 /// The host itself, or fakes of it.
 pub struct Local {
     inv: Arc<dyn Inventory>,
     zfs: Arc<dyn Zfs>,
+    os: Arc<dyn os::Os>,
     approvals: Verifier,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
@@ -121,12 +137,19 @@ impl Local {
         Self {
             inv,
             zfs,
+            os: Arc::new(os::Systemd::default()),
             approvals,
             lock: Mutex::new(()),
         }
     }
 
-    /// Four blank 4 TiB disks sda..sdd (serials FAKE0000..FAKE0003) and no pools.
+    pub fn with_os(mut self, os: Arc<dyn os::Os>) -> Self {
+        self.os = os;
+        self
+    }
+
+    /// Four blank 4 TiB disks sda..sdd (serials FAKE0000..FAKE0003), no pools,
+    /// and image 0.1.0 running with 0.2.0 offered.
     pub fn fake(approvals: Verifier) -> Self {
         let disks = (0..4u8)
             .map(|i| {
@@ -145,6 +168,33 @@ impl Local {
             Arc::new(FakeZfs::new()),
             approvals,
         )
+        .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
+    }
+
+    /// Check `approval` covers `digest`, for an action described as `what`.
+    fn approve(
+        &self,
+        what: &str,
+        digest: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<String, HostError> {
+        let a = approval.ok_or_else(|| {
+            HostError::new(
+                ErrorKind::Precondition,
+                format!("{what} needs an admin's signed approval"),
+            )
+        })?;
+        self.approvals
+            .verify(a, digest, SystemTime::now())
+            .map_err(|e| {
+                tracing::warn!(%caller, action = what, error = %e, "approval refused");
+                let kind = match e {
+                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
+                    _ => ErrorKind::Denied,
+                };
+                HostError::new(kind, e)
+            })
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -261,6 +311,55 @@ impl Host for Local {
             VERSION,
         ))
     }
+
+    fn updates(&self) -> Result<Updates, HostError> {
+        self.os.updates().map_err(unavailable)
+    }
+
+    fn upgrade(
+        &self,
+        version: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        if !os::valid_version(version) {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                format!("not a version: {version:?}"),
+            ));
+        }
+        let _guard = self.guard();
+        let u = self.os.updates().map_err(unavailable)?;
+        if u.installed.iter().any(|v| v == version) {
+            return Err(HostError::new(
+                ErrorKind::Precondition,
+                format!("{version} is already installed"),
+            ));
+        }
+        if matches!(&u.upgrade, Some(up) if up.state == UpgradeState::Running) {
+            return Err(HostError::new(
+                ErrorKind::Precondition,
+                "an upgrade is already running",
+            ));
+        }
+        let signer = self.approve(
+            &format!("upgrading to {version}"),
+            &upgrade_digest(version, &u.boot_id),
+            approval,
+            caller,
+        )?;
+        self.os.start_upgrade(version).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, from = %u.running, to = %version, "upgrade started");
+        Ok(())
+    }
+
+    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
+        let _guard = self.guard();
+        let u = self.os.updates().map_err(unavailable)?;
+        let signer = self.approve("rebooting", &reboot_digest(&u.boot_id), approval, caller)?;
+        tracing::info!(%caller, %signer, "rebooting");
+        self.os.reboot().map_err(unavailable)
+    }
 }
 
 #[cfg(test)]
@@ -291,6 +390,57 @@ pub(crate) mod tests {
                 .unwrap()
                 .to_vec(),
         }
+    }
+
+    fn approve_digest(pki: &Bundle, digest: &str) -> Approval {
+        let not_after = deadline(LIFETIME);
+        Approval {
+            digest: digest.into(),
+            host: "nas".into(),
+            not_after,
+            signature: sign(&pki.client.key, digest, "nas", not_after).unwrap(),
+            cert: rustls_pki_types::CertificateDer::from_pem_slice(pki.client.cert.as_bytes())
+                .unwrap()
+                .to_vec(),
+        }
+    }
+
+    #[test]
+    fn upgrades_and_reboots_need_a_signature_for_this_boot() {
+        let pki = pki();
+        let host = fake(&pki);
+        let u = host.updates().unwrap();
+        assert_eq!(
+            (u.running.as_str(), u.available.as_deref()),
+            ("0.1.0", Some("0.2.0"))
+        );
+
+        let err = host.upgrade("0.2.0", None, "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        let wrong = approve_digest(&pki, &upgrade_digest("0.3.0", &u.boot_id));
+        assert_eq!(
+            host.upgrade("0.2.0", Some(&wrong), "t").unwrap_err().kind,
+            ErrorKind::Precondition
+        );
+        let err = host.upgrade("0.2.0 --x", None, "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+
+        let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
+        host.upgrade("0.2.0", Some(&ok), "t").unwrap();
+        let u = host.updates().unwrap();
+        assert_eq!(u.upgrade.unwrap().state, UpgradeState::Done);
+        let err = host.upgrade("0.2.0", Some(&ok), "t").unwrap_err();
+        assert!(err.message.contains("already installed"), "{err}");
+
+        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
+        host.reboot(Some(&reboot), "t").unwrap();
+        let after = host.updates().unwrap();
+        assert_eq!(after.running, "0.2.0");
+        // An approval names the boot it was made in, so it can't be replayed after.
+        assert_eq!(
+            host.reboot(Some(&reboot), "t").unwrap_err().kind,
+            ErrorKind::Precondition
+        );
     }
 
     #[test]

@@ -68,6 +68,25 @@ pub enum Refused {
 }
 
 /// The bytes an approval signs.
+/// What an admin approves to install image `version`. It holds only during the
+/// boot `boot_id`, so an approval can't be replayed after the next reboot.
+pub fn upgrade_digest(version: &str, boot_id: &str) -> String {
+    action_digest(&format!("upgrade {version}\nboot {boot_id}\n"))
+}
+
+/// What an admin approves to reboot the host during the boot `boot_id`.
+pub fn reboot_digest(boot_id: &str) -> String {
+    action_digest(&format!("reboot\nboot {boot_id}\n"))
+}
+
+fn action_digest(action: &str) -> String {
+    let d = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        format!("tarn action v1\n{action}").as_bytes(),
+    );
+    hex::encode(d.as_ref())
+}
+
 pub fn statement(digest: &str, host: &str, not_after: u64) -> Vec<u8> {
     format!("tarn approval v1\nhost {host}\nplan {digest}\nnot-after {not_after}\n").into_bytes()
 }
