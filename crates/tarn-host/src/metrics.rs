@@ -6,6 +6,8 @@ use std::fmt::Write;
 use tarn_disks::Inventory;
 use tarn_zfs::{Vdev, Zfs};
 
+use crate::smart::Reading;
+
 fn esc(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -44,7 +46,12 @@ fn leaf_rows<'a>(pool: &'a str, v: &'a Vdev, out: &mut Vec<(&'a str, &'a Vdev)>)
 }
 
 /// Render metrics. Never fails: collection errors become `tarn_collector_error`.
-pub fn render(inv: &dyn Inventory, zfs: &dyn Zfs, version: &str) -> String {
+pub fn render(
+    inv: &dyn Inventory,
+    zfs: &dyn Zfs,
+    smart: &BTreeMap<String, Reading>,
+    version: &str,
+) -> String {
     let mut o = Out(String::new());
     o.help("tarn_build_info", "Build information.");
     o.sample("tarn_build_info", &[("version", version)], 1);
@@ -260,6 +267,89 @@ pub fn render(inv: &dyn Inventory, zfs: &dyn Zfs, version: &str) -> String {
     for d in &disks {
         o.sample("tarn_disk_size_bytes", &[("disk", &d.name)], d.size_bytes);
     }
+    o.help(
+        "tarn_disk_smart_available",
+        "1 if the disk's SMART data could be read; asleep disks keep their last reading.",
+    );
+    for d in &disks {
+        o.sample(
+            "tarn_disk_smart_available",
+            &[("disk", &d.name)],
+            u8::from(smart.contains_key(&d.name)),
+        );
+    }
+    let read: Vec<(&str, &Reading)> = disks
+        .iter()
+        .filter_map(|d| smart.get(&d.name).map(|r| (d.name.as_str(), r)))
+        .collect();
+    o.help(
+        "tarn_disk_smart_passed",
+        "1 if the disk's own SMART assessment passes.",
+    );
+    for (disk, r) in &read {
+        if let Some(p) = r.passed {
+            o.sample("tarn_disk_smart_passed", &[("disk", disk)], u8::from(p));
+        }
+    }
+    o.help("tarn_disk_temperature_celsius", "Disk temperature.");
+    for (disk, r) in &read {
+        if let Some(t) = r.temperature_celsius {
+            o.sample("tarn_disk_temperature_celsius", &[("disk", disk)], t);
+        }
+    }
+    o.help(
+        "tarn_disk_power_on_hours",
+        "Hours the disk has been powered on.",
+    );
+    for (disk, r) in &read {
+        if let Some(h) = r.power_on_hours {
+            o.sample("tarn_disk_power_on_hours", &[("disk", disk)], h);
+        }
+    }
+    o.help(
+        "tarn_disk_ata_attribute_raw",
+        "Raw value of the ATA attributes that most often come before a failure: \
+         5 reallocated, 187 reported uncorrectable, 188 command timeouts, \
+         197 pending, 198 offline uncorrectable, 199 interface CRC errors.",
+    );
+    for (disk, r) in &read {
+        for (id, (name, raw)) in &r.ata {
+            o.sample(
+                "tarn_disk_ata_attribute_raw",
+                &[("disk", disk), ("id", &id.to_string()), ("name", name)],
+                raw,
+            );
+        }
+    }
+    for (name, help, f) in [
+        (
+            "tarn_disk_nvme_critical_warning",
+            "The NVMe critical warning bits; 0 when nothing is wrong.",
+            (|n: &crate::smart::Nvme| n.critical_warning) as fn(&crate::smart::Nvme) -> u64,
+        ),
+        (
+            "tarn_disk_nvme_available_spare_percent",
+            "Spare capacity left on the NVMe drive.",
+            |n| n.available_spare,
+        ),
+        (
+            "tarn_disk_nvme_percentage_used",
+            "Rated endurance used; can exceed 100.",
+            |n| n.percentage_used,
+        ),
+        (
+            "tarn_disk_nvme_media_errors",
+            "Unrecovered data integrity errors.",
+            |n| n.media_errors,
+        ),
+    ] {
+        o.help(name, help);
+        for (disk, r) in &read {
+            if let Some(n) = &r.nvme {
+                o.sample(name, &[("disk", disk)], f(n));
+            }
+        }
+    }
 
     o.help(
         "tarn_collector_error",
@@ -296,7 +386,7 @@ mod tests {
         })
         .unwrap();
         zfs.set_health("tank", "DEGRADED");
-        let m = render(&inv, &zfs, "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), "0.1.0");
         for line in [
             "tarn_pool_healthy{pool=\"tank\"} 0",
             "tarn_pool_spares_available{pool=\"tank\"} 1",
@@ -339,7 +429,7 @@ mod tests {
         };
         zfs.set_scan("tank", Some(scan("SCRUB", "FINISHED", 1_800_000_000, 400)));
         zfs.set_scan("busy", Some(scan("RESILVER", "SCANNING", 0, 100)));
-        let m = render(&inv, &zfs, "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), "0.1.0");
         for line in [
             "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"tank\"} 1800000000",
             "tarn_pool_scrub_in_progress{pool=\"tank\"} 0",
@@ -357,5 +447,53 @@ mod tests {
         ] {
             assert!(!m.contains(absent), "unexpected {absent}\n{m}");
         }
+    }
+
+    #[test]
+    fn renders_smart_readings() {
+        let inv = FakeInventory::new(vec![
+            (FakeInventory::disk("sda", "0x1", "A", 1 << 30), vec![]),
+            (FakeInventory::disk("nvme0n1", "0x2", "B", 1 << 30), vec![]),
+            (FakeInventory::disk("sdc", "0x3", "C", 1 << 30), vec![]),
+        ]);
+        let zfs = FakeZfs::new();
+        let smart = BTreeMap::from([
+            (
+                "sda".to_string(),
+                Reading {
+                    passed: Some(true),
+                    temperature_celsius: Some(34),
+                    power_on_hours: Some(100),
+                    ata: BTreeMap::from([(5, ("Reallocated_Sector_Ct".to_string(), 3))]),
+                    nvme: None,
+                },
+            ),
+            (
+                "nvme0n1".to_string(),
+                Reading {
+                    passed: Some(false),
+                    nvme: Some(crate::smart::Nvme {
+                        critical_warning: 4,
+                        available_spare: 100,
+                        percentage_used: 7,
+                        media_errors: 0,
+                    }),
+                    ..Reading::default()
+                },
+            ),
+        ]);
+        let m = render(&inv, &zfs, &smart, "0.1.0");
+        for line in [
+            "tarn_disk_smart_available{disk=\"sda\"} 1",
+            "tarn_disk_smart_available{disk=\"sdc\"} 0",
+            "tarn_disk_smart_passed{disk=\"nvme0n1\"} 0",
+            "tarn_disk_temperature_celsius{disk=\"sda\"} 34",
+            "tarn_disk_ata_attribute_raw{disk=\"sda\",id=\"5\",name=\"Reallocated_Sector_Ct\"} 3",
+            "tarn_disk_nvme_critical_warning{disk=\"nvme0n1\"} 4",
+            "tarn_disk_nvme_percentage_used{disk=\"nvme0n1\"} 7",
+        ] {
+            assert!(m.contains(line), "missing {line}\n{m}");
+        }
+        assert!(!m.contains("tarn_disk_temperature_celsius{disk=\"sdc\"}"));
     }
 }
