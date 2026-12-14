@@ -21,6 +21,9 @@ rm -rf /usr/include /usr/share/man /usr/share/doc /usr/share/info \
 find /usr/lib -name '*.a' -delete
 # ncurses' C++ binding: nothing uses it, and it would need libc++.
 rm -f /usr/lib/libncurses++*
+# musl has no ldconfig.
+rm -f /usr/lib/systemd/system/ldconfig.service /usr/lib/systemd/system/*/ldconfig.service
+systemd-hwdb update --usr
 
 # The image ships only /usr; tmpfiles links what the host needs from here.
 mkdir -p /usr/share/factory

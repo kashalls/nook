@@ -18,6 +18,8 @@ cp -a "$root/." /work/initrd/
 rm -rf /work/initrd/usr/lib/modules /work/initrd/usr/local/bin \
     /work/initrd/usr/lib/systemd/system/tarn* /work/initrd/usr/lib/systemd/system/zfs*
 ln -sf ../usr/lib/os-release /work/initrd/etc/initrd-release
+# The initrd never runs sysusers itself; udev and journald need the users.
+systemd-sysusers --root=/work/initrd
 ln -sf usr/lib/systemd/systemd /work/initrd/init
 (cd /work/initrd && find . | LC_ALL=C sort | cpio -o -H newc --reproducible --quiet) \
     | xz --check=crc32 -9 >/work/initrd.img

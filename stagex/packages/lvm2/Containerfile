@@ -1,4 +1,7 @@
 # Only device-mapper (libdevmapper and dmsetup): libcryptsetup needs it.
+# Its udev rules name dm devices (DM_NAME, /dev/mapper/*), without which
+# systemd never considers them ready. They work without udev_sync, which
+# would need libudev from systemd, which needs this.
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-linux-headers . /
 ADD --checksum=sha256:42f829927d2d459f5733fcdb38a5bf2455a8b84072193092450a9c69d6596eca \
@@ -12,7 +15,8 @@ RUN --network=none <<-EOF
 		--disable-selinux --disable-readline --disable-blkid_wiping \
 		--disable-systemd-journal --disable-sd-notify --without-libaio \
 		--with-thin=none --with-cache=none --with-vdo=none \
-		--with-writecache=none --with-integrity=none
+		--with-writecache=none --with-integrity=none \
+		--enable-udev_rules --with-udevdir=/usr/lib/udev/rules.d
 	make -j "$(nproc)" device-mapper
 	make DESTDIR=/rootfs install_device-mapper
 EOF
