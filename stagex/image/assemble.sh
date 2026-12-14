@@ -2,6 +2,8 @@
 # Build the initrd, the signed UKI and the disk image from /work/root, into
 # /out, with the same partition definitions and names as the mkosi build.
 set -eux
+# systemd-sbsign is in libexec, where ukify looks for it on the PATH too.
+export PATH="$PATH:/usr/lib/systemd"
 : "${IMAGE_VERSION:?}"
 v=$IMAGE_VERSION
 root=/work/root
