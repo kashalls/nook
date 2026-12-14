@@ -656,3 +656,24 @@ host:
         "logs: stop sending to tcp://10.0.10.5:5170"
     );
 }
+
+#[test]
+fn nfs_exports_follow_the_config() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let shared = format!(
+        "{CREATE}shares:\n  nfs:\n    - {{ dataset: tank/media, clients: [ {{ hosts: 10.0.10.0/24, access: rw }}, {{ hosts: \"*\" }} ] }}\n"
+    );
+    let p = h.plan(&shared);
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["nfs: export tank/media to 10.0.10.0/24 rw, * ro"]
+    );
+    assert!(!p.needs_approval());
+    h.apply(&shared, None).unwrap();
+    assert!(h.plan(&shared).is_noop());
+    assert_eq!(
+        h.plan(CREATE).steps[0].to_string(),
+        "nfs: stop exporting tank/media"
+    );
+}

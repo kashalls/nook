@@ -41,6 +41,9 @@ pub struct Observed {
     /// Where the journal is sent.
     #[serde(default)]
     pub log_destinations: Vec<tarn_config::LogDestination>,
+    /// The NFS exports last applied.
+    #[serde(default)]
+    pub nfs_exports: Vec<tarn_config::NfsExport>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +58,8 @@ pub enum ObserveError {
     Snapshots(std::io::Error),
     #[error("read the log destinations: {0}")]
     Logging(std::io::Error),
+    #[error("read the NFS exports: {0}")]
+    Nfs(std::io::Error),
 }
 
 pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
@@ -155,5 +160,6 @@ pub fn observe(
         network_files: sys.network_files().map_err(ObserveError::Network)?,
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
+        nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
     })
 }

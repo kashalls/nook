@@ -1,5 +1,5 @@
-//! The host's name, network settings, snapshot policies and log destinations,
-//! as files Tarn owns under /etc.
+//! The host's name, network settings, snapshot policies, log destinations and
+//! NFS exports, as files Tarn owns under /etc.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tarn_config::{Interface, Keep, LogDestination, Network};
+use tarn_config::{Access, Interface, Keep, LogDestination, Network, NfsExport, Squash};
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
 /// DHCP-everything default, so they win for the interfaces they match.
@@ -30,6 +30,59 @@ pub trait System: Send + Sync {
     fn log_destinations(&self) -> io::Result<Vec<LogDestination>>;
     /// Replace the destinations and restart the shipper to use them.
     fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()>;
+    /// The NFS exports last applied; empty when unset.
+    fn nfs_exports(&self) -> io::Result<Vec<NfsExport>>;
+    /// Replace the exports with `to`, whose exports(5) file is `file`, and
+    /// start, reload or stop the NFS server to match.
+    fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()>;
+}
+
+/// The exports(5) file for `exports`, each with the path it is mounted at.
+/// `mp` keeps a dataset that isn't mounted from being exported as the empty
+/// directory under it.
+pub fn exports_file(exports: &[(String, &NfsExport)]) -> String {
+    let mut s =
+        String::from("# Written by Tarn from the host config; it replaces this file on apply.\n");
+    for (path, x) in exports {
+        s += path;
+        for c in &x.clients {
+            let mut opts = vec![
+                match c.access {
+                    Access::Ro => "ro",
+                    Access::Rw => "rw",
+                },
+                "sync",
+                "no_subtree_check",
+                match c.squash {
+                    Squash::None => "no_root_squash",
+                    Squash::Root => "root_squash",
+                    Squash::All => "all_squash",
+                },
+            ];
+            if c.insecure {
+                opts.push("insecure");
+            }
+            opts.extend(["mp", "sec=sys"]);
+            s += &format!(" {}({})", c.hosts, opts.join(","));
+        }
+        s += "\n";
+    }
+    s
+}
+
+fn systemctl(args: &[&str]) -> io::Result<()> {
+    let out = std::process::Command::new("systemctl")
+        .args(args)
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "systemctl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.
@@ -109,6 +162,10 @@ impl LocalSystem {
 
     fn logging_file(&self) -> PathBuf {
         self.root.join("etc/tarn/logging.json")
+    }
+
+    fn nfs_file(&self) -> PathBuf {
+        self.root.join("etc/tarn/nfs.json")
     }
 
     fn file(&self, name: &str) -> io::Result<PathBuf> {
@@ -262,6 +319,31 @@ impl System for LocalSystem {
             )))
         }
     }
+
+    fn nfs_exports(&self) -> io::Result<Vec<NfsExport>> {
+        match fs::read_to_string(self.nfs_file()) {
+            Ok(s) => {
+                serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()> {
+        let dir = self.root.join("etc/exports.d");
+        fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join("tarn.exports"), file)?;
+        fs::create_dir_all(self.root.join("etc/tarn"))?;
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_atomic(&self.nfs_file(), &format!("{json}\n"))?;
+        if to.is_empty() {
+            systemctl(&["disable", "--now", "nfs-server.service"])
+        } else {
+            systemctl(&["enable", "nfs-server.service"])?;
+            systemctl(&["reload-or-restart", "nfs-server.service"])
+        }
+    }
 }
 
 /// An in-memory host, which counts network restarts.
@@ -277,6 +359,7 @@ struct FakeState {
     restarts: usize,
     snapshots: BTreeMap<String, Keep>,
     logging: Vec<LogDestination>,
+    nfs: Vec<NfsExport>,
 }
 
 impl FakeSystem {
@@ -344,6 +427,15 @@ impl System for FakeSystem {
 
     fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()> {
         self.lock().logging = to.to_vec();
+        Ok(())
+    }
+
+    fn nfs_exports(&self) -> io::Result<Vec<NfsExport>> {
+        Ok(self.lock().nfs.clone())
+    }
+
+    fn set_nfs_exports(&self, to: &[NfsExport], _file: &str) -> io::Result<()> {
+        self.lock().nfs = to.to_vec();
         Ok(())
     }
 }
@@ -435,5 +527,20 @@ DNS=1.1.1.1
         assert_eq!(sys.snapshot_retention().unwrap(), keep);
         let file = fs::read_to_string(dir.path().join("etc/tarn/snapshots.json")).unwrap();
         assert!(file.contains("\"hourly\": 48"), "{file}");
+    }
+
+    #[test]
+    fn exports_name_the_mount_and_each_client() {
+        let x: NfsExport = serde_yaml_ng::from_str(
+            "{ dataset: tank/media, clients: [ { hosts: 10.0.10.0/24, access: rw, squash: none }, { hosts: \"*\", insecure: true } ] }",
+        )
+        .unwrap();
+        assert_eq!(
+            exports_file(&[("/tank/media".into(), &x)]).lines().nth(1),
+            Some(
+                "/tank/media 10.0.10.0/24(rw,sync,no_subtree_check,no_root_squash,mp,sec=sys) \
+                 *(ro,sync,no_subtree_check,root_squash,insecure,mp,sec=sys)"
+            )
+        );
     }
 }

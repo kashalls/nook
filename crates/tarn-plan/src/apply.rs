@@ -131,6 +131,25 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         Step::RestartNetwork => s(sys.restart_network()),
         Step::SetSnapshotRetention { to, .. } => s(sys.set_snapshot_retention(to)),
         Step::SetLogDestinations { to, .. } => s(sys.set_log_destinations(to)),
+        Step::SetNfsExports { to, .. } => {
+            let mut paths = Vec::new();
+            for x in to {
+                let mp = zfs
+                    .properties(&x.dataset, &["mountpoint".to_string()])
+                    .map_err(|e| e.to_string())?
+                    .remove("mountpoint")
+                    .map(|v| v.value)
+                    .unwrap_or_default();
+                if !mp.starts_with('/') {
+                    return Err(format!(
+                        "{} has mountpoint {mp:?}; NFS needs it mounted at a path",
+                        x.dataset
+                    ));
+                }
+                paths.push((mp, x));
+            }
+            s(sys.set_nfs_exports(to, &crate::system::exports_file(&paths)))
+        }
     }
 }
 

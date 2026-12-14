@@ -54,7 +54,7 @@ vm() {
         -device scsi-hd,drive=d0,serial=TARN0,wwn=0x5000c50000000001 \
         -drive if=none,id=d1,format=raw,file="$work/d1.img" \
         -device scsi-hd,drive=d1,serial=TARN1,wwn=0x5000c50000000002 \
-        -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:51000-:51000 \
+        -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:51000-:51000,hostfwd=tcp:127.0.0.1:2049-:2049 \
         -chardev socket,id=tpm,path="$work/tpm.sock" \
         -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -monitor unix:"$work/monitor.sock",server,nowait \
