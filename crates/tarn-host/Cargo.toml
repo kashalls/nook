@@ -11,11 +11,11 @@ workspace = true
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tarn-config = { version = "0.1.0", path = "../tarn-config" }
-tarn-disks = { version = "0.1.0", path = "../tarn-disks" }
-tarn-pki = { version = "0.1.0", path = "../tarn-pki" }
-tarn-plan = { version = "0.1.0", path = "../tarn-plan" }
-tarn-zfs = { version = "0.1.0", path = "../tarn-zfs" }
+tarn-config = { version = "0.2.0", path = "../tarn-config" }
+tarn-disks = { version = "0.2.0", path = "../tarn-disks" }
+tarn-pki = { version = "0.2.0", path = "../tarn-pki" }
+tarn-plan = { version = "0.2.0", path = "../tarn-plan" }
+tarn-zfs = { version = "0.2.0", path = "../tarn-zfs" }
 thiserror = "2.0.21"
 tracing = "0.1.44"
 
