@@ -187,7 +187,15 @@ impl System for LocalSystem {
 
     fn write_network_file(&self, file: &str, content: &str) -> io::Result<()> {
         let path = self.file(file)?;
-        fs::create_dir_all(self.network_dir())?;
+        let dir = self.network_dir();
+        fs::create_dir_all(&dir)?;
+        // tarn-helper's umask makes the directory 0700, and networkd reads it as
+        // its own user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        }
         write_atomic(&path, content)
     }
 

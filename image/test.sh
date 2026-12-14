@@ -20,6 +20,8 @@ c disks
 mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
+# networkd picked up the applied settings, not the image's fallback.
+wait_for 'Configuring with /etc/systemd/network/10-tarn-00.network' 60
 for _ in $(seq 15); do
     c events >"$work/events"
     grep -q 'pool tank imported' "$work/events" && break
