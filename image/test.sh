@@ -15,6 +15,8 @@ cd "$(dirname "$0")"
 disk "$(image_in "$1")"
 vm
 up
+# Without seccomp, systemd ignores every unit's SystemCallFilter=.
+grep -q 'systemd .* running in system mode (.*+SECCOMP' "$work/console.log"
 c version
 c disks
 mirror_config

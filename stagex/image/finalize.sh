@@ -17,7 +17,7 @@ ln -s ../usr/lib/os-release /etc/os-release
 : >/etc/machine-id
 
 rm -rf /usr/include /usr/share/man /usr/share/doc /usr/share/info \
-    /usr/lib/pkgconfig /usr/share/pkgconfig /usr/share/aclocal
+    /usr/lib/pkgconfig /usr/share/pkgconfig /usr/share/aclocal /usr/lib/python3*
 find /usr/lib -name '*.a' -delete
 # ncurses' C++ binding: nothing uses it, and it would need libc++.
 rm -f /usr/lib/libncurses++*
@@ -45,3 +45,6 @@ if [ -n "$missing" ]; then
     echo "$missing" >&2
     exit 1
 fi
+# systemd loads libseccomp only when a unit asks for a filter, and without it
+# skips every SystemCallFilter=.
+test -e /usr/lib/libseccomp.so.2
