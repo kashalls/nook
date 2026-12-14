@@ -44,7 +44,8 @@ PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
     --os-release="@$root/usr/lib/os-release" \
     --cmdline="console=ttyS0 systemd.journald.forward_to_console=1 systemd.firstboot=off systemd.getty_auto=0 systemd.hostname=tarn rw usrhash=$usrhash" \
     --stub="$root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-    --signtool=systemd-sbsign --secureboot-private-key="$key" --secureboot-certificate="$cert" \
+    --signtool=systemd-sbsign --sign-kernel \
+    --secureboot-private-key="$key" --secureboot-certificate="$cert" \
     --output="$root/efi/EFI/Linux/tarn_$v.efi"
 cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn_$v.efi"
 
