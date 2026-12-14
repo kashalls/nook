@@ -197,12 +197,13 @@ No shell, but no dead ends either:
 - An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling.
 - Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%.
 - `tarnctl dashboard`: a live terminal view of one host from any workstation, in the spirit of `talosctl dashboard`. It shows:
-  - version and uptime;
+  - version, uptime, health, CPU, memory and load (the `System` RPC);
+  - gateways, DNS and each interface's addresses and traffic;
   - pool health and capacity;
   - scrub and resilver progress;
   - per-disk state and temperature;
   - recent events.
-  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The console status screen on the host shows a subset of the same data.
+  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The host's console draws the same dashboard with the same code, minus disks and events, plus the endpoint and the server certificate's fingerprint.
 
 ## Kubernetes integration
 

@@ -1,16 +1,20 @@
-//! Show the host's status on its console, redrawn every few seconds: version,
-//! addresses, the server certificate's fingerprint, health and pools.
+//! Show the host's dashboard on its console, redrawn every few seconds: load,
+//! network, health, pools, and how to reach the host with tarnctl.
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
-    use std::io::Write;
     use std::net::SocketAddr;
-    use std::path::PathBuf;
-    use std::time::Duration;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
     use clap::Parser;
+    use ratatui::backend::CrosstermBackend;
+    use ratatui::layout::Rect;
+    use ratatui::{Terminal, TerminalOptions, Viewport};
+    use tarn_api::v1alpha1::VersionResponse;
+    use tarn_dash::{Console, Dashboard, Snapshot, draw_console};
     use tarn_host::Host;
-    use tarnd::console::{Address, PoolLine, Status, fingerprint, reachable, render};
+    use tarnd::console::fingerprint;
     use tarnd::store::Store;
 
     #[derive(Parser)]
@@ -35,65 +39,68 @@ fn main() -> std::process::ExitCode {
         sys_root: PathBuf,
     }
 
-    fn read(path: &str) -> String {
-        std::fs::read_to_string(path).unwrap_or_default()
-    }
-
     let args = Args::parse();
     let host = tarn_host::Remote::new(&args.helper_socket);
+    let backend = CrosstermBackend::new(std::io::stdout());
+    // A console that can't report its size is drawn at the VGA text size.
+    let viewport = match ratatui::crossterm::terminal::size() {
+        Ok((w, h)) if w > 0 && h > 0 => Viewport::Fullscreen,
+        _ => Viewport::Fixed(Rect::new(0, 0, 80, 25)),
+    };
+    let mut terminal = match Terminal::with_options(backend, TerminalOptions { viewport }) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("tarn-console: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let _ = terminal.hide_cursor();
+    let mut dash = Dashboard::new();
     loop {
-        let version = ["/etc/os-release", "/usr/lib/os-release"]
-            .iter()
-            .find_map(|p| tarn_host::os::image_version(&read(p)));
-        let mut addresses: Vec<Address> = if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|i| reachable(&i.ip()))
-            .map(|i| Address {
-                ip: i.ip(),
-                interface: i.name,
-            })
-            .collect();
-        addresses.sort_by_key(|a| (a.ip.is_ipv6(), a.interface.clone(), a.ip));
-        let problems = match Store::open(&args.state_dir) {
+        let mut system = tarnd::system::gather(Path::new("/"));
+        system.problems = match Store::open(&args.state_dir) {
             Ok(store) => tarnd::health::problems(&args.sys_root, args.api, &store, &host),
             Err(e) => vec![format!("can't open {}: {e}", args.state_dir.display())],
         };
-        let status = Status {
-            version,
-            hostname: read("/proc/sys/kernel/hostname").trim().to_string(),
-            uptime_secs: read("/proc/uptime")
-                .split('.')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0),
-            addresses,
+        // health::problems reports it when the pools can't be listed.
+        let (pools, importable) = host.pools().map_or_else(
+            |_| (Vec::new(), Vec::new()),
+            |p| {
+                (
+                    p.pools.iter().map(tarn_api::pool).collect(),
+                    p.importable.iter().map(tarn_api::importable).collect(),
+                )
+            },
+        );
+        let snap = Snapshot {
+            host: VersionResponse {
+                version: tarnd::service::VERSION.into(),
+                commit: tarnd::service::COMMIT.into(),
+                hostname: tarn_host::hostname(),
+                image_version: ["/etc/os-release", "/usr/lib/os-release"]
+                    .iter()
+                    .find_map(|p| tarn_host::os::image_version(&std::fs::read_to_string(p).ok()?))
+                    .unwrap_or_default(),
+            },
+            system: Some(system),
+            pools,
+            importable,
+            disks: Vec::new(),
+        };
+        dash.update(Ok(snap), SystemTime::now());
+        let console = Console {
             api_port: args.api.port(),
             fingerprint: std::fs::read(&args.server_cert)
                 .map_err(|e| e.to_string())
                 .and_then(|pem| fingerprint(&pem)),
-            pools: host
-                .pools()
-                .map(|p| {
-                    p.pools
-                        .into_iter()
-                        .map(|p| PoolLine {
-                            name: p.name,
-                            health: p.health,
-                            size: p.size,
-                            allocated: p.allocated,
-                        })
-                        .collect()
-                })
-                .map_err(|e| e.message),
-            problems,
         };
-        let mut out = std::io::stdout().lock();
-        // Clear the screen and hide the cursor, so kernel messages printed
-        // since the last redraw don't linger.
-        let _ = write!(out, "\x1b[?25l\x1b[H\x1b[2J{}", render(&status));
-        let _ = out.flush();
-        drop(out);
+        // Repaint everything, so kernel messages printed since the last
+        // redraw don't linger.
+        let _ = terminal.clear();
+        if let Err(e) = terminal.draw(|f| draw_console(f, &dash, &console)) {
+            eprintln!("tarn-console: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
         if args.once {
             return std::process::ExitCode::SUCCESS;
         }

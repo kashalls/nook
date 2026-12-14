@@ -6,8 +6,8 @@ use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
     ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, GetConfigRequest, GetConfigResponse,
     PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest, RebootResponse,
-    UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, VersionRequest,
-    VersionResponse,
+    SystemRequest, SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
+    UpgradeResponse, VersionRequest, VersionResponse,
 };
 use tarn_config::Config;
 use tarn_host::{ErrorKind, Host, HostError};
@@ -106,6 +106,23 @@ fn plan_json(p: &Plan) -> String {
 
 #[tonic::async_trait]
 impl tarn_api::Tarn for Service {
+    async fn system(
+        &self,
+        req: Request<SystemRequest>,
+    ) -> Result<Response<SystemResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let (host, store) = (self.host.clone(), self.store.clone());
+        let r = tokio::task::spawn_blocking(move || {
+            let mut r = crate::system::gather(std::path::Path::new("/"));
+            r.problems =
+                crate::health::host_problems(std::path::Path::new("/sys"), &store, host.as_ref());
+            r
+        })
+        .await
+        .map_err(internal)?;
+        Ok(Response::new(r))
+    }
+
     async fn version(
         &self,
         req: Request<VersionRequest>,

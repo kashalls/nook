@@ -2496,6 +2496,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarn-dash"
+version = "0.1.1"
+dependencies = [
+ "ratatui",
+ "tarn-api",
+]
+
+[[package]]
 name = "tarn-disks"
 version = "0.1.1"
 dependencies = [
@@ -2589,6 +2597,7 @@ dependencies = [
  "serde_yaml_ng",
  "tarn-api",
  "tarn-config",
+ "tarn-dash",
  "tarn-disks",
  "tarn-host",
  "tarn-pki",
@@ -2610,12 +2619,14 @@ dependencies = [
  "hex",
  "hyper-util",
  "if-addrs",
+ "ratatui",
  "rustls",
  "rustls-pki-types",
  "serde_json",
  "sha2 0.11.3",
  "tarn-api",
  "tarn-config",
+ "tarn-dash",
  "tarn-disks",
  "tarn-host",
  "tarn-plan",

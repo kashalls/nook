@@ -121,13 +121,17 @@ Built in step 5:
   - `tarnctl upgrade [--to <version>] [--reboot]` installs the newest offered version, or the one given, and waits for the install to finish. With `--reboot`, it also reboots the host and waits for it to come back. If the new version failed its trial boot and the host rolled back, it says so and exits non-zero.
   - `tarnctl reboot` reboots the host.
 
-The console shows a status screen instead of a login prompt; there is no getty and no sshd. `tarn-console` redraws it on tty1 every five seconds:
+The console shows a dashboard instead of a login prompt; there is no getty and no sshd. `tarn-console` redraws it on tty1 every five seconds, with the same renderer as `tarnctl dashboard` (the `tarn-dash` crate):
 
-- the version, hostname and uptime;
+- the hostname, OS and tarnd versions, uptime, CPUs and memory;
 - whether the host is healthy, by the same checks that bless a boot, and what is wrong if not;
-- each network address, and the `tarnctl -e` endpoint to reach the host;
-- the SHA-256 fingerprint of the server certificate, in the form `openssl x509 -noout -fingerprint -sha256 -in pki/server.pem` prints, so it can be checked against the one `tarnctl pki init` made;
-- each pool's health and space used.
+- the `tarnctl -e` endpoint to reach the host;
+- CPU and memory gauges, load, tasks, and CPU and network history;
+- the default gateways and DNS servers, and each interface's state, speed, addresses and traffic;
+- each pool's health and space used;
+- the SHA-256 fingerprint of the server certificate, in the form `openssl x509 -noout -fingerprint -sha256 -in pki/server.pem` prints, so it can be checked against the one `tarnctl pki init` made.
+
+Its symbols are all in the Linux console's built-in font.
 
 It runs as `tarn` and gets only the server certificate, not its key. The kernel log also goes to the screen, and the next redraw clears it. systemd's status and the journal stay on the serial console.
 
