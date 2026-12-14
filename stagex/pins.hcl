@@ -45,6 +45,7 @@ target "_stagex" {
     "stagex/user-libgcrypt" = "docker-image://docker.io/stagex/user-libgcrypt:sx2026.11.1@sha256:c5fb7b67115d06b8a1807577669638f2762ae36ab42f06b9b0bc36894094c5e8"
     "stagex/user-libgpg-error" = "docker-image://docker.io/stagex/user-libgpg-error:sx2026.11.1@sha256:de83eeea217f68026514c7b60cc46ae7e1dc63f4b18de0b2bdcf8251bec0fe9c"
     "stagex/user-libksba" = "docker-image://docker.io/stagex/user-libksba:sx2026.11.1@sha256:361c3aee4200fd5fc70e715e5c91659921f59fa2e6e7eb97877488fc06a47e26"
+    "stagex/user-libseccomp" = "docker-image://docker.io/stagex/user-libseccomp:sx2026.11.1@sha256:9982f7c17f9e2fc2ce8730428d5dad091efcffcfaeaecaeec406df68a7d8b881"
     "stagex/user-mtools" = "docker-image://docker.io/stagex/user-mtools:sx2026.11.1@sha256:c06ce125dd2140fc65d5417fcb193eb553199688c400b624711975a5852e76a2"
     "stagex/user-npth" = "docker-image://docker.io/stagex/user-npth:sx2026.11.1@sha256:a2f5efcd73765c4d6edea65145e7b977d37c533a5d1d2832f8810bc2f5f3a174"
     "stagex/user-py-elftools" = "docker-image://docker.io/stagex/user-py-elftools:sx2026.11.1@sha256:52b0327a6482cd36bf0652874422803abb428668c165e79c4d3a1286b182d2bd"
