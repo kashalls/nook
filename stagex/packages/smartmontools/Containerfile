@@ -1,6 +1,8 @@
-# smartctl, which tarn-helper runs for disk health. It is linked statically:
-# it is C++, and the image carries no C++ runtime. Its drive database is the
-# one built in; smartd and the database updater are left out.
+# smartctl, which tarn-helper runs for disk health, with its built-in drive
+# database; smartd and the database updater are left out. It is C++ and the
+# image carries no C++ runtime, so it is linked statically. Linking
+# statically, clang adds libc++ but not the libc++abi and libunwind it needs,
+# so all three are named.
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-linux-headers . /
 ADD --checksum=sha256:690b83ca331378da9ea0d9d61008c4b22dde391387b9bbad7f29387f2595f76e \
@@ -13,7 +15,8 @@ RUN --network=none <<-EOF
 	./configure --prefix=/usr --sysconfdir=/etc \
 		--with-libcap-ng=no --with-libsystemd=no --with-systemdsystemunitdir=no \
 		--with-drivedbdir=no --with-update-smart-drivedb=no \
-		LDFLAGS=-static
+		LDFLAGS='-static -nostdlib++' \
+		LIBS='-Wl,--start-group -lc++ -lc++abi -lunwind -Wl,--end-group'
 	make -j "$(nproc)" smartctl
 	install -D -m 0755 smartctl /rootfs/usr/sbin/smartctl
 EOF
