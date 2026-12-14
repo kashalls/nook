@@ -113,7 +113,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 
 | Key | Secret | Public half | Signs | Used by |
 | --- | --- | --- | --- | --- |
-| Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs and the `usr` verity signature | firmware, once Secure Boot is enforced |
+| Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs and the `usr` verity signature | firmware, when the user turns Secure Boot on |
 | Update key (OpenPGP, ed25519) | `UPDATE_SIGNING_KEY` | `image/keys/tarn-updates.asc` | `SHA256SUMS` of each release | systemd-sysupdate, through the keyring baked into every image |
 
 - One X.509 key serves both Secure Boot and verity, as mkosi's defaults do. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
