@@ -44,6 +44,7 @@ COPY --from=tarn/systemd . /
 COPY --from=tarn/zfs . /
 COPY --from=tarn/linux . /
 COPY --from=extra . /
+COPY services /etc/services
 ARG IMAGE_VERSION
 COPY finalize.sh /finalize.sh
 RUN --network=none IMAGE_VERSION="${IMAGE_VERSION}" sh /finalize.sh && rm /finalize.sh
