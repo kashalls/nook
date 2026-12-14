@@ -47,6 +47,22 @@ Below are the other parts of systemd the image needs. Writing our own PID 1 woul
   - systemd marks it as experimental.
 - **systemd-boot automatic boot assessment:** the UKI is named `tarn_<v>+3.efi`. `systemd-bless-boot` marks it good once `boot-complete.target` is reached. When the tries run out, the loader falls back to the previous version.
 
+### Kernel hardening
+
+The kernel command line and sysctls follow what Talos applies, from the Kernel Self Protection Project's recommendations:
+
+- **Command line:**
+  - `init_on_alloc=1`, `slab_nomerge` and `pti=on` harden memory allocation and page tables.
+  - `consoleblank=0` keeps the console dashboard from going dark after ten minutes.
+  - `printk.devkmsg=on` stops log lines written to `/dev/kmsg` from being rate-limited away.
+- **Sysctls (`/usr/lib/sysctl.d/50-tarn.conf`):**
+  - Kernel pointers and dmesg are hidden from unprivileged users; so are perf, ptrace beyond a process's children, unprivileged BPF and userfaultfd.
+  - User namespaces are off; nothing on the host uses them.
+  - Hard and symbolic links, FIFOs and files in sticky directories get the `fs.protected_*` checks.
+  - A panic reboots after ten seconds, so an unattended host comes back, and boot counting rolls back a version that keeps panicking.
+
+The image test checks the command line and that every sysctl applied.
+
 ## Disk layout
 
 Following the Discoverable Partitions Specification, so systemd finds everything without an fstab:

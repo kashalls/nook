@@ -34,6 +34,11 @@ c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | grep -q 'No changes'
 
+grep -q 'Kernel command line:.* consoleblank=0 .*slab_nomerge pti=on' "$work/console.log"
+if grep -E 'systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/console.log"; then
+    echo "a sysctl didn't apply" >&2
+    exit 1
+fi
 grep -q 'Started.*tarn-console.service' "$work/console.log"
 if grep -E 'tarn-console.service: (Main process exited|Failed|Scheduled restart)' "$work/console.log"; then
     echo "the console status screen stopped" >&2
