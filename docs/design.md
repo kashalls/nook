@@ -77,8 +77,10 @@ host:
   hostname: tank-01
   network:
     interfaces:
-      - name: bond0
+      - name: enp1s0            # or mac:
         addresses: [10.0.10.40/24]
+        gateways: [10.0.10.1]
+        dns: [10.0.10.1]
 identity:
   groups: [{ name: media, gid: 2000 }]
   users:  [{ name: media, uid: 2000, groups: [media] }]

@@ -71,8 +71,50 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         }
     }
 
-    let steps = [p.wipes, p.creates, p.imports, p.spares, p.datasets].concat();
+    let steps = [
+        p.wipes,
+        p.creates,
+        p.imports,
+        p.spares,
+        p.datasets,
+        system_steps(cfg, obs),
+    ]
+    .concat();
     Plan::new(steps, p.blockers, p.warnings)
+}
+
+/// The hostname, if the config sets one, and Tarn's networkd files, which
+/// always match the config: interfaces it no longer names lose theirs.
+fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if let Some(h) = &cfg.host.hostname
+        && obs.hostname.as_ref() != Some(h)
+    {
+        steps.push(Step::SetHostname {
+            from: obs.hostname.clone(),
+            to: h.clone(),
+        });
+    }
+    let want = crate::system::network_files(&cfg.host.network);
+    let mut network = Vec::new();
+    for ((file, (interface, content)), n) in want.iter().zip(&cfg.host.network.interfaces) {
+        if obs.network_files.get(file) != Some(content) {
+            network.push(Step::WriteNetworkFile {
+                file: file.clone(),
+                interface: interface.clone(),
+                summary: crate::system::summary(n),
+                content: content.clone(),
+            });
+        }
+    }
+    for file in obs.network_files.keys().filter(|f| !want.contains_key(*f)) {
+        network.push(Step::RemoveNetworkFile { file: file.clone() });
+    }
+    if !network.is_empty() {
+        network.push(Step::RestartNetwork);
+    }
+    steps.extend(network);
+    steps
 }
 
 impl<'a> Planner<'a> {

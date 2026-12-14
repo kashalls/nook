@@ -96,6 +96,11 @@ esp=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 mirror_config() {
     cat > "$work/tarn.yaml" <<'YAML'
 version: v1alpha1
+host:
+  hostname: tarn-ci
+  network:
+    interfaces:
+      - { mac: "52:54:00:12:34:56", dns: [10.0.2.3] }
 storage:
   pools:
     - { name: tank, mode: create, layout: mirror, disks: [ { serial: TARN0 }, { serial: TARN1 } ] }

@@ -6,11 +6,13 @@
 //! - a disk with any existing signature is wiped only if `storage.wipe` names its serial;
 //! - pools are imported by GUID, never forced, never upgraded;
 //! - datasets are never destroyed; unmanaged ones are reported;
-//! - destructive steps need the plan's hash as approval, so a stale plan can't be applied.
+//! - destructive steps need the plan's hash as approval, so a stale plan can't be applied;
+//! - only Tarn's own networkd files are written or removed.
 
 mod apply;
 mod observe;
 mod planner;
+mod system;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,6 +25,7 @@ use tarn_disks::Signature;
 pub use apply::{ApplyError, apply};
 pub use observe::{ObserveError, Observed, ObservedDisk, observe};
 pub use planner::plan;
+pub use system::{FakeSystem, LocalSystem, System};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -71,6 +74,24 @@ pub enum Step {
         from: Option<String>,
         to: String,
     },
+    #[serde(rename_all = "camelCase")]
+    SetHostname {
+        from: Option<String>,
+        to: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    WriteNetworkFile {
+        file: String,
+        interface: String,
+        /// The settings in short, for showing the plan.
+        summary: String,
+        content: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveNetworkFile {
+        file: String,
+    },
+    RestartNetwork,
 }
 
 impl Step {
@@ -152,6 +173,19 @@ impl fmt::Display for Step {
                 "set {property} on {dataset}: {} -> {to}",
                 from.as_deref().unwrap_or("unset")
             ),
+            Step::SetHostname { from, to } => write!(
+                f,
+                "set hostname: {} -> {to}",
+                from.as_deref().unwrap_or("unset")
+            ),
+            Step::WriteNetworkFile {
+                file,
+                interface,
+                summary,
+                ..
+            } => write!(f, "configure {interface}: {summary} ({file})"),
+            Step::RemoveNetworkFile { file } => write!(f, "remove network file {file}"),
+            Step::RestartNetwork => write!(f, "restart systemd-networkd to use the new settings"),
         }
     }
 }

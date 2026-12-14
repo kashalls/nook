@@ -123,10 +123,10 @@ mod unix {
 
         let ca = fs::read(&args.approval_ca)
             .with_context(|| format!("read {}", args.approval_ca.display()))?;
-        let approvals = Verifier::new(
-            &ca,
-            args.hostname.clone().unwrap_or_else(tarn_host::hostname),
-        )
+        let approvals = match &args.hostname {
+            Some(h) => Verifier::new(&ca, h.clone()),
+            None => Verifier::following(&ca, tarn_host::hostname),
+        }
         .with_context(|| format!("{}", args.approval_ca.display()))?;
 
         let host: Arc<dyn Host> = match args.backend {

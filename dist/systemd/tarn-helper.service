@@ -19,7 +19,6 @@ NoNewPrivileges=yes
 # No mount-namespace options (ProtectSystem=, PrivateTmp=, ProtectHome=,
 # PrivateDevices=, ...): datasets the helper creates are mounted by zfs, and
 # those mounts must be visible to the rest of the host.
-ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any
 RestrictNamespaces=yes

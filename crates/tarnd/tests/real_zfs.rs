@@ -8,7 +8,7 @@ use std::process::Command;
 use tarn_config::Config;
 use tarn_disks::fake::FakeInventory;
 use tarn_disks::{Disk, Signature};
-use tarn_plan::{Plan, Step, apply, observe, plan};
+use tarn_plan::{FakeSystem, Plan, Step, apply, observe, plan};
 use tarn_zfs::{CliZfs, Zfs};
 
 const VDEV_SIZE: u64 = 128 << 20;
@@ -57,20 +57,21 @@ fn file_disk(dir: &Path, i: usize) -> Disk {
 struct Host {
     inv: FakeInventory,
     zfs: CliZfs,
+    sys: FakeSystem,
     dir: tempfile::TempDir,
 }
 
 impl Host {
     fn plan(&self, yaml: &str) -> Plan {
         let cfg = Config::from_yaml(yaml).unwrap();
-        let obs = observe(&cfg, &self.inv, &self.zfs).unwrap();
+        let obs = observe(&cfg, &self.inv, &self.zfs, &self.sys).unwrap();
         plan(&cfg, &obs)
     }
 
     fn apply(&self, yaml: &str) -> Plan {
         let p = self.plan(yaml);
         assert!(p.blockers.is_empty(), "{:?}", p.blockers);
-        apply(&p, Some(&p.hash), &self.inv, &self.zfs).unwrap();
+        apply(&p, Some(&p.hash), &self.inv, &self.zfs, &self.sys).unwrap();
         p
     }
 
@@ -88,6 +89,7 @@ fn host() -> Host {
     Host {
         inv: FakeInventory::new(disks),
         zfs: CliZfs::system().with_search_dirs(vec![dir.path().to_path_buf()]),
+        sys: FakeSystem::new("tarn"),
         dir,
     }
 }

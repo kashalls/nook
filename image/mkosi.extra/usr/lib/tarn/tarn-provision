@@ -2,6 +2,13 @@
 # Seal the keys `tarnctl image prepare` left on the ESP into encrypted
 # credentials for tarnd and tarn-helper, then destroy the plain copies.
 set -eu
+
+# The default name, until a config sets one.
+if [ ! -s /etc/hostname ]; then
+    echo tarn >/etc/hostname
+    echo tarn >/proc/sys/kernel/hostname
+fi
+
 # systemd mounts the ESP on /boot or /efi, whichever the root has.
 src=$(bootctl --print-esp-path)/tarn/provision
 store=/etc/credstore.encrypted

@@ -4,13 +4,14 @@ use tarn_disks::fake::FakeInventory;
 use tarn_zfs::Zfs;
 use tarn_zfs::fake::FakeZfs;
 
-use crate::{ApplyError, Plan, Step, apply, observe, plan};
+use crate::{ApplyError, FakeSystem, Plan, Step, apply, observe, plan};
 
 const GIB: u64 = 1 << 30;
 
 struct Host {
     inv: FakeInventory,
     zfs: FakeZfs,
+    sys: FakeSystem,
 }
 
 impl Host {
@@ -33,24 +34,25 @@ impl Host {
         Self {
             inv: FakeInventory::new(disks),
             zfs: FakeZfs::new(),
+            sys: FakeSystem::new("tarn"),
         }
     }
 
     fn plan(&self, yaml: &str) -> Plan {
         let cfg = Config::from_yaml(yaml).unwrap();
-        let obs = observe(&cfg, &self.inv, &self.zfs).unwrap();
+        let obs = observe(&cfg, &self.inv, &self.zfs, &self.sys).unwrap();
         plan(&cfg, &obs)
     }
 
     fn apply(&self, yaml: &str, approval: Option<&str>) -> Result<usize, ApplyError> {
         let p = self.plan(yaml);
-        apply(&p, approval, &self.inv, &self.zfs)
+        apply(&p, approval, &self.inv, &self.zfs, &self.sys)
     }
 
     fn apply_approved(&self, yaml: &str) -> usize {
         let p = self.plan(yaml);
         assert!(p.blockers.is_empty(), "{:?}", p.blockers);
-        apply(&p, Some(&p.hash), &self.inv, &self.zfs).unwrap()
+        apply(&p, Some(&p.hash), &self.inv, &self.zfs, &self.sys).unwrap()
     }
 }
 
@@ -167,6 +169,7 @@ fn missing_and_ambiguous_disks_block() {
             (FakeInventory::disk("sdb", "0x2", "SAME", GIB), vec![]),
         ]),
         zfs: FakeZfs::new(),
+        sys: FakeSystem::new("tarn"),
     };
     let p = dup.plan(
         "version: v1alpha1\nstorage: { pools: [ { name: t, mode: create, layout: stripe, disks: [ { serial: SAME } ] } ] }",
@@ -391,7 +394,7 @@ fn wipe_rechecks_identity_before_writing() {
     let p = h.plan(&cfg);
     // The disk disappears between plan and apply.
     h.inv.remove("sdb");
-    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
     assert!(
         matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer has serial B")),
         "{err}"
@@ -405,7 +408,7 @@ fn create_rechecks_device_links_before_writing() {
     let p = h.plan(CREATE);
     // The by-id link for sdc goes away (or is retargeted) between plan and apply.
     h.inv.remove("sdc");
-    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
     assert!(
         matches!(&err, ApplyError::StepFailed { index: 0, error, .. } if error.contains("no longer resolves")),
         "{err}"
@@ -497,7 +500,7 @@ fn apply_stops_at_the_first_failure() {
     let h = Host::new();
     h.zfs.fail_next("create_dataset tank/apps");
     let p = h.plan(CREATE);
-    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs).unwrap_err();
+    let err = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
     assert!(
         matches!(err, ApplyError::StepFailed { index: 1, .. }),
         "{err}"
@@ -522,4 +525,69 @@ fn plan_serializes_for_the_api() {
     assert!(json.contains(r#""action":"createPool""#), "{json}");
     let back: Plan = serde_json::from_str(&json).unwrap();
     assert_eq!(back, p);
+}
+
+#[test]
+fn hostname_is_set_only_when_it_differs() {
+    let h = Host::new();
+    assert!(h.plan("version: v1alpha1").is_noop());
+    assert!(
+        h.plan("version: v1alpha1\nhost: { hostname: tarn }")
+            .is_noop()
+    );
+    let p = h.plan("version: v1alpha1\nhost: { hostname: nas1 }");
+    assert_eq!(
+        p.steps,
+        [Step::SetHostname {
+            from: Some("tarn".into()),
+            to: "nas1".into()
+        }]
+    );
+    assert!(!p.needs_approval());
+    assert_eq!(p.steps[0].to_string(), "set hostname: tarn -> nas1");
+    h.apply_approved("version: v1alpha1\nhost: { hostname: nas1 }");
+    assert!(
+        h.plan("version: v1alpha1\nhost: { hostname: nas1 }")
+            .is_noop()
+    );
+}
+
+#[test]
+fn network_files_follow_the_config() {
+    let h = Host::new();
+    let two = r#"
+version: v1alpha1
+host:
+  network:
+    interfaces:
+      - { name: enp1s0, addresses: [10.0.10.5/24], gateways: [10.0.10.1] }
+      - { name: enp2s0 }
+"#;
+    let p = h.plan(two);
+    let shown: Vec<String> = p.steps.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "configure enp1s0: 10.0.10.5/24 via 10.0.10.1 (10-tarn-00.network)",
+            "configure enp2s0: dhcp (10-tarn-01.network)",
+            "restart systemd-networkd to use the new settings",
+        ]
+    );
+    h.apply_approved(two);
+    assert_eq!(h.sys.restarts(), 1);
+    assert!(h.plan(two).is_noop());
+
+    let one = "version: v1alpha1\nhost: { network: { interfaces: [ { name: enp1s0 } ] } }";
+    let shown: Vec<String> = h.plan(one).steps.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "configure enp1s0: dhcp (10-tarn-00.network)",
+            "remove network file 10-tarn-01.network",
+            "restart systemd-networkd to use the new settings",
+        ]
+    );
+    h.apply_approved("version: v1alpha1");
+    assert_eq!(h.sys.restarts(), 2);
+    assert!(h.plan("version: v1alpha1").is_noop());
 }
