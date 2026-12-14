@@ -1,5 +1,7 @@
 # The Tarn host image: what we need
 
+This is the image's original design. After v0.2.0 the image is built on StageX rather than with mkosi on Debian: see [stagex.md](stagex.md). The layout, signing, updates and rollback described here are unchanged.
+
 The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs today on any Linux host with ZFS, under the systemd units in `dist/systemd`. This document lists what it takes to turn that into an installable, immutable, self-updating image, and proposes answers to the design doc's open questions on build system, ZFS distribution and init.
 
 ## Proposal in one paragraph

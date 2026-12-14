@@ -42,6 +42,7 @@ jobs:
     runs-on: ubuntu-26.04
     # The signing keys live in this environment's secrets, released to tag builds only.
     environment: release
+    timeout-minutes: 240
     permissions:
       contents: read
       id-token: write
@@ -50,27 +51,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-      - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b # v27.1
-      - name: Build Tarn
-        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health --bin tarn-console --bin tarn-logship
       - name: Load the signing keys
         env:
           IMAGE_SIGNING_KEY: ${{ secrets.IMAGE_SIGNING_KEY }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
         run: |
           if [[ -z "$IMAGE_SIGNING_KEY" || -z "$UPDATE_SIGNING_KEY" ]]; then
             echo "the release environment lacks IMAGE_SIGNING_KEY or UPDATE_SIGNING_KEY: see image/keys/generate.sh" >&2
             exit 1
           fi
+          if [[ -z "$MODULE_SIGNING_KEY" ]]; then
+            echo "the release environment lacks MODULE_SIGNING_KEY: see image/keys/generate-module-key.sh" >&2
+            exit 1
+          fi
           umask 077
-          printf '%s\n' "$IMAGE_SIGNING_KEY" > image/mkosi.key
-          cp image/keys/tarn-image.crt image/mkosi.crt
+          keys=$RUNNER_TEMP/keys
+          mkdir "$keys"
+          printf '%s\n' "$IMAGE_SIGNING_KEY" > "$keys/image.key"
+          cp image/keys/tarn-image.crt "$keys/image.crt"
           # Hosts trust the committed public halves, so the secrets must match them.
-          if ! diff <(openssl x509 -in image/mkosi.crt -noout -pubkey) <(openssl pkey -in image/mkosi.key -pubout) >/dev/null; then
+          if ! diff <(openssl x509 -in "$keys/image.crt" -noout -pubkey) <(openssl pkey -in "$keys/image.key" -pubout) >/dev/null; then
             echo "IMAGE_SIGNING_KEY doesn't belong to image/keys/tarn-image.crt" >&2
+            exit 1
+          fi
+          printf '%s\n' "$MODULE_SIGNING_KEY" > "$keys/module.pem"
+          if ! diff <(openssl x509 -in image/keys/tarn-module.crt -noout -fingerprint -sha256) <(openssl x509 -in "$keys/module.pem" -noout -fingerprint -sha256) >/dev/null ||
+            ! diff <(openssl x509 -in image/keys/tarn-module.crt -noout -pubkey) <(openssl pkey -in "$keys/module.pem" -pubout) >/dev/null; then
+            echo "MODULE_SIGNING_KEY doesn't hold image/keys/tarn-module.crt and its key" >&2
             exit 1
           fi
           export GNUPGHOME=$RUNNER_TEMP/gnupg
@@ -81,18 +89,51 @@ jobs:
             echo "UPDATE_SIGNING_KEY doesn't belong to image/keys/tarn-updates.asc" >&2
             exit 1
           fi
-          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
-          echo "UPDATE_KEY=$fpr" >> "$GITHUB_ENV"
+          {
+            echo "GNUPGHOME=$GNUPGHOME"
+            echo "UPDATE_KEY=$fpr"
+            echo "IMAGE_VERSION=${GITHUB_REF_NAME#v}"
+          } >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build Tarn's binaries
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          TARN_COMMIT: ${{ github.sha }}
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: binaries
+          set: |
+            binaries.output=type=local,dest=${{ runner.temp }}/bin
+      - name: Stage the image's files
+        env:
+          TARN_BIN_DIR: ${{ runner.temp }}/bin
+        run: image/stage.sh
+      # Without the cache: BuildKit doesn't key it on secrets, so a cached
+      # kernel would trust whichever throwaway module key CI built it with.
       - name: Build the image
-        run: |
-          image/stage.sh
-          mkosi -C image --image-version "${GITHUB_REF_NAME#v}" build
-          rm image/mkosi.key
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          TARN_MODULE_KEY: ${{ runner.temp }}/keys/module.pem
+          TARN_IMAGE_KEY: ${{ runner.temp }}/keys/image.key
+          TARN_IMAGE_CERT: ${{ runner.temp }}/keys/image.crt
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: image
+          no-cache: true
+      - name: Remove the keys
+        if: ${{ always() }}
+        run: rm -rf "$RUNNER_TEMP/keys"
       - name: Checksums and signature
         run: |
-          v=${GITHUB_REF_NAME#v}
+          v=$IMAGE_VERSION
           mkdir image-dist
-          find image/mkosi.output -maxdepth 1 -type f \
+          find "image/output/$v" -maxdepth 1 -type f \
             \( -name "tarn_$v.raw.xz" -o -name "tarn_$v.usr-*" -o -name "tarn_$v.efi" -o -name "tarn_$v.zfs-features" \) \
             -exec cp -t image-dist {} +
           cd image-dist

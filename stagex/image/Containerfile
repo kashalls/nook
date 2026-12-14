@@ -1,9 +1,9 @@
 # The Tarn OS image, assembled from StageX packages and Tarn's own. It writes
-# the same files as the mkosi build: tarn_<v>.raw.xz, the split usr
-# partitions and the signed UKI, tarn_<v>.efi.
+# tarn_<v>.raw.xz, the split usr partitions and the signed UKI, tarn_<v>.efi:
+# the file names sysupdate's transfer definitions match.
 #
-# Named contexts: extra (image/mkosi.extra, after image/stage.sh) and repart
-# (image/mkosi.repart). Secrets: image_key and image_cert sign systemd-boot,
+# Named contexts: extra (image/extra, after image/stage.sh) and repart
+# (image/repart). Secrets: image_key and image_cert sign systemd-boot,
 # the UKI and the usr verity signature.
 FROM stagex/core-filesystem AS root
 USER 0:0

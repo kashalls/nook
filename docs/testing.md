@@ -7,7 +7,7 @@ This walks through installing a release on a virtual machine or a spare computer
 - A workstation with `tarnctl`, on Linux, macOS or Windows.
 - For a VM: QEMU with KVM and OVMF (UEFI) on Linux, or Proxmox, libvirt or anything else that boots UEFI. 2 CPUs, 2 GiB of memory, a boot disk of 8 GiB or more, and at least two blank data disks.
 - For hardware: an x86-64 machine that boots UEFI, a boot disk for Tarn alone (it is wiped), and the disks for the pool. Data disks are never touched until a config names them.
-- **Secure Boot off.** The image is signed, but Debian's kernel under Secure Boot only loads modules signed by Debian or a shim MOK, so ZFS would not load. See [image.md](image.md#keys-we-need-to-hold).
+- **Secure Boot off.** Releases up to v0.2.0 run Debian's kernel, which under Secure Boot only loads modules signed by Debian or a shim MOK, so ZFS would not load. Later releases sign ZFS with our own key, but booting them with Secure Boot on isn't tested yet. See [image.md](image.md#keys-we-need-to-hold).
 
 ## 1. Download and check the release
 
