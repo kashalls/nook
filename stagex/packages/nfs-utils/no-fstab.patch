@@ -1,0 +1,33 @@
+--- a/systemd/nfs-server-generator.c
++++ b/systemd/nfs-server-generator.c
+@@ -26,6 +26,7 @@
+ #include <stdio.h>
+ #include <mntent.h>
+ #include <alloca.h>
++#include <errno.h>
+ 
+ #include "misc.h"
+ #include "nfslib.h"
+@@ -133,10 +134,10 @@
+ 	}
+ 
+ 	fstab = setmntent("/etc/fstab", "r");
+-	if (!fstab)
++	if (!fstab && errno != ENOENT)
+ 		exit(1);
+ 
+-	while ((mnt = getmntent(fstab)) != NULL) {
++	while (fstab && (mnt = getmntent(fstab)) != NULL) {
+ 		if (strcmp(mnt->mnt_type, "nfs") != 0 &&
+ 		    strcmp(mnt->mnt_type, "nfs4") != 0)
+ 			continue;
+@@ -151,7 +152,8 @@
+ 		fprintf(f, "Before=%s\n", spath);
+ 	}
+ 
+-	fclose(fstab);
++	if (fstab)
++		fclose(fstab);
+ 	fclose(f);
+ 
+ 	exit(0);

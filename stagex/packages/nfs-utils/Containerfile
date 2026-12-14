@@ -1,7 +1,9 @@
 # The NFS server and its helpers. The musl patches are Alpine's: musl's
 # getservbyport always answers, which would keep statd from ever choosing a
-# port, and musl has no stat64 for the bundled rpcgen. nfsdcld-retry-pause.patch
-# is ours: nfsdcld retries a failed pipe read without pausing.
+# port, and musl has no stat64 for the bundled rpcgen. Ours: nfsdcld retries a
+# failed pipe read without pausing (nfsdcld-retry-pause.patch), and the image has
+# no /etc/fstab, so nfs-server-generator otherwise fails on every boot once
+# something is exported (no-fstab.patch).
 #
 # Left out: Kerberos (gss); blkmapd; junctions, which need libxml2; the client's
 # nfsidmap, which needs keyutils; and nfsdctl, which needs readline and which
@@ -18,7 +20,7 @@ COPY --from=tarn/libtirpc . /
 COPY --from=tarn/systemd . /
 ADD --checksum=sha256:a54163d8dd589fc87048c6029011bda101a580c27770a377558be2422a976afb \
     https://mirrors.edge.kernel.org/pub/linux/utils/nfs-utils/3.2.1/nfs-utils-3.2.1.tar.xz /src/
-COPY musl-getservbyport.patch musl-stat64.patch nfsdcld-retry-pause.patch 60-nfs.rules /src/
+COPY musl-getservbyport.patch musl-stat64.patch nfsdcld-retry-pause.patch no-fstab.patch 60-nfs.rules /src/
 WORKDIR /src
 RUN tar -xJf nfs-utils-3.2.1.tar.xz
 WORKDIR /src/nfs-utils-3.2.1
@@ -27,6 +29,7 @@ RUN --network=none <<-EOF
 	patch -p1 < /src/musl-getservbyport.patch
 	patch -p1 < /src/musl-stat64.patch
 	patch -p1 < /src/nfsdcld-retry-pause.patch
+	patch -p1 < /src/no-fstab.patch
 	# The bundled rpcgen runs cpp on .x files; the pallet has only clang.
 	printf '#!/bin/sh\nexec clang -E -x c "$@"\n' >/usr/bin/cpp
 	chmod +x /usr/bin/cpp

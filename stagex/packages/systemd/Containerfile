@@ -61,6 +61,7 @@ RUN --network=none <<-EOF
 		-Dimportd=enabled \
 		-Dsysupdate=enabled \
 		-Dsysupdated=disabled \
+		-Dimds=disabled \
 		-Drepart=enabled \
 		-Dtmpfiles=true \
 		-Dnetworkd=true \
