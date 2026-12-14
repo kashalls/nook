@@ -38,6 +38,17 @@ disk "$(image_in "$1")"
 vm
 wait_running "$v1"
 mirror_config
+# A file shared over NFS on v1 must still be served after the update.
+cat >>"$work/tarn.yaml" <<'YAML'
+shares:
+  nfs:
+    - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
+YAML
+c apply -f "$work/tarn.yaml"
+mkdir -p "$work/nfs"
+sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2 127.0.0.1:/tank/media "$work/nfs"
+echo "written on $v1" | sudo tee "$work/nfs/before-update.txt" >/dev/null
+sudo umount "$work/nfs"
 
 publish "$2"
 c updates | tee "$work/updates"
@@ -46,6 +57,15 @@ c upgrade --reboot | tee "$work/upgrade"
 grep -q "is running $v2" "$work/upgrade"
 wait_for 'Finished.*systemd-bless-boot.service'
 c pools | grep -q 'pool:   tank'
+sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2,ro 127.0.0.1:/tank/media "$work/nfs"
+grep -q "written on $v1" "$work/nfs/before-update.txt" ||
+    { echo "$v2 doesn't serve the file written over NFS on $v1" >&2; exit 1; }
+sudo umount "$work/nfs"
+tac "$work/console.log" | sed '/Linux version/q' | tac >"$work/v2-boot.log"
+if grep -aE '\[FAILED\]|: Failed with result|systemd-udevd\[[0-9]+\]: .*(Unknown|Failed to resolve) (user|group)|systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/v2-boot.log"; then
+    echo "$v2's first boot had the failures above" >&2
+    exit 1
+fi
 echo "updated to $v2 and blessed it"
 
 publish "$3"
