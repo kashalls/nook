@@ -150,7 +150,8 @@ jobs:
         run: |
           broken=$RUNNER_TEMP/broken
           mkdir -p "$broken"
-          cp "$RUNNER_TEMP"/bin/tarn-helper "$RUNNER_TEMP"/bin/tarn-health "$RUNNER_TEMP"/bin/tarn-console "$broken/"
+          cp "$RUNNER_TEMP"/bin/tarn-helper "$RUNNER_TEMP"/bin/tarn-health "$RUNNER_TEMP"/bin/tarn-console \
+            "$RUNNER_TEMP"/bin/tarn-logship "$broken/"
           printf '#!/bin/sh\nexit 1\n' > "$broken/tarnd"
           chmod +x "$broken/tarnd"
       - name: Stage 0.3.0's files
