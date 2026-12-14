@@ -61,7 +61,8 @@ sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2,ro 127.0.0.1:/tank/media "$wo
 grep -q "written on $v1" "$work/nfs/before-update.txt" ||
     { echo "$v2 doesn't serve the file written over NFS on $v1" >&2; exit 1; }
 sudo umount "$work/nfs"
-tac "$work/console.log" | sed '/Linux version/q' | tac >"$work/v2-boot.log"
+last=$(grep -an 'Linux version' "$work/console.log" | tail -n 1 | cut -d: -f1)
+tail -n +"$last" "$work/console.log" >"$work/v2-boot.log"
 if grep -aE '\[FAILED\]|: Failed with result|systemd-udevd\[[0-9]+\]: .*(Unknown|Failed to resolve) (user|group)|systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)|generator. failed with exit status|Failed to find and pin callout binary' "$work/v2-boot.log"; then
     echo "$v2's first boot had the failures above" >&2
     exit 1
