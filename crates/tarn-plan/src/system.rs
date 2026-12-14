@@ -35,6 +35,11 @@ pub trait System: Send + Sync {
     /// Replace the exports with `to`, whose exports(5) file is `file`, and
     /// start, reload or stop the NFS server to match.
     fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()>;
+    /// The owner, group and permission bits of the directory at `path`.
+    fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)>;
+    /// Change the owner and group of the directory at `path`, and its
+    /// permission bits when `mode` is given. Not recursive.
+    fn set_owner(&self, path: &str, uid: u32, gid: u32, mode: Option<u32>) -> io::Result<()>;
 }
 
 /// The exports(5) file for `exports`, each with the path it is mounted at.
@@ -352,6 +357,34 @@ impl System for LocalSystem {
             systemctl(&["reload-or-restart", "nfs-server.service"])
         }
     }
+
+    #[cfg(unix)]
+    fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)> {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(self.root.join(path.trim_start_matches('/')))?;
+        Ok((m.uid(), m.gid(), m.mode() & 0o7777))
+    }
+
+    #[cfg(not(unix))]
+    fn owner(&self, _: &str) -> io::Result<(u32, u32, u32)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
+    fn set_owner(&self, path: &str, uid: u32, gid: u32, mode: Option<u32>) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let p = self.root.join(path.trim_start_matches('/'));
+        std::os::unix::fs::chown(&p, Some(uid), Some(gid))?;
+        if let Some(m) = mode {
+            fs::set_permissions(&p, fs::Permissions::from_mode(m))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn set_owner(&self, _: &str, _: u32, _: u32, _: Option<u32>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// An in-memory host, which counts network restarts.
@@ -368,6 +401,8 @@ struct FakeState {
     snapshots: BTreeMap<String, Keep>,
     logging: Vec<LogDestination>,
     nfs: Vec<NfsExport>,
+    /// Directories whose owner changed, by path; any other is root's, 0755.
+    owners: BTreeMap<String, (u32, u32, u32)>,
 }
 
 impl FakeSystem {
@@ -444,6 +479,23 @@ impl System for FakeSystem {
 
     fn set_nfs_exports(&self, to: &[NfsExport], _file: &str) -> io::Result<()> {
         self.lock().nfs = to.to_vec();
+        Ok(())
+    }
+
+    fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)> {
+        Ok(self
+            .lock()
+            .owners
+            .get(path)
+            .copied()
+            .unwrap_or((0, 0, 0o755)))
+    }
+
+    fn set_owner(&self, path: &str, uid: u32, gid: u32, mode: Option<u32>) -> io::Result<()> {
+        let mut st = self.lock();
+        let old = st.owners.get(path).copied().unwrap_or((0, 0, 0o755));
+        st.owners
+            .insert(path.to_string(), (uid, gid, mode.unwrap_or(old.2)));
         Ok(())
     }
 }

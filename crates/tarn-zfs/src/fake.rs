@@ -41,6 +41,7 @@ pub struct FakeZfs {
 const DEFAULTS: &[(&str, &str)] = &[
     ("atime", "on"),
     ("compression", "on"),
+    ("mounted", "yes"),
     ("quota", "0"),
     ("recordsize", "131072"),
     ("refquota", "0"),
