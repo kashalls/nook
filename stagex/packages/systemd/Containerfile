@@ -97,7 +97,7 @@ RUN --network=none <<-EOF
 		-Dman=disabled \
 		-Dtests=false \
 		-Dwerror=false \
-		-Dsplit-bin=false \
+		-Dsplit-bin=true \
 		-Dtranslations=false \
 		. output
 	meson compile -C output

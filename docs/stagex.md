@@ -64,6 +64,7 @@ Debian's packages do several things a from-source build has to do itself:
 
 - **device-mapper's udev rules.** lvm2 only installs them with `--enable-udev_rules`. Without them a dm device never gets `DM_NAME`, so `/dev/mapper/usr` never appears and the initrd waits forever for `/usr`.
 - **udev's built-in blkid.** lvm2's configure only uses it if it finds libudev, which systemd builds after lvm2. The rule otherwise runs a `blkid` program, which in the image is busybox's; it ignores `-o udev`, and udev rejects its output. The lvm2 package rewrites the rule.
+- **A separate `/usr/sbin`.** StageX's packages install there, so systemd is built with `split-bin=true`. Otherwise its default `PATH` leaves out `/usr/sbin`, and repart can't find `mkfs.ext4` to format the root.
 - **Users in the initrd.** The initrd never runs sysusers itself, so `assemble.sh` does, for udev and journald.
 - **musl has no `ldconfig`.** `ldconfig.service` is removed, or it fails on every boot.
 - **The hardware database.** `finalize.sh` builds it, as Debian's packaging does.
