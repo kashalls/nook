@@ -44,12 +44,13 @@ PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
     --initrd=/work/initrd.img \
     --uname="$kver" \
     --os-release="@$root/usr/lib/os-release" \
-    --cmdline="console=tty0 console=ttyS0 systemd.journald.forward_to_console=1 systemd.firstboot=off systemd.getty_auto=0 systemd.hostname=tarn consoleblank=0 init_on_alloc=1 slab_nomerge pti=on printk.devkmsg=on rw usrhash=$usrhash" \
+    --cmdline="console=tty0 console=ttyS0 systemd.journald.forward_to_console=1 systemd.firstboot=off systemd.getty_auto=0 consoleblank=0 init_on_alloc=1 slab_nomerge pti=on printk.devkmsg=on rw usrhash=$usrhash" \
     --stub="$root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --signtool=systemd-sbsign --sign-kernel \
     --secureboot-private-key="$key" --secureboot-certificate="$cert" \
     --output="$root/efi/EFI/Linux/tarn_$v.efi"
 cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn_$v.efi"
+cp "$root/usr/share/tarn/zfs-features" "/out/tarn_$v.zfs-features"
 
 systemd-repart --offline=yes --dry-run=no --root="$root" --definitions=/defs \
     --private-key="$key" --certificate="$cert" "/out/tarn_$v.raw"
