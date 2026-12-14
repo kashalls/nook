@@ -1,7 +1,9 @@
 //! The OS image itself: which versions are installed or offered, installing
 //! one, and rebooting. On a Tarn host this is systemd-sysupdate and systemctl.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +113,9 @@ const QUERY: Duration = Duration::from_secs(120);
 
 pub struct Systemd {
     runner: Box<dyn Runner>,
+    /// Where each sysupdate run leaves its output for us to read.
+    run_dir: PathBuf,
+    runs: AtomicU64,
     os_release: Vec<String>,
     boot_id: String,
     started: Mutex<Option<String>>,
@@ -132,6 +137,8 @@ impl Systemd {
     pub fn new(runner: Box<dyn Runner>, os_release: Vec<String>, boot_id_path: &str) -> Self {
         Self {
             runner,
+            run_dir: "/run/tarn".into(),
+            runs: AtomicU64::new(0),
             os_release,
             boot_id: std::fs::read_to_string(boot_id_path)
                 .map(|s| s.trim().to_string())
@@ -157,21 +164,46 @@ impl Systemd {
         Ok(out.stdout)
     }
 
+    pub fn with_run_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.run_dir = dir.into();
+        self
+    }
+
     /// sysupdate downloads, and the helper's sandbox has no network, so it runs
-    /// as a transient unit of its own.
+    /// as a transient unit of its own. As a oneshot, starting it returns once it
+    /// has finished. systemd-run's --wait and --pipe would need a D-Bus broker,
+    /// which the image doesn't have, so its output goes through files.
     fn sysupdate(&self, args: &[&str]) -> Result<serde_json::Value, String> {
+        let n = self.runs.fetch_add(1, Ordering::Relaxed);
+        let out = self
+            .run_dir
+            .join(format!("sysupdate-{}-{n}.json", std::process::id()));
+        let err = out.with_extension("err");
         let mut a = vec![
-            "--quiet",
-            "--wait",
-            "--pipe",
-            "--collect",
-            "--",
-            SYSUPDATE,
-            "--json=short",
+            "--quiet".to_string(),
+            "--collect".to_string(),
+            "--service-type=oneshot".to_string(),
+            format!("--property=StandardOutput=truncate:{}", out.display()),
+            format!("--property=StandardError=truncate:{}", err.display()),
+            "--".to_string(),
+            SYSUPDATE.to_string(),
+            "--json=short".to_string(),
         ];
-        a.extend_from_slice(args);
-        let out = self.run("systemd-run", &a)?;
-        serde_json::from_str(&out)
+        a.extend(args.iter().map(|s| s.to_string()));
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let ran = self.run("systemd-run", &a);
+        let stdout = std::fs::read_to_string(&out);
+        let stderr = std::fs::read_to_string(&err).unwrap_or_default();
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&err);
+        if let Err(e) = ran {
+            return Err(match stderr.trim() {
+                "" => e,
+                why => format!("systemd-sysupdate {}: {why}", args.join(" ")),
+            });
+        }
+        let stdout = stdout.map_err(|e| format!("read {}: {e}", out.display()))?;
+        serde_json::from_str(&stdout)
             .map_err(|e| format!("systemd-sysupdate printed something unexpected: {e}"))
     }
 
@@ -412,7 +444,7 @@ mod tests {
         fn run(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
             let line = format!("{program} {}", args.join(" "));
             self.0.calls.lock().unwrap().push(line.clone());
-            let stdout = self
+            let mut stdout = self
                 .0
                 .replies
                 .lock()
@@ -421,6 +453,12 @@ mod tests {
                 .find(|(needle, _)| line.contains(needle))
                 .map(|(_, out)| out.clone())
                 .unwrap_or_default();
+            if let Some(path) = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--property=StandardOutput=truncate:"))
+            {
+                std::fs::write(path, std::mem::take(&mut stdout))?;
+            }
             Ok(Output {
                 code: Some(0),
                 stdout,
@@ -478,7 +516,8 @@ mod tests {
             Box::new(Shared(script.clone())),
             vec![os_release.to_str().unwrap().into()],
             boot_id.to_str().unwrap(),
-        );
+        )
+        .with_run_dir(dir.path());
         let u = os.updates().unwrap();
         assert_eq!(u.running, "0.1.0");
         assert_eq!(u.boot_id, "abc");
@@ -500,7 +539,19 @@ mod tests {
             calls.contains("systemctl start --no-block tarn-update@0.2.0.service"),
             "{calls}"
         );
-        assert!(calls.contains("systemd-run --quiet --wait --pipe --collect -- /usr/lib/systemd/systemd-sysupdate --json=short check-new"), "{calls}");
+        assert!(
+            calls.contains("systemd-run --quiet --collect --service-type=oneshot"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("-- /usr/lib/systemd/systemd-sysupdate --json=short check-new"),
+            "{calls}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "sysupdate's output files are removed"
+        );
     }
 
     #[test]
