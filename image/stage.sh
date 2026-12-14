@@ -37,9 +37,13 @@ mkdir -p mkosi.extra/usr/lib/sysupdate.d
 for t in sysupdate/*.transfer; do
     sed "s|@URL@|$url|" "$t" > "mkosi.extra/usr/lib/sysupdate.d/$(basename "$t")"
 done
-rm -f mkosi.extra/usr/lib/systemd/import-pubring.gpg
+rm -f mkosi.extra/usr/lib/systemd/import-pubring.gpg mkosi.extra/usr/lib/systemd/import-pubring.pgp
 if [ -n "${TARN_UPDATE_KEYRING:-}" ]; then
     install -D -m 0644 "$TARN_UPDATE_KEYRING" mkosi.extra/usr/lib/systemd/import-pubring.gpg
 elif [ -f keys/tarn-updates.asc ]; then
     gpg --dearmor <keys/tarn-updates.asc >mkosi.extra/usr/lib/systemd/import-pubring.gpg
+fi
+# systemd 257 (Debian) reads import-pubring.gpg, systemd 262 import-pubring.pgp.
+if [ -f mkosi.extra/usr/lib/systemd/import-pubring.gpg ]; then
+    cp mkosi.extra/usr/lib/systemd/import-pubring.gpg mkosi.extra/usr/lib/systemd/import-pubring.pgp
 fi
