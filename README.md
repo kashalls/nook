@@ -18,7 +18,7 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarnd` | The unprivileged half: the API over mutual TLS and Prometheus metrics, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
-Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication.
+Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares and replication.
 
 ## Safety model
 
@@ -141,11 +141,17 @@ storage:
   datasets:
     - name: tank/media
       properties: { recordsize: 1M, compression: zstd, quota: 20T }
+  snapshotPolicies:
+    - name: apps
+      datasets: [tank/apps]
+      keep: { hourly: 48, daily: 14, weekly: 8, monthly: 12 }
   wipe:
     - serial: ZCH0FFE1            # allow destroying what's on this disk
 ```
 
 `identity` is validated but not acted on yet.
+
+Snapshot policies go to `/etc/tarn/snapshots.json`, which `tarn-helper` checks every minute. It takes each kind it keeps once a period, in UTC, as `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`, and destroys the oldest of that kind past the count. It never destroys any other snapshot. Keeping fewer of a kind needs approval, since it destroys the oldest. A kind left out, or a dataset dropped from every policy, stops being snapshotted, and the snapshots it already has stay. Snapshots are per dataset, not recursive.
 
 The hostname goes to `/etc/hostname` and the kernel. Each interface becomes a systemd-networkd file, `/etc/systemd/network/10-tarn-NN.network`, and networkd restarts when any of them change; interfaces dropped from the config lose their files. Both take effect without a reboot, and like every change they need a signed approval. A host renamed this way takes approvals for its new name.
 

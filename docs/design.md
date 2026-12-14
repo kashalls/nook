@@ -105,8 +105,7 @@ storage:
   snapshotPolicies:
     - name: hourly
       datasets: [tank/apps]
-      schedule: "0 * * * *"
-      keep: { hourly: 48, daily: 14 }
+      keep: { hourly: 48, daily: 14 }   # also weekly, monthly
   replication:
     - name: offsite
       datasets: [tank/apps]

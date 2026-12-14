@@ -111,6 +111,73 @@ pub struct Storage {
     /// Disks whose existing signatures may be destroyed, named by serial.
     #[serde(default)]
     pub wipe: Vec<Wipe>,
+    #[serde(default)]
+    pub snapshot_policies: Vec<SnapshotPolicy>,
+}
+
+impl Storage {
+    /// How many snapshots of each kind to keep, by dataset.
+    pub fn snapshot_retention(&self) -> BTreeMap<String, Keep> {
+        self.snapshot_policies
+            .iter()
+            .flat_map(|p| p.datasets.iter().map(|d| (d.clone(), p.keep)))
+            .collect()
+    }
+}
+
+/// Automatic snapshots of `datasets`, each taken once a period and pruned to `keep`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SnapshotPolicy {
+    pub name: String,
+    pub datasets: Vec<String>,
+    pub keep: Keep,
+}
+
+/// Snapshots to keep of each kind. 0, the default, takes none of that kind and
+/// leaves any already taken alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Keep {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hourly: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub daily: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub weekly: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub monthly: u32,
+}
+
+impl Keep {
+    pub fn kinds(&self) -> [(&'static str, u32); 4] {
+        [
+            ("hourly", self.hourly),
+            ("daily", self.daily),
+            ("weekly", self.weekly),
+            ("monthly", self.monthly),
+        ]
+    }
+}
+
+impl std::fmt::Display for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kept: Vec<String> = self
+            .kinds()
+            .iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(k, n)| format!("{n} {k}"))
+            .collect();
+        if kept.is_empty() {
+            write!(f, "none")
+        } else {
+            write!(f, "{}", kept.join(", "))
+        }
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

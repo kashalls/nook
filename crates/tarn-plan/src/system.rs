@@ -1,4 +1,5 @@
-//! The host's name and network settings, as files Tarn owns under /etc.
+//! The host's name, network settings and snapshot policies, as files Tarn owns
+//! under /etc.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -6,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tarn_config::{Interface, Network};
+use tarn_config::{Interface, Keep, Network};
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
 /// DHCP-everything default, so they win for the interfaces they match.
@@ -22,6 +23,9 @@ pub trait System: Send + Sync {
     fn write_network_file(&self, file: &str, content: &str) -> io::Result<()>;
     fn remove_network_file(&self, file: &str) -> io::Result<()>;
     fn restart_network(&self) -> io::Result<()>;
+    /// How many snapshots of each kind to keep, by dataset; empty when unset.
+    fn snapshot_retention(&self) -> io::Result<BTreeMap<String, Keep>>;
+    fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()>;
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.
@@ -93,6 +97,10 @@ impl LocalSystem {
 
     fn network_dir(&self) -> PathBuf {
         self.root.join("etc/systemd/network")
+    }
+
+    fn snapshot_file(&self) -> PathBuf {
+        self.root.join("etc/tarn/snapshots.json")
     }
 
     fn file(&self, name: &str) -> io::Result<PathBuf> {
@@ -195,56 +203,94 @@ impl System for LocalSystem {
             )))
         }
     }
+
+    fn snapshot_retention(&self) -> io::Result<BTreeMap<String, Keep>> {
+        match fs::read_to_string(self.snapshot_file()) {
+            Ok(s) => {
+                serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/tarn"))?;
+        let json = serde_json::to_string_pretty(keep).map_err(io::Error::other)?;
+        write_atomic(&self.snapshot_file(), &format!("{json}\n"))
+    }
 }
 
 /// An in-memory host, which counts network restarts.
 #[derive(Default)]
 pub struct FakeSystem {
-    state: Mutex<(String, BTreeMap<String, String>, usize)>,
+    state: Mutex<FakeState>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    hostname: String,
+    network: BTreeMap<String, String>,
+    restarts: usize,
+    snapshots: BTreeMap<String, Keep>,
 }
 
 impl FakeSystem {
     pub fn new(hostname: &str) -> Self {
         Self {
-            state: Mutex::new((hostname.to_string(), BTreeMap::new(), 0)),
+            state: Mutex::new(FakeState {
+                hostname: hostname.to_string(),
+                ..FakeState::default()
+            }),
         }
     }
 
     pub fn restarts(&self) -> usize {
-        self.lock().2
+        self.lock().restarts
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, (String, BTreeMap<String, String>, usize)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl System for FakeSystem {
     fn hostname(&self) -> io::Result<String> {
-        Ok(self.lock().0.clone())
+        Ok(self.lock().hostname.clone())
     }
 
     fn network_files(&self) -> io::Result<BTreeMap<String, String>> {
-        Ok(self.lock().1.clone())
+        Ok(self.lock().network.clone())
     }
 
     fn set_hostname(&self, name: &str) -> io::Result<()> {
-        self.lock().0 = name.to_string();
+        self.lock().hostname = name.to_string();
         Ok(())
     }
 
     fn write_network_file(&self, file: &str, content: &str) -> io::Result<()> {
-        self.lock().1.insert(file.to_string(), content.to_string());
+        self.lock()
+            .network
+            .insert(file.to_string(), content.to_string());
         Ok(())
     }
 
     fn remove_network_file(&self, file: &str) -> io::Result<()> {
-        self.lock().1.remove(file);
+        self.lock().network.remove(file);
         Ok(())
     }
 
     fn restart_network(&self) -> io::Result<()> {
-        self.lock().2 += 1;
+        self.lock().restarts += 1;
+        Ok(())
+    }
+
+    fn snapshot_retention(&self) -> io::Result<BTreeMap<String, Keep>> {
+        Ok(self.lock().snapshots.clone())
+    }
+
+    fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()> {
+        self.lock().snapshots = keep.clone();
         Ok(())
     }
 }
@@ -317,5 +363,24 @@ DNS=1.1.1.1
         sys.remove_network_file("10-tarn-00.network").unwrap();
         sys.remove_network_file("10-tarn-00.network").unwrap();
         assert!(sys.network_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn snapshot_policies_round_trip_through_their_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = LocalSystem::new(dir.path());
+        assert!(sys.snapshot_retention().unwrap().is_empty());
+        let keep = BTreeMap::from([(
+            "tank/apps".to_string(),
+            Keep {
+                hourly: 48,
+                daily: 14,
+                ..Keep::default()
+            },
+        )]);
+        sys.set_snapshot_retention(&keep).unwrap();
+        assert_eq!(sys.snapshot_retention().unwrap(), keep);
+        let file = fs::read_to_string(dir.path().join("etc/tarn/snapshots.json")).unwrap();
+        assert!(file.contains("\"hourly\": 48"), "{file}");
     }
 }

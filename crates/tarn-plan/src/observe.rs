@@ -35,6 +35,9 @@ pub struct Observed {
     /// Tarn's networkd files, by file name.
     #[serde(default)]
     pub network_files: BTreeMap<String, String>,
+    /// The snapshot policies the helper follows.
+    #[serde(default)]
+    pub snapshot_retention: BTreeMap<String, tarn_config::Keep>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +48,8 @@ pub enum ObserveError {
     Zfs(#[from] tarn_zfs::Error),
     #[error("read the network settings: {0}")]
     Network(std::io::Error),
+    #[error("read the snapshot policies: {0}")]
+    Snapshots(std::io::Error),
 }
 
 pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
@@ -143,5 +148,6 @@ pub fn observe(
         properties,
         hostname: sys.hostname().ok(),
         network_files: sys.network_files().map_err(ObserveError::Network)?,
+        snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
     })
 }

@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod os;
 pub mod scrub;
 pub mod smart;
+pub mod snapshots;
 #[cfg(unix)]
 mod socket;
 

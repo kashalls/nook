@@ -152,6 +152,13 @@ pub struct PropValue {
     pub source: String,
 }
 
+/// A snapshot, `dataset@name`, and when it was taken in seconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub name: String,
+    pub created: u64,
+}
+
 pub trait Zfs: Send + Sync {
     fn pools(&self) -> Result<Vec<Pool>>;
     fn importable(&self) -> Result<Vec<Importable>>;
@@ -172,4 +179,29 @@ pub trait Zfs: Send + Sync {
     /// The pool features enabled or active on an imported pool: what any
     /// OpenZFS that imports it must support.
     fn features(&self, pool: &str) -> Result<Vec<String>>;
+    /// The dataset's own snapshots, not its children's, oldest first.
+    fn snapshots(&self, dataset: &str) -> Result<Vec<Snapshot>>;
+    /// Take the snapshot `dataset@name`.
+    fn snapshot(&self, name: &str) -> Result<()>;
+    /// Destroy the one snapshot `dataset@name`; anything else is refused.
+    fn destroy_snapshot(&self, name: &str) -> Result<()>;
+}
+
+/// `name` if it names exactly one snapshot. `zfs destroy` would also take a
+/// dataset, a range (`a@x%y`) or a list (`a@x,y`).
+fn one_snapshot(name: &str) -> Result<&str> {
+    match name.split_once('@') {
+        Some((ds, snap))
+            if !ds.is_empty()
+                && !snap.is_empty()
+                && !snap.contains(['@', '%', ',', '/'])
+                && !snap.contains(char::is_whitespace) =>
+        {
+            Ok(name)
+        }
+        _ => Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{name:?} is not a single snapshot"),
+        ))),
+    }
 }

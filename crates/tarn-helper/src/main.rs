@@ -22,6 +22,8 @@ mod unix {
 
     /// How often to look for pools whose scrub is due.
     const SCRUB_CHECK: Duration = Duration::from_secs(60 * 60);
+    /// Hourly snapshots are taken within this long of the hour.
+    const SNAPSHOT_CHECK: Duration = Duration::from_secs(60);
     /// How often to read SMART: often enough to catch a disk heating up, while
     /// smartctl's own `-n standby` leaves sleeping disks asleep.
     const SMART_CHECK: Duration = Duration::from_secs(5 * 60);
@@ -154,6 +156,16 @@ mod unix {
                             .map_or(0, |d| d.as_secs());
                         tarn_host::scrub::run_due(&*scrubs, now, tarn_host::scrub::EVERY);
                         std::thread::sleep(SCRUB_CHECK);
+                    }
+                });
+                let snapshots = zfs.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs());
+                        tarn_host::snapshots::run_configured(&*snapshots, now);
+                        std::thread::sleep(SNAPSHOT_CHECK);
                     }
                 });
                 let inv: Arc<dyn Inventory> =

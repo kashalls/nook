@@ -83,8 +83,9 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
     Plan::new(steps, p.blockers, p.warnings)
 }
 
-/// The hostname, if the config sets one, and Tarn's networkd files, which
-/// always match the config: interfaces it no longer names lose theirs.
+/// The hostname, if the config sets one, and Tarn's networkd files and
+/// snapshot policies, which always match the config: interfaces it no longer
+/// names lose their files.
 fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
     let mut steps = Vec::new();
     if let Some(h) = &cfg.host.hostname
@@ -114,6 +115,13 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
         network.push(Step::RestartNetwork);
     }
     steps.extend(network);
+    let keep = cfg.storage.snapshot_retention();
+    if obs.snapshot_retention != keep {
+        steps.push(Step::SetSnapshotRetention {
+            from: obs.snapshot_retention.clone(),
+            to: keep,
+        });
+    }
     steps
 }
 
