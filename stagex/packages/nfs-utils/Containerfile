@@ -41,6 +41,10 @@ RUN --network=none <<-EOF
 		--disable-static
 	make -j "$(nproc)"
 	make DESTDIR=/rootfs install
+	# Tarn never boots from NFS, and this generator crashes. systemd stops
+	# waiting for the other generators when one crashes, so the boot then
+	# misses units like the root and /usr mounts.
+	rm /rootfs/usr/lib/systemd/system-generators/nfsroot-generator
 	mkdir -p /rootfs/etc/nfs.conf.d
 	# As on Debian: no RDMA listener, which the kernel lacks, and an empty
 	# /etc/exports, since Tarn writes to /etc/exports.d.
