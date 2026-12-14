@@ -1,0 +1,19 @@
+# nfs-utils' 60-nfs.rules, with systemd-sysctl in place of procps' sysctl,
+# which the image doesn't have. --prefix matches whole name components, not
+# regular expressions, so lockd's keys are listed by name, as Linux 6.18 has
+# them.
+
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="sunrpc", \
+  RUN+="/usr/lib/systemd/systemd-sysctl --prefix=sunrpc"
+
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="rpcrdma", \
+  RUN+="/usr/lib/systemd/systemd-sysctl --prefix=sunrpc.svc_rdma"
+
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="lockd", \
+  RUN+="/usr/lib/systemd/systemd-sysctl --prefix=fs.nfs.nlm_grace_period --prefix=fs.nfs.nlm_timeout --prefix=fs.nfs.nlm_udpport --prefix=fs.nfs.nlm_tcpport --prefix=fs.nfs.nsm_use_hostnames --prefix=fs.nfs.nsm_local_state"
+
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="nfsv4", \
+  RUN+="/usr/lib/systemd/systemd-sysctl --prefix=fs.nfs.nfs_callback_tcpport --prefix=fs.nfs.idmap_cache_timeout"
+
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="nfs", \
+  RUN+="/usr/lib/systemd/systemd-sysctl --prefix=fs.nfs"
