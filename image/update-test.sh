@@ -17,7 +17,7 @@ echo $! >"$work/http.pid"
 
 # publish DIR: offer the build in DIR as an update, next to what is already offered.
 publish() {
-    find "$1" -maxdepth 1 \( -name 'tarn_*.usr-*' -o -name 'tarn_*.efi*' \) -exec cp -t "$www" {} +
+    find "$1" -maxdepth 1 \( -name 'tarn_*.usr-*' -o -name 'tarn_*.efi*' -o -name 'tarn_*.zfs-features' \) -exec cp -t "$www" {} +
     (cd "$www" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -printf '%f\n' | sort |
         xargs sha256sum >SHA256SUMS && gpg --batch --yes --detach-sign -o SHA256SUMS.gpg SHA256SUMS)
     ls -l "$www"

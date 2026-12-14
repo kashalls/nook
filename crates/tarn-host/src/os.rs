@@ -40,6 +40,53 @@ pub trait Os: Send + Sync {
     /// Start installing `version` into the inactive slot; returns once started.
     fn start_upgrade(&self, version: &str) -> Result<(), String>;
     fn reboot(&self) -> Result<(), String>;
+    /// Mark an installed version's UKI bad, as a failed trial boot would, so
+    /// systemd-boot passes over it.
+    fn mark_bad(&self, version: &str) -> Result<(), String>;
+}
+
+/// Order versions part by part, numerically where both parts are numbers, as
+/// systemd-boot and sysupdate do for these simple versions.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let parts = |v: &str| -> Vec<String> {
+        v.split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_string)
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    for (x, y) in a.iter().zip(&b) {
+        let o = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            _ => x.cmp(y),
+        };
+        if o.is_ne() {
+            return o;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// The new name for a UKI of `version` marking it bad, if `file` is one:
+/// `tarn_V.efi`, `tarn_V+LEFT.efi` or `tarn_V+LEFT-DONE.efi` become `tarn_V+0-DONE.efi`.
+pub fn bad_uki_name(file: &str, version: &str) -> Option<String> {
+    let prefix = format!("tarn_{version}");
+    let rest = file.strip_prefix(&prefix)?.strip_suffix(".efi")?;
+    let done = match rest {
+        "" => "0",
+        r => {
+            let counters = r.strip_prefix('+')?;
+            match counters.split_once('-') {
+                Some((left, done))
+                    if left.parse::<u32>().is_ok() && done.parse::<u32>().is_ok() =>
+                {
+                    done
+                }
+                None if counters.parse::<u32>().is_ok() => "0",
+                _ => return None,
+            }
+        }
+    };
+    Some(format!("{prefix}+0-{done}.efi"))
 }
 
 /// Versions become systemd unit instance names, so keep them to characters
@@ -203,6 +250,28 @@ impl Os for Systemd {
     fn reboot(&self) -> Result<(), String> {
         self.run("systemctl", &["reboot", "--no-block"]).map(|_| ())
     }
+
+    fn mark_bad(&self, version: &str) -> Result<(), String> {
+        let esp = self.run("bootctl", &["--print-esp-path"])?;
+        let dir = std::path::Path::new(esp.trim()).join("EFI/Linux");
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut marked = false;
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(bad) = bad_uki_name(&name, version) {
+                if bad != name {
+                    std::fs::rename(e.path(), dir.join(&bad))
+                        .map_err(|err| format!("rename {name} to {bad}: {err}"))?;
+                }
+                marked = true;
+            }
+        }
+        if marked {
+            Ok(())
+        } else {
+            Err(format!("no UKI for {version} in {}", dir.display()))
+        }
+    }
 }
 
 /// The state of an upgrade unit from `systemctl show` output.
@@ -223,6 +292,7 @@ fn upgrade_state(show: &str, installed: bool) -> UpgradeState {
 /// An image that offers `available` and installs it on request.
 pub struct FakeOs {
     state: Mutex<(Updates, u32)>,
+    bad: Mutex<Vec<String>>,
 }
 
 impl FakeOs {
@@ -238,6 +308,7 @@ impl FakeOs {
                 },
                 0,
             )),
+            bad: Mutex::new(Vec::new()),
         }
     }
 }
@@ -267,17 +338,26 @@ impl Os for FakeOs {
         Ok(())
     }
 
-    /// Boots the newest installed version, with a new boot ID.
+    /// Boots the newest installed version not marked bad, with a new boot ID.
     fn reboot(&self) -> Result<(), String> {
+        let bad = self.bad.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.1 += 1;
         let boots = s.1;
         let u = &mut s.0;
-        if let Some(newest) = u.installed.last() {
+        if let Some(newest) = u.installed.iter().rev().find(|v| !bad.contains(v)) {
             u.running = newest.clone();
         }
         u.boot_id = format!("fake-boot-{boots}");
         u.upgrade = None;
+        Ok(())
+    }
+
+    fn mark_bad(&self, version: &str) -> Result<(), String> {
+        self.bad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(version.to_string());
         Ok(())
     }
 }
@@ -285,6 +365,37 @@ impl Os for FakeOs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_order_numerically() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("0.10.0", "0.9.0"), Greater);
+        assert_eq!(compare_versions("0.2.0", "0.2.0"), Equal);
+        assert_eq!(compare_versions("0.2", "0.2.1"), Less);
+    }
+
+    #[test]
+    fn bad_uki_names() {
+        assert_eq!(
+            bad_uki_name("tarn_0.3.0+3-0.efi", "0.3.0").as_deref(),
+            Some("tarn_0.3.0+0-0.efi")
+        );
+        assert_eq!(
+            bad_uki_name("tarn_0.3.0+2-1.efi", "0.3.0").as_deref(),
+            Some("tarn_0.3.0+0-1.efi")
+        );
+        assert_eq!(
+            bad_uki_name("tarn_0.3.0+3.efi", "0.3.0").as_deref(),
+            Some("tarn_0.3.0+0-0.efi")
+        );
+        assert_eq!(
+            bad_uki_name("tarn_0.3.0.efi", "0.3.0").as_deref(),
+            Some("tarn_0.3.0+0-0.efi")
+        );
+        assert_eq!(bad_uki_name("tarn_0.3.0.1.efi", "0.3.0"), None);
+        assert_eq!(bad_uki_name("tarn_0.3.0+x.efi", "0.3.0"), None);
+        assert_eq!(bad_uki_name("tarn_0.2.0.efi", "0.3.0"), None);
+    }
     use std::io;
     use std::sync::Arc;
     use tarn_zfs::Output;

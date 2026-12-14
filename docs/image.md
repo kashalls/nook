@@ -115,6 +115,10 @@ Built in step 5:
   - It checks what is installed and offered with `systemd-sysupdate --offline list` and `check-new`, each in a transient unit (`systemd-run --wait --pipe`). Its own sandbox has no network.
   - It installs by starting `tarn-update@<version>.service`, which requires `boot-complete.target`, so a host only updates from a boot that passes its health check.
   - It reboots with `systemctl reboot`.
+- **ZFS feature check:** a pool with a feature enabled that an older OpenZFS doesn't know can't be imported by it, and `zpool upgrade` can't be undone. So before rebooting into a newer installed version, the helper checks every imported pool's enabled and active features against the list that version supports.
+  - Each image build publishes that list as `tarn_<version>.zfs-features`, taken from OpenZFS's own `compatibility.d` list for its release; the image also carries its own copy in `/usr/share/tarn/zfs-features`.
+  - sysupdate installs it next to the rest of the version (`30-zfs-features.transfer`), into `/var/lib/tarn-zfs-features`, so it's covered by the same signed `SHA256SUMS`.
+  - If any feature is missing, the reboot is refused with the pool and features named, and the new version's UKI is marked bad (`+0-N`), so systemd-boot passes over it even after an unplanned reboot. A version installed by a release without this transfer has no list; the check is then skipped with a warning.
 - **Signed approvals:** both changes carry one. The admin signs a digest of `upgrade <version>` or `reboot` together with the host's current boot ID, so an approval can't be replayed after the next reboot. Versions are limited to `[A-Za-z0-9._-]`, because they become unit names.
 - **tarnctl commands:**
   - `tarnctl updates` shows what the host runs and what it can upgrade to.
@@ -165,7 +169,7 @@ Still to do:
 4. sysupdate, boot assessment and the health gate, plus the `update` CI job: done. CI builds 0.1.0, 0.2.0 and a 0.3.0 whose tarnd never starts, all signed with a throwaway GPG key, and serves them over HTTP to the VM. It checks two things:
    - 0.1.0 updates to 0.2.0, which is blessed (`tarn_0.2.0.efi`).
    - 0.3.0 takes over the old slot, fails its health check on its one trial boot, is marked bad (`tarn_0.3.0+0-1.efi`), and the host falls back to 0.2.0 and stays there.
-5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. Still open from this step: the ZFS feature check. The console status screen is done.
+5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. The ZFS feature check and the console status screen are done.
 6. Release signing keys and the published update channel: built, waiting on the keys. A `v*` tag builds the image in the `release` environment and signs it:
    - systemd-boot, the UKI and the verity signature with `IMAGE_SIGNING_KEY`;
    - `SHA256SUMS` with `UPDATE_SIGNING_KEY`.

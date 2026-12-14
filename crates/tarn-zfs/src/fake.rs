@@ -16,6 +16,7 @@ struct FakePool {
     vdev_type: Option<String>,
     devices: Vec<PathBuf>,
     spares: Vec<PathBuf>,
+    features: Vec<String>,
 }
 
 #[derive(Default)]
@@ -74,7 +75,15 @@ impl FakeZfs {
             vdev_type: None,
             devices,
             spares: Vec::new(),
+            features: Vec::new(),
         });
+    }
+
+    pub fn set_features(&self, pool: &str, features: &[&str]) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool) {
+            p.features = features.iter().map(|f| f.to_string()).collect();
+        }
     }
 
     pub fn set_health(&self, pool: &str, health: &str) {
@@ -228,6 +237,7 @@ impl Zfs for FakeZfs {
             vdev_type: req.vdev_type.clone(),
             devices: req.devices.clone(),
             spares: req.spares.clone(),
+            features: vec!["async_destroy".into(), "lz4_compress".into()],
         });
         st.datasets
             .insert(req.name.clone(), req.root_properties.clone());
@@ -319,6 +329,11 @@ impl Zfs for FakeZfs {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("scrub {pool}"))?;
         imported(&mut st, pool).map(drop)
+    }
+
+    fn features(&self, pool: &str) -> Result<Vec<String>> {
+        let mut st = self.state.lock().unwrap();
+        imported(&mut st, pool).map(|p| p.features.clone())
     }
 }
 
