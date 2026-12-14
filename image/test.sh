@@ -48,7 +48,7 @@ fi
     openssl x509 -req -in syslog.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
         -extfile syslog.ext -out syslog.pem 2>/dev/null
 )
-python3 image/syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/syslog.out" 6514 &
+python3 ./syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/syslog.out" 6514 &
 {
     sed -n '1,/^  hostname:/p' "$work/tarn.yaml"
     printf '  logging:\n    destinations:\n      - endpoint: "tls://10.0.2.2:6514"\n        format: rfc5424\n        ca: |\n'
@@ -63,7 +63,7 @@ for _ in $(seq 30); do
     sleep 2
 done
 grep -qa 'tarnd' "$work/syslog.out" || { echo "no logs reached the syslog receiver" >&2; exit 1; }
-echo "syslog messages received: $(python3 image/syslog-receiver.py check "$work/syslog.out")"
+echo "syslog messages received: $(python3 ./syslog-receiver.py check "$work/syslog.out")"
 
 monitor system_reset
 sleep 5
