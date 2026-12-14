@@ -129,6 +129,7 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         Step::WriteNetworkFile { file, content, .. } => s(sys.write_network_file(file, content)),
         Step::RemoveNetworkFile { file } => s(sys.remove_network_file(file)),
         Step::RestartNetwork => s(sys.restart_network()),
+        Step::SetSnapshotRetention { to, .. } => s(sys.set_snapshot_retention(to)),
     }
 }
 

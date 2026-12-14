@@ -591,3 +591,44 @@ host:
     assert_eq!(h.sys.restarts(), 2);
     assert!(h.plan("version: v1alpha1").is_noop());
 }
+
+#[test]
+fn snapshot_policies_follow_the_config_and_fewer_kept_needs_approval() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let with = |keep: &str| {
+        format!(
+            "{CREATE}  snapshotPolicies:\n    - {{ name: apps, datasets: [tank/apps], keep: {keep} }}\n"
+        )
+    };
+    let p = h.plan(&with("{ hourly: 48, daily: 14 }"));
+    assert_eq!(p.steps.len(), 1);
+    assert_eq!(
+        p.steps[0].to_string(),
+        "snapshots: tank/apps keeps 48 hourly, 14 daily"
+    );
+    assert!(!p.needs_approval());
+    h.apply(&with("{ hourly: 48, daily: 14 }"), None).unwrap();
+    assert!(h.plan(&with("{ hourly: 48, daily: 14 }")).is_noop());
+
+    let more = h.plan(&with("{ hourly: 72, daily: 14, weekly: 4 }"));
+    assert!(!more.needs_approval(), "keeping more destroys nothing");
+    let fewer = h.plan(&with("{ hourly: 24, daily: 14 }"));
+    assert!(fewer.needs_approval(), "keeping fewer destroys the oldest");
+    assert_eq!(
+        fewer.steps[0].to_string(),
+        "snapshots: tank/apps keeps 24 hourly, 14 daily (was 48 hourly, 14 daily)"
+    );
+    let dropped = h.plan(&with("{ daily: 14 }"));
+    assert!(
+        !dropped.needs_approval(),
+        "a kind no longer kept is left alone"
+    );
+
+    let none = h.plan(CREATE);
+    assert!(!none.needs_approval());
+    assert_eq!(
+        none.steps[0].to_string(),
+        "snapshots: tank/apps is no longer snapshotted; its snapshots stay"
+    );
+}

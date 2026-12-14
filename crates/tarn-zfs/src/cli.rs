@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CreatePool, Error, Importable, Pool, PropValue, Result, Scan, Zfs, parse_importable,
+    CreatePool, Error, Importable, Pool, PropValue, Result, Scan, Snapshot, Zfs, parse_importable,
     parse_scan, parse_status,
 };
 
@@ -355,6 +355,56 @@ impl<R: Runner> Zfs for CliZfs<R> {
         .map(drop)
     }
 
+    fn snapshots(&self, dataset: &str) -> Result<Vec<Snapshot>> {
+        let out = self.zfs(
+            Kind::Query,
+            vec![
+                s("list"),
+                s("-H"),
+                s("-p"),
+                s("-t"),
+                s("snapshot"),
+                s("-o"),
+                s("name,creation"),
+                s("-s"),
+                s("creation"),
+                s("-d"),
+                s("1"),
+                s(dataset),
+            ],
+        )?;
+        out.lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let bad = || Error::Parse {
+                    cmd: "zfs list -t snapshot".into(),
+                    detail: format!("bad line {l:?}"),
+                };
+                let (name, created) = l.split_once('\t').ok_or_else(bad)?;
+                Ok(Snapshot {
+                    name: name.to_string(),
+                    created: created.parse().map_err(|_| bad())?,
+                })
+            })
+            .collect()
+    }
+
+    fn snapshot(&self, name: &str) -> Result<()> {
+        self.zfs(
+            Kind::Change,
+            vec![s("snapshot"), s(crate::one_snapshot(name)?)],
+        )
+        .map(drop)
+    }
+
+    fn destroy_snapshot(&self, name: &str) -> Result<()> {
+        self.zfs(
+            Kind::Change,
+            vec![s("destroy"), s(crate::one_snapshot(name)?)],
+        )
+        .map(drop)
+    }
+
     fn scrub(&self, pool: &str) -> Result<()> {
         self.zpool(Kind::Change, vec![s("scrub"), s(pool)])
             .map(drop)
@@ -602,6 +652,44 @@ errors: No known data errors
         assert_eq!(
             (out.code, out.stdout.as_str(), out.stderr.as_str()),
             (Some(3), "out\n", "err\n")
+        );
+    }
+
+    #[test]
+    fn snapshots_are_the_datasets_own_oldest_first() {
+        let script = Script::new(vec![(0, "tank/a@x\t100\ntank/a@y\t200\n", "")]);
+        let snaps = CliZfs::new(&script).snapshots("tank/a").unwrap();
+        assert_eq!(
+            snaps[1],
+            Snapshot {
+                name: "tank/a@y".into(),
+                created: 200
+            }
+        );
+        assert_eq!(
+            script.calls.lock().unwrap()[0],
+            "zfs list -H -p -t snapshot -o name,creation -s creation -d 1 tank/a"
+        );
+    }
+
+    #[test]
+    fn destroys_only_single_snapshots() {
+        let script = Script::new(vec![(0, "", "")]);
+        let z = CliZfs::new(&script);
+        for bad in [
+            "tank/a",
+            "tank/a@",
+            "@x",
+            "tank/a@x%y",
+            "tank/a@x,y",
+            "tank/a@x@y",
+        ] {
+            assert!(z.destroy_snapshot(bad).is_err(), "{bad}");
+        }
+        z.destroy_snapshot("tank/a@tarn-hourly-1").unwrap();
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            ["zfs destroy tank/a@tarn-hourly-1"]
         );
     }
 }

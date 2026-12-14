@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tarn_config::Keep;
 use tarn_disks::Signature;
 
 pub use apply::{ApplyError, apply};
@@ -92,16 +93,30 @@ pub enum Step {
         file: String,
     },
     RestartNetwork,
+    #[serde(rename_all = "camelCase")]
+    SetSnapshotRetention {
+        from: BTreeMap<String, Keep>,
+        to: BTreeMap<String, Keep>,
+    },
 }
 
 impl Step {
-    /// Steps that write to disks which may hold data. Property changes are never
+    /// Steps that write to disks which may hold data, and keeping fewer
+    /// snapshots, which destroys the oldest. Property changes are never
     /// destructive because properties that can discard data are not accepted.
     pub fn destructive(&self) -> bool {
-        matches!(
-            self,
-            Step::WipeDisk { .. } | Step::CreatePool { .. } | Step::AddSpare { .. }
-        )
+        match self {
+            Step::WipeDisk { .. } | Step::CreatePool { .. } | Step::AddSpare { .. } => true,
+            Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
+                from.get(ds).is_some_and(|old| {
+                    old.kinds()
+                        .iter()
+                        .zip(new.kinds())
+                        .any(|((_, o), (_, n))| n > 0 && n < *o)
+                })
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -186,6 +201,20 @@ impl fmt::Display for Step {
             } => write!(f, "configure {interface}: {summary} ({file})"),
             Step::RemoveNetworkFile { file } => write!(f, "remove network file {file}"),
             Step::RestartNetwork => write!(f, "restart systemd-networkd to use the new settings"),
+            Step::SetSnapshotRetention { from, to } => {
+                let mut changes = Vec::new();
+                for (ds, keep) in to {
+                    match from.get(ds) {
+                        Some(old) if old == keep => {}
+                        Some(old) => changes.push(format!("{ds} keeps {keep} (was {old})")),
+                        None => changes.push(format!("{ds} keeps {keep}")),
+                    }
+                }
+                for ds in from.keys().filter(|d| !to.contains_key(*d)) {
+                    changes.push(format!("{ds} is no longer snapshotted; its snapshots stay"));
+                }
+                write!(f, "snapshots: {}", changes.join("; "))
+            }
         }
     }
 }

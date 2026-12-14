@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::{CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Vdev, Zfs};
+use crate::{
+    CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Snapshot, Vdev, Zfs,
+};
 
 #[derive(Debug, Clone)]
 struct FakePool {
@@ -24,6 +26,8 @@ struct FakePool {
 struct State {
     pools: Vec<FakePool>,
     datasets: BTreeMap<String, BTreeMap<String, String>>,
+    /// Snapshot names, with when each was taken.
+    snapshots: BTreeMap<String, u64>,
     next_guid: u64,
     calls: Vec<String>,
     fail: Option<String>,
@@ -86,6 +90,14 @@ impl FakeZfs {
         if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool) {
             p.features = features.iter().map(|f| f.to_string()).collect();
         }
+    }
+
+    pub fn add_snapshot(&self, name: &str, created: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .snapshots
+            .insert(name.to_string(), created);
     }
 
     pub fn set_scan(&self, pool: &str, scan: Option<Scan>) {
@@ -333,6 +345,52 @@ impl Zfs for FakeZfs {
             .ok_or_else(|| Error::NotFound(format!("dataset {dataset} does not exist")))?
             .insert(key.into(), value.into());
         Ok(())
+    }
+
+    fn snapshots(&self, dataset: &str) -> Result<Vec<Snapshot>> {
+        let st = self.state.lock().unwrap();
+        if !st.datasets.contains_key(dataset) {
+            return Err(Error::NotFound(format!("dataset {dataset} does not exist")));
+        }
+        let prefix = format!("{dataset}@");
+        let mut snaps: Vec<Snapshot> = st
+            .snapshots
+            .iter()
+            .filter(|(n, _)| n.starts_with(&prefix))
+            .map(|(n, c)| Snapshot {
+                name: n.clone(),
+                created: *c,
+            })
+            .collect();
+        snaps.sort_by_key(|s| s.created);
+        Ok(snaps)
+    }
+
+    /// Stamped with the real time.
+    fn snapshot(&self, name: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("snapshot {name}"))?;
+        let (dataset, _) = crate::one_snapshot(name)?
+            .split_once('@')
+            .unwrap_or_default();
+        if !st.datasets.contains_key(dataset) {
+            return Err(Error::NotFound(format!("dataset {dataset} does not exist")));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        st.snapshots.insert(name.to_string(), now);
+        Ok(())
+    }
+
+    fn destroy_snapshot(&self, name: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("destroy {name}"))?;
+        crate::one_snapshot(name)?;
+        st.snapshots
+            .remove(name)
+            .map(drop)
+            .ok_or_else(|| Error::NotFound(format!("snapshot {name} does not exist")))
     }
 
     /// Finishes at once, with no errors.

@@ -255,6 +255,46 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
             }
         }
     }
+
+    let mut policy_names = BTreeSet::new();
+    let mut covered: BTreeMap<&str, String> = BTreeMap::new();
+    for (i, sp) in cfg.storage.snapshot_policies.iter().enumerate() {
+        let p = format!("storage.snapshotPolicies[{i}]");
+        if sp.name.is_empty() {
+            e.push(&p, "name is empty");
+        } else if !policy_names.insert(sp.name.as_str()) {
+            e.push(&p, format!("duplicate snapshot policy {:?}", sp.name));
+        }
+        if sp.keep.kinds().iter().all(|(_, n)| *n == 0) {
+            e.push(
+                format!("{p}.keep"),
+                "keeps nothing; set at least one of hourly, daily, weekly, monthly",
+            );
+        }
+        if sp.datasets.is_empty() {
+            e.push(format!("{p}.datasets"), "no datasets");
+        }
+        for (j, ds) in sp.datasets.iter().enumerate() {
+            let dp = format!("{p}.datasets[{j}]");
+            if let Err(msg) = valid_dataset_name(ds) {
+                e.push(&dp, msg);
+                continue;
+            }
+            let pool = ds.split('/').next().unwrap_or(ds);
+            if !pool_names.contains(pool) {
+                e.push(
+                    &dp,
+                    format!("pool {pool:?} is not defined in storage.pools"),
+                );
+            }
+            if let Some(prev) = covered.insert(ds, dp.clone()) {
+                e.push(
+                    &dp,
+                    format!("{ds} is already in a snapshot policy at {prev}"),
+                );
+            }
+        }
+    }
 }
 
 fn validate_network(cfg: &Config, e: &mut Errs) {
@@ -587,5 +627,42 @@ host:
             &errors(&format!("version: v1alpha1\nhost: {{ hostname: {long} }}")),
             "not a valid hostname"
         ));
+    }
+
+    #[test]
+    fn snapshot_policy_rules() {
+        let e = errors(
+            r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "1" } ]
+  snapshotPolicies:
+    - { name: often, datasets: [tank/apps, other/x], keep: { hourly: 24 } }
+    - { name: often, datasets: [tank/apps], keep: {} }
+    - { name: none, datasets: [], keep: { daily: 7 } }
+"#,
+        );
+        assert!(has(&e, "pool \"other\" is not defined"), "{e:?}");
+        assert!(has(&e, "duplicate snapshot policy"), "{e:?}");
+        assert!(has(&e, "keeps nothing"), "{e:?}");
+        assert!(has(&e, "already in a snapshot policy"), "{e:?}");
+        assert!(has(&e, "no datasets"), "{e:?}");
+        assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    #[test]
+    fn snapshot_retention_is_by_dataset() {
+        let cfg: Config = serde_yaml_ng::from_str(
+            r#"
+version: v1alpha1
+storage:
+  snapshotPolicies:
+    - { name: apps, datasets: [tank/apps, tank/db], keep: { hourly: 48, daily: 14 } }
+"#,
+        )
+        .unwrap();
+        let r = cfg.storage.snapshot_retention();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r["tank/db"].to_string(), "48 hourly, 14 daily");
     }
 }

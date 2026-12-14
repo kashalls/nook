@@ -119,6 +119,8 @@ storage:
     - { name: tank, mode: create, layout: mirror, disks: [ { serial: TARN0 }, { serial: TARN1 } ] }
   datasets:
     - { name: tank/media, properties: { recordsize: 1M, compression: zstd } }
+  snapshotPolicies:
+    - { name: media, datasets: [tank/media], keep: { hourly: 2 } }
 YAML
     local hash
     hash=$(c plan -f "$work/tarn.yaml" | grep -o 'approve [0-9a-f]*' | awk '{print $2}')
