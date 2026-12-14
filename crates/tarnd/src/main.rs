@@ -101,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
         ),
         Backend::Fake => {
             tracing::warn!("using the fake backend: no real disks or pools are touched");
-            let approvals = tarn_api::pki::approval::Verifier::new(&ca, tarn_host::hostname())
+            let approvals = tarn_api::pki::approval::Verifier::following(&ca, tarn_host::hostname)
                 .context("client CA")?;
             Arc::new(Local::fake(approvals))
         }
@@ -134,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     let svc = Service {
         host: host.clone(),
         store,
-        hostname: tarn_host::hostname(),
+        hostname: None,
     };
     let metrics_task = tokio::spawn(tarnd::serve_metrics(
         metrics,

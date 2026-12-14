@@ -81,7 +81,7 @@ async fn start() -> Server {
     let svc = Service {
         host: host(state.path(), &pki.ca.cert),
         store: Arc::new(Store::open(state.path()).unwrap()),
-        hostname: "test-host".into(),
+        hostname: Some("test-host".into()),
     };
     let tls = tarn_api::server_tls(
         pki.server.cert.as_bytes(),

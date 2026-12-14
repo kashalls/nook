@@ -114,7 +114,7 @@ async fn setup() -> Env {
             .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
         ),
         store: Arc::new(Store::open(&state).unwrap()),
-        hostname: "cli-test".into(),
+        hostname: Some("cli-test".into()),
     };
     let tls = tarn_api::server_tls(
         &read(&pki.join("server.pem")),
