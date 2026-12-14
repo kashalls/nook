@@ -5,7 +5,7 @@ Tarn's image is built with mkosi from Debian packages. This plan moves the whole
 We gain three things:
 
 - **Rebuildable from source.** Anyone can rebuild a release, toolchain included, and get the same bytes we published.
-- **Our own kernel.** It lets us sign the ZFS module with our own key, which is what enforcing Secure Boot needs. Under Secure Boot, Debian's kernel only loads modules signed by Debian or by a MOK key.
+- **Our own kernel.** It lets us sign the ZFS module with our own key, which is what booting with Secure Boot on needs. Under Secure Boot, Debian's kernel only loads modules signed by Debian or by a MOK key.
 - **Only what Tarn needs.** Every package in the image is one we chose, with the build options we chose.
 
 Talos takes the same path: its toolchain is bootstrapped with StageX ([siderolabs/toolchain](https://github.com/siderolabs/toolchain)), and it builds its own systemd, cryptsetup, ZFS and sd-boot packages on top ([siderolabs/pkgs](https://github.com/siderolabs/pkgs)).
@@ -74,7 +74,7 @@ Signing and reproducibility pull against each other:
 3. **Image:** assembly, then the existing boot test (`image/test.sh`) against the StageX image, alongside the Debian one.
 4. **Updates:** the existing A/B update and rollback test (`image/update-test.sh`) passes on the StageX image.
 5. **Switch:** releases ship the StageX image. mkosi and the Debian configuration are removed.
-6. **Secure Boot:** enforce it. The firmware trusts our key, and the kernel only loads modules we signed.
+6. **Secure Boot:** opt-in, and tested both ways. Every build is signed and boots with Secure Boot off; a user who wants it trusts our key in their firmware and turns it on. Either way, the kernel only loads modules we signed.
 
 ## Limits
 
