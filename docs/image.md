@@ -1,31 +1,29 @@
-# The Tarn host image: what we need
+# The Tarn host image
 
-This is the image's original design. After v0.2.0 the image is built on StageX rather than with mkosi on Debian: see [stagex.md](stagex.md). The layout, signing, updates and rollback described here are unchanged.
+The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs on any Linux host with ZFS, under the systemd units in `dist/systemd`. This document describes the image that makes it an installable, immutable, self-updating OS. How the image is built, package by package, is in [stagex.md](stagex.md).
 
-The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs today on any Linux host with ZFS, under the systemd units in `dist/systemd`. This document lists what it takes to turn that into an installable, immutable, self-updating image, and proposes answers to the design doc's open questions on build system, ZFS distribution and init.
+## In one paragraph
 
-## Proposal in one paragraph
-
-Build the image with **mkosi** on **Debian trixie**, boot it with **systemd-boot** and a signed **UKI**, keep `/usr` on a **dm-verity** partition with an A/B pair, update with **systemd-sysupdate** and roll back with **automatic boot assessment**. Use **systemd** as init, since the daemons already depend on it (credentials, sysusers, sandboxing). Build **ZFS from OpenZFS source against the image's own kernel** in the image build and bake it into the signed `/usr`, so the kernel and module can only ever ship together. ParticleOS (systemd's own mkosi-built immutable OS) is the closest existing reference for this exact stack.
+The image is built from source on **StageX**, with **our own kernel** and **OpenZFS built against it** into a signed, read-only `/usr`, so the kernel and module only ever ship together. It boots with **systemd-boot** and a signed **UKI**, keeps `/usr` on a **dm-verity** partition with an A/B pair, updates with **systemd-sysupdate** and rolls back with **automatic boot assessment**. **systemd** is init, since the daemons already depend on it (credentials, sysusers, sandboxing). ParticleOS, systemd's own immutable OS, is the closest reference for this stack.
 
 ## Decisions
 
-### Build system: mkosi
+### Build: StageX
 
-- mkosi builds Debian, Ubuntu, Fedora, Arch and others. It produces `disk` (GPT through systemd-repart), `uki`, `sysext`, `esp` and `oci` outputs. It handles verity, Secure Boot signing and UKIs, and boots the result with `mkosi vm`. The latest release is v27.1. A `setup-mkosi` GitHub Action exists, and mkosi builds unprivileged in a user namespace, so it fits the public runners.
-- ParticleOS builds with mkosi on Arch, Fedora, Debian or Ubuntu. It uses signed dm-verity, UKIs, Secure Boot with the user's own keys (`mkosi genkey`) and sysupdate. We can copy its layout rather than invent one.
+- StageX is bootstrapped from a tiny seed and reproducible, and every package is an OCI layer built from a Containerfile. Tarn's packages and the image are built the same way, with Docker Bake, on the public runners.
+- We build the kernel, systemd, OpenZFS, the NFS server and a few libraries ourselves, with the options Tarn needs; everything else comes from StageX. [stagex.md](stagex.md) lists which.
 - Rejected:
   - Talos's tooling: an upstream we don't control. Its ZFS is a system extension tied to Talos versions.
-  - Buildroot: the most work, and every package would be ours to maintain.
+  - Buildroot: every package would be ours to maintain, with no reproducible toolchain underneath.
 
-### Base distribution: Debian trixie
+### Kernel: our own
 
-- Debian ships ZFS only as DKMS source in `contrib` (`zfs-dkms` 2.3.9 in trixie). Ubuntu ships prebuilt modules; Canonical's 2016 legal review concluded that this is allowed. We don't want to depend on either distribution's module: see ZFS below.
-- Debian gives us a stable kernel, systemd, containerd and Samba/NFS userland on a long support cycle, without needing anyone's prebuilt ZFS. Ubuntu is the fallback if we decide to rely on a prebuilt module after all.
+- A distribution kernel under Secure Boot only loads modules its vendor signed, so the ZFS module would need the vendor's key or a shim MOK enrolled at every console. Our kernel signs every module with our own key and refuses any module without a signature it trusts, Secure Boot or not.
+- The config is StageX's server config plus `stagex/packages/linux/tarn.config`: module signing, lockdown, and the hardening Talos uses.
 
 ### ZFS: build it ourselves, bake it into `/usr`
 
-- Build the latest OpenZFS release (currently 2.4.5, which supports Linux 4.18 to 7.3) in mkosi's build stage, against the exact kernel headers of the image, and install the module and utilities into `/usr`. They are covered by the same verity hash and signature as the rest of the OS, and no DKMS build ever runs on the host.
+- OpenZFS 2.4.5 (which supports Linux 4.18 to 7.3) has its modules built in the kernel's package, in the same step, and signed with the same key; its tools and libraries are a package of their own. The modules and tools are covered by the same verity hash and signature as the rest of the OS, and nothing is compiled on the host.
 - This is what Talos does with its ZFS extension: extensions are baked into the boot image at install or upgrade time, never added on a running node. It removes the runtime module loading and version matching a sysext would need, and a kernel/ZFS mismatch can't exist.
 - The CDDL module and the GPL kernel stay separate files built from their own sources; we distribute both, as Ubuntu does. The design doc's more conservative "separate extension" route is still possible later, but it would only change how the files are packaged, not the license question.
 - The data pools are never on the boot device, so ZFS isn't needed in the initrd; it only has to load before `tarn-helper` starts.
@@ -72,12 +70,11 @@ Following the Discoverable Partitions Specification, so systemd finds everything
 | Partition | Contents | Created |
 | --- | --- | --- |
 | ESP | systemd-boot, UKIs (kernel, initrd, command line with the `usr` root hash), first-boot credentials | at install |
-| `usr` A / B | the OS: kernel modules, systemd, containerd, Tarn binaries, read-only | A at install, B by repart on first boot |
-| `usr-verity` A / B, `usr-verity-sig` A / B | dm-verity hashes and their signature | with each `usr` |
-| `var` | `/var/lib/tarn` (config generations), `/var/lib/containerd`, logs | repart on first boot, grown to fill the disk |
-| root | tmpfs, populated from `/usr` | every boot |
+| `usr` A / B | the OS: kernel and modules, ZFS, systemd, the NFS server, Tarn's binaries; erofs, read-only, 2G | A at install, B by repart on first boot |
+| `usr-verity` A / B, `usr-verity-sig` A / B | dm-verity hashes (64M) and their signature (16K) | with each `usr` |
+| root | ext4: `/etc` and `/var`, so config generations, the ZFS cache file and logs; wiped by a factory reset | repart in the initrd on first boot, grown to fill the disk |
 
-This maps the design doc's `STATE` and `EPHEMERAL` onto a single `var`. Splitting them back out is one more repart file if we want `EPHEMERAL` to be wipeable on its own.
+This maps the design doc's `STATE` and `EPHEMERAL` onto the one root partition. Splitting them out is one more repart file if we want `EPHEMERAL` to be wipeable on its own.
 
 ## Boot health gate
 
@@ -119,10 +116,9 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 | Update key (OpenPGP, ed25519) | `UPDATE_SIGNING_KEY` | `image/keys/tarn-updates.asc` | `SHA256SUMS` of each release | systemd-sysupdate, through the keyring baked into every image |
 | Module key (RSA 4096, X.509) | `MODULE_SIGNING_KEY` | `image/keys/tarn-module.crt` | every kernel module a release ships | the kernel, which loads no module without a signature it trusts |
 
-- One X.509 key serves both Secure Boot and verity, as mkosi's defaults do. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
+- One X.509 key serves Secure Boot, verity and the PCR policy. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
 - None of them can be keyless like the CLI's Sigstore signing: firmware, sysupdate and the kernel need a long-lived key. They live in the secrets of the `release` environment, which only tag builds can use, with an offline backup. `image/keys/generate.sh` makes the image and update keys, and `image/keys/generate-module-key.sh` the module key.
 - Users enroll the Secure Boot key themselves, or run with Secure Boot off. Getting a Microsoft-signed shim is out of reach for now.
-- Hosts installed with v0.2.0 or earlier should stay with Secure Boot off. Their systemd (257) sealed the credentials to PCR 7, the Secure Boot state, as well as to the signed PCR 11 values, and updates don't seal them again. Turning Secure Boot on changes PCR 7, so the TPM no longer unseals them, and tarnd and tarn-helper don't start until the host is provisioned again. Hosts installed later seal to the signed PCR 11 values alone, which Secure Boot doesn't change.
 - As with ParticleOS, a user can rebuild and sign with their own keys.
 
 ## API work
@@ -132,7 +128,7 @@ Built in step 5:
 - **RPCs:** `Updates` (read role), `Upgrade` and `Reboot` (admin role).
   - `Updates` reports the running version, the newest version offered, the installed versions, this boot's ID and the state of the last upgrade.
 - **The helper runs the upgrade through systemd.**
-  - It checks what is installed and offered with `systemd-sysupdate --offline list` and `check-new`, each in a transient unit (`systemd-run --wait --pipe`). Its own sandbox has no network.
+  - It checks what is installed and offered with `systemd-sysupdate --offline list` and `check-new`, each in a transient oneshot unit, since its own sandbox has no network. The output comes back through files in `/run/tarn`, because the image has no D-Bus broker for `systemd-run --pipe`.
   - It installs by starting `tarn-update@<version>.service`, which requires `boot-complete.target`, so a host only updates from a boot that passes its health check.
   - It reboots with `systemctl reboot`.
 - **ZFS feature check:** a pool with a feature enabled that an older OpenZFS doesn't know can't be imported by it, and `zpool upgrade` can't be undone. So before rebooting into a newer installed version, the helper checks every imported pool's enabled and active features against the list that version supports.
@@ -159,58 +155,34 @@ Its symbols are all in the Linux console's built-in font.
 
 It runs as `tarn` and gets only the server certificate, not its key. The kernel log also goes to the screen, and the next redraw clears it. systemd's status and the journal stay on the serial console.
 
-Still to do:
-
-- The ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. It needs each release to publish its supported feature list.
-
 ## CI
 
-- **`image` job:**
-  - builds with mkosi on `ubuntu-26.04`;
-  - boots the image in QEMU with two extra virtual disks;
-  - uses `tarnctl` from outside to create a mirror on them and a dataset;
-  - reboots, and checks that the pool comes back.
-- **`update` job:**
-  - builds two versions;
-  - updates from the first to the second;
-  - checks that the boot was blessed;
-  - then boots a deliberately broken third version and checks that the host falls back to the second.
-- **Releases** attach these to the GitHub release, which is the `url-file` source for sysupdate:
+- **`stagex` workflow:**
+  - checks every StageX image is pinned by digest, and builds each package;
+  - builds the image with throwaway keys and checks that systemd-boot and the UKI verify against them;
+  - boots it in QEMU with an emulated TPM and two extra virtual disks, prepares its PKI with `tarnctl image prepare`, and checks the credentials were sealed and the plain key is gone;
+  - drives it from outside with `tarnctl`: a mirror, a dataset, and the pool coming back after a hard reset;
+  - builds three versions, updates the first to the second with `tarnctl upgrade --reboot`, checks the boot was blessed, an NFS share kept its file and the new version's first boot had no failures, then installs a third whose tarnd never starts and checks the host falls back to the second.
+- **Releases:** a `v*` tag builds the image in the `release` environment, without the build cache, since BuildKit doesn't key it on secrets. It signs with the three keys above, refuses keys that don't match the public halves in `image/keys/`, attests build provenance, and attaches to the GitHub release, which is sysupdate's `url-file` source:
   - the disk image;
-  - the sysupdate artifacts (the `usr`, verity and signature partition images, and the UKI);
+  - the sysupdate artifacts: the `usr`, verity and signature partition images, the UKI and the ZFS feature list;
   - `SHA256SUMS` and `SHA256SUMS.gpg`.
-  - **Spike finding:** systemd's download code tells curl to follow redirects, over HTTP and HTTPS only. That holds in v257 (trixie) and on main, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
-- x86_64 first; aarch64 after the first image boots.
+- systemd's download code tells curl to follow redirects, over HTTP and HTTPS only, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
+- x86_64 only: StageX builds amd64 only.
 
-## Order of work
+## Still to do
 
-1. Spike (`image/`): done. A mkosi image of Debian trixie with OpenZFS 2.4.5 built from source into `/usr` boots in QEMU in CI in about 7 seconds. Driven from outside with `tarnctl`, it creates a signed mirror and dataset, and the pool comes back after a hard reset. Lessons:
-   - build with mkosi's Fedora tools tree;
-   - point OpenZFS at the kernel's `source` and `build` trees separately, as Debian's DKMS packaging does;
-   - set `systemd.firstboot=off` and mask the gettys.
-2. Disk layout with verity and repart, and the `image` CI job: done. The build makes the ESP and a signed, verity-protected erofs `/usr` in slot A, labelled with the image version; the UKI pins it with `usrhash=`. On first boot, `systemd-repart` in the initrd adds an empty slot B and the root partition. `/etc` starts empty: the packages' `/etc` is kept as `/usr/share/factory/etc`, tmpfiles links back what the host needs, and presets enable only Tarn's units. CI checks the layout from outside after a clean power-off.
-3. Provisioning, `tarnctl image prepare`: done. CI prepares the image, boots it with an emulated TPM (swtpm), and checks three things: all three files were sealed with `host+tpm2`, the second boot comes up from the sealed credentials, and the plain server key appears nowhere on the boot disk afterwards.
-4. sysupdate, boot assessment and the health gate, plus the `update` CI job: done. CI builds 0.1.0, 0.2.0 and a 0.3.0 whose tarnd never starts, all signed with a throwaway GPG key, and serves them over HTTP to the VM. It checks two things:
-   - 0.1.0 updates to 0.2.0, which is blessed (`tarn_0.2.0.efi`).
-   - 0.3.0 takes over the old slot, fails its health check on its one trial boot, is marked bad (`tarn_0.3.0+0-1.efi`), and the host falls back to 0.2.0 and stays there.
-5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. The ZFS feature check and the console status screen are done.
-6. Release signing keys and the published update channel: built, waiting on the keys. A `v*` tag builds the image in the `release` environment and signs it:
-   - systemd-boot, the UKI and the verity signature with `IMAGE_SIGNING_KEY`;
-   - `SHA256SUMS` with `UPDATE_SIGNING_KEY`.
-   It refuses keys that don't match the public halves committed in `image/keys/`, attests build provenance, and attaches everything to the GitHub release. sysupdate fetches updates from `releases/latest/download/` there. `image/keys/generate.sh` makes the keys. The image CI job checks that systemd-boot and the UKI verify against the key that signed them.
-   - **Secure Boot is signed but not enforced.** Under Secure Boot, Debian's kernel locks down and loads only modules signed by its own built-in keys or by MOK keys added through shim; keys in the UEFI db don't count. So an enrolled db key would stop the ZFS module loading. Enforcing it needs one of:
-     - building our own kernel with our module-signing key, as Talos does;
-     - shipping shim and enrolling a MOK, which needs someone at the console of every host.
+- **Secure Boot on.** Every build is signed and boots with Secure Boot off. A user who wants it trusts our key in their firmware and turns it on, but no test boots that way yet.
+- **The first signed release**, which needs the three release keys in the `release` environment.
 
 ## Sources
 
-- mkosi: https://github.com/systemd/mkosi, https://github.com/systemd/mkosi/blob/main/mkosi/resources/man/mkosi.1.md, https://github.com/systemd/mkosi/releases
+- StageX: https://stagex.tools/
 - ParticleOS: https://github.com/systemd/particleos
 - systemd-sysupdate: https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html, https://www.freedesktop.org/software/systemd/man/latest/sysupdate.d.html
 - Boot assessment: https://systemd.io/AUTOMATIC_BOOT_ASSESSMENT/
 - systemd-repart: https://www.freedesktop.org/software/systemd/man/latest/systemd-repart.html
 - Discoverable partitions: https://uapi-group.org/specifications/specs/discoverable_partitions_specification/
 - OpenZFS releases: https://github.com/openzfs/zfs/releases
-- Debian ZFS: https://openzfs.github.io/openzfs-docs/Getting%20Started/Debian/index.html, https://packages.debian.org/trixie/zfs-dkms
 - Canonical on ZFS licensing: https://ubuntu.com/blog/zfs-licensing-and-linux
 - Talos extensions: https://github.com/siderolabs/extensions, https://docs.siderolabs.com/talos/ (v1.14 system extensions)

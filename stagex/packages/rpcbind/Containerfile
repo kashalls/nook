@@ -1,5 +1,5 @@
-# The RPC port mapper NFSv3 needs. It drops to _rpc, as on Debian; the image's
-# sysusers create that user.
+# The RPC port mapper NFSv3 needs. It drops to _rpc, which the image's sysusers
+# create.
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-bsd-compat-headers . /
 COPY --from=stagex/core-pkgconf . /

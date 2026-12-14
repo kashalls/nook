@@ -487,10 +487,10 @@ mod tests {
 
     #[test]
     fn image_version_comes_from_os_release() {
-        let os = "ID=debian\nIMAGE_ID=\"tarn\"\nIMAGE_VERSION=\"0.2.0\"\n";
+        let os = "ID=tarn\nIMAGE_ID=\"tarn\"\nIMAGE_VERSION=\"0.2.0\"\n";
         assert_eq!(image_version(os).as_deref(), Some("0.2.0"));
         assert_eq!(image_version("IMAGE_VERSION=1\n").as_deref(), Some("1"));
-        assert_eq!(image_version("ID=debian\n"), None);
+        assert_eq!(image_version("ID=tarn\n"), None);
     }
 
     #[test]
@@ -515,7 +515,7 @@ mod tests {
     fn updates_come_from_sysupdate_and_systemctl() {
         let dir = tempfile::tempdir().unwrap();
         let os_release = dir.path().join("os-release");
-        std::fs::write(&os_release, "ID=debian\nIMAGE_VERSION=\"0.1.0\"\n").unwrap();
+        std::fs::write(&os_release, "ID=tarn\nIMAGE_VERSION=\"0.1.0\"\n").unwrap();
         let boot_id = dir.path().join("boot_id");
         std::fs::write(&boot_id, "abc\n").unwrap();
         let script = Arc::new(Script::default());

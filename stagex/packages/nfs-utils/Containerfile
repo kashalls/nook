@@ -57,8 +57,8 @@ RUN --network=none <<-EOF
 	grep -qx 'ExecStop=/usr/sbin/rpc.nfsd 0' /rootfs/usr/lib/systemd/system/nfs-server.service
 	install -m 0644 /src/60-nfs.rules /rootfs/usr/lib/udev/rules.d/60-nfs.rules
 	mkdir -p /rootfs/etc/nfs.conf.d
-	# As on Debian: no RDMA listener, which the kernel lacks, and an empty
-	# /etc/exports, since Tarn writes to /etc/exports.d.
+	# No RDMA listener, which the kernel lacks, and an empty /etc/exports,
+	# since Tarn writes to /etc/exports.d.
 	sed -e 's/^rdma=y/# rdma=n/' -e 's/^rdma-port=/# rdma-port=/' nfs.conf >/rootfs/etc/nfs.conf
 	install -m 0644 support/nfsidmap/idmapd.conf /rootfs/etc/idmapd.conf
 	: >/rootfs/etc/exports
