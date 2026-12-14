@@ -1,0 +1,150 @@
+groups:
+  - name: tarn
+    rules:
+      - alert: TarnDown
+        expr: up{job="tarn"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} has not answered a metrics scrape for 5 minutes"
+
+      - alert: TarnCollectorFailing
+        expr: tarn_collector_error == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} can't read {{ $labels.source }}, so its metrics are incomplete"
+
+      - alert: TarnPoolUnhealthy
+        expr: tarn_pool_info{health!="ONLINE"}
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} is {{ $labels.health }}"
+
+      - alert: TarnDeviceUnhealthy
+        expr: tarn_vdev_healthy == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.vdev }} in pool {{ $labels.pool }} on {{ $labels.instance }} is {{ $labels.state }}"
+
+      - alert: TarnDeviceErrors
+        expr: increase(tarn_vdev_errors[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.vdev }} in pool {{ $labels.pool }} on {{ $labels.instance }} has new {{ $labels.type }} errors"
+
+      # A spare has taken over from a failed disk and none is left for the next.
+      - alert: TarnPoolNoHotSpare
+        expr: >
+          tarn_pool_spares_available == 0
+          and on (instance, pool)
+          (count by (instance, pool) (tarn_vdev_healthy{state="INUSE"}) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} is using its last hot spare"
+
+      # tarn-helper scrubs every 30 days; this allows for a long scrub.
+      - alert: TarnScrubOverdue
+        expr: >
+          time() - tarn_pool_last_scrub_end_timestamp_seconds > 40 * 86400
+          unless on (instance, pool) tarn_pool_read_only == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} hasn't finished a scrub in 40 days"
+
+      - alert: TarnScanFoundErrors
+        expr: tarn_pool_scan_errors > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The last {{ $labels.function }} of pool {{ $labels.pool }} on {{ $labels.instance }} found errors"
+
+      - alert: TarnPoolAlmostFull
+        expr: (tarn_pool_allocated_bytes / tarn_pool_size_bytes > 0.8) <= 0.9
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} is over 80% full"
+
+      - alert: TarnPoolFull
+        expr: tarn_pool_allocated_bytes / tarn_pool_size_bytes > 0.9
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} is over 90% full"
+
+      - alert: TarnDiskSmartFailing
+        expr: tarn_disk_smart_passed == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk {{ $labels.disk }} on {{ $labels.instance }} reports that it is failing"
+
+      # 197 pending and 198 offline uncorrectable: sectors that couldn't be read.
+      - alert: TarnDiskUnreadableSectors
+        expr: tarn_disk_ata_attribute_raw{id=~"197|198"} > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.disk }} on {{ $labels.instance }} has {{ $value }} {{ $labels.name }}"
+
+      # 5 reallocated, 187 reported uncorrectable, 188 command timeouts and
+      # 199 interface CRC errors, which usually means a cable.
+      - alert: TarnDiskErrorsGrowing
+        expr: increase(tarn_disk_ata_attribute_raw{id=~"5|187|188|199"}[1d]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.disk }} on {{ $labels.instance }}: {{ $labels.name }} went up in the last day"
+
+      - alert: TarnNvmeCriticalWarning
+        expr: tarn_disk_nvme_critical_warning > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "NVMe drive {{ $labels.disk }} on {{ $labels.instance }} raised critical warning {{ $value }}"
+
+      - alert: TarnNvmeWornOut
+        expr: tarn_disk_nvme_percentage_used >= 90
+        labels:
+          severity: warning
+        annotations:
+          summary: "NVMe drive {{ $labels.disk }} on {{ $labels.instance }} has used {{ $value }}% of its rated endurance"
+
+      - alert: TarnNvmeSpareLow
+        expr: tarn_disk_nvme_available_spare_percent < 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "NVMe drive {{ $labels.disk }} on {{ $labels.instance }} has {{ $value }}% of its spare capacity left"
+
+      - alert: TarnNvmeMediaErrors
+        expr: increase(tarn_disk_nvme_media_errors[1d]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "NVMe drive {{ $labels.disk }} on {{ $labels.instance }} had media errors in the last day"
+
+      # Hard disks are usually rated to 60C and NVMe drives throttle around 70C.
+      - alert: TarnDiskHot
+        expr: >
+          tarn_disk_temperature_celsius{disk!~"nvme.+"} > 55
+          or tarn_disk_temperature_celsius{disk=~"nvme.+"} > 70
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.disk }} on {{ $labels.instance }} is at {{ $value }}C"

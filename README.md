@@ -88,6 +88,8 @@ A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or lat
     - targets: ["nas.lan:9273"]
 ```
 
+[`dist/prometheus/tarn-rules.yaml`](dist/prometheus/tarn-rules.yaml) has alert rules for that job: the host or a collector failing, a pool not ONLINE, a device faulted or gaining errors, the last hot spare in use, a scrub older than 40 days or that found errors, a pool over 80% and 90% full, and disks that fail SMART, have unreadable sectors, gain reallocations or CRC errors, run hot, or for NVMe raise a critical warning, wear out or run low on spare. They assume the job is named `tarn`. `promtool test rules dist/prometheus/tarn-rules.test.yaml` checks them.
+
 `tarnctl apply` exits with 2 when the plan is blocked and 3 when it needs approval.
 
 ## Run it on a host
