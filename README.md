@@ -14,7 +14,7 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarn-plan` | Observes the host, plans the changes a config needs, and applies them under the safety rules below. |
 | `tarn-api` | The gRPC API (`proto/tarn/v1alpha1/tarn.proto`), mTLS helpers and a small PKI. |
 | `tarn-host` | The privileged operations behind one interface, and the Unix-socket protocol between `tarnd` and `tarn-helper`. |
-| `tarn-helper` | The root half: reads disks and drives ZFS, reachable only over a local socket. No network listener, no TLS. Scrubs each pool 30 days after its last scrub, and after a resilver. |
+| `tarn-helper` | The root half: reads disks and drives ZFS, reachable only over a local socket. No network listener, no TLS. Scrubs each pool 30 days after its last scrub, and after a resilver. Powers the host off cleanly when its power button is pressed. |
 | `tarnd` | The unprivileged half: the API over mutual TLS, Prometheus metrics and the event stream, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 

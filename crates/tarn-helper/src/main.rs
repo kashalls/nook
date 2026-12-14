@@ -2,6 +2,9 @@
 //! the fixed requests of the `tarn-host` protocol on a Unix socket. It has no
 //! network listener and no TLS; `tarnd` does that, unprivileged.
 
+#[cfg(target_os = "linux")]
+mod acpi;
+
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, DirBuilder, Permissions};
@@ -113,6 +116,33 @@ mod unix {
         result
     }
 
+    /// Power off cleanly whenever a power button is pressed.
+    #[cfg(target_os = "linux")]
+    fn power_button() {
+        let button = match crate::acpi::Listener::open() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("not watching the power button: {e}");
+                return;
+            }
+        };
+        loop {
+            if let Err(e) = button.wait() {
+                tracing::warn!("stopped watching the power button: {e}");
+                return;
+            }
+            tracing::info!("power button pressed: powering off");
+            match std::process::Command::new("systemctl")
+                .args(["poweroff", "--no-block"])
+                .status()
+            {
+                Ok(s) if s.success() => {}
+                Ok(s) => tracing::warn!("systemctl poweroff: {s}"),
+                Err(e) => tracing::warn!("systemctl poweroff: {e}"),
+            }
+        }
+    }
+
     pub fn main() -> anyhow::Result<()> {
         tracing_subscriber::fmt()
             .with_env_filter(
@@ -168,6 +198,8 @@ mod unix {
                         std::thread::sleep(SNAPSHOT_CHECK);
                     }
                 });
+                #[cfg(target_os = "linux")]
+                std::thread::spawn(power_button);
                 let inv: Arc<dyn Inventory> =
                     Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root));
                 let smart = Arc::new(Smart::system());
