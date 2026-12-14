@@ -24,6 +24,7 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | libcryptsetup (and device-mapper from lvm2, with its udev rules) | **Ours.** systemd-veritysetup needs it. |
 | libtirpc | **Ours.** OpenZFS, rpcbind and nfs-utils need it on musl, with its RPC database, since musl has none. |
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
+| smartmontools | **Ours.** Only `smartctl`, linked statically, since it is C++ and the image has no C++ runtime. |
 | nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions, the client's `nfsidmap` or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
 
 D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as root, so they talk to systemd over its private socket.
@@ -84,7 +85,7 @@ Signing and reproducibility pull against each other:
 ## Steps
 
 1. **Binaries:** the x86_64 Linux binaries are built in `pallet-rust`, and CI checks that two builds match. Done in the first PR.
-2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel, OpenZFS, and the NFS server. Each one is built and checked in CI.
+2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel, OpenZFS, the NFS server and smartctl. Each one is built and checked in CI.
 3. **Image:** assembly, then the existing boot test (`image/test.sh`) against the StageX image, alongside the Debian one.
 4. **Updates:** the existing A/B update and rollback test (`image/update-test.sh`) passes on the StageX image.
 5. **Switch:** releases ship the StageX image. mkosi and the Debian configuration are removed.

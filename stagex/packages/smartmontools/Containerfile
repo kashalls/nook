@@ -1,0 +1,21 @@
+# smartctl, which tarn-helper runs for disk health. It is linked statically:
+# it is C++, and the image carries no C++ runtime. Its drive database is the
+# one built in; smartd and the database updater are left out.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-linux-headers . /
+ADD --checksum=sha256:690b83ca331378da9ea0d9d61008c4b22dde391387b9bbad7f29387f2595f76e \
+    https://github.com/smartmontools/smartmontools/releases/download/RELEASE_7_5/smartmontools-7.5.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf smartmontools-7.5.tar.gz
+WORKDIR /src/smartmontools-7.5
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --sysconfdir=/etc \
+		--with-libcap-ng=no --with-libsystemd=no --with-systemdsystemunitdir=no \
+		--with-drivedbdir=no --with-update-smart-drivedb=no \
+		LDFLAGS=-static
+	make -j "$(nproc)" smartctl
+	install -D -m 0755 smartctl /rootfs/usr/sbin/smartctl
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /
