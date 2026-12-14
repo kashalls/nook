@@ -49,7 +49,7 @@ PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
     --output="$root/efi/EFI/Linux/tarn_$v.efi"
 cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn_$v.efi"
 
-systemd-repart --offline=yes --root="$root" --definitions=/defs \
+systemd-repart --offline=yes --dry-run=no --root="$root" --definitions=/defs \
     --private-key="$key" --certificate="$cert" "/out/tarn_$v.raw"
 
 xz -T0 /out/*.raw
