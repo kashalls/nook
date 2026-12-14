@@ -1,6 +1,7 @@
-# The NFS server and its helpers. The patches are Alpine's: musl's
+# The NFS server and its helpers. The musl patches are Alpine's: musl's
 # getservbyport always answers, which would keep statd from ever choosing a
-# port, and musl has no stat64 for the bundled rpcgen.
+# port, and musl has no stat64 for the bundled rpcgen. nfsdcld-retry-pause.patch
+# is ours: nfsdcld retries a failed pipe read without pausing.
 #
 # Left out: Kerberos (gss); blkmapd; junctions, which need libxml2; the client's
 # nfsidmap, which needs keyutils; and nfsdctl, which needs readline and which
@@ -17,7 +18,7 @@ COPY --from=tarn/libtirpc . /
 COPY --from=tarn/systemd . /
 ADD --checksum=sha256:a54163d8dd589fc87048c6029011bda101a580c27770a377558be2422a976afb \
     https://mirrors.edge.kernel.org/pub/linux/utils/nfs-utils/3.2.1/nfs-utils-3.2.1.tar.xz /src/
-COPY musl-getservbyport.patch musl-stat64.patch /src/
+COPY musl-getservbyport.patch musl-stat64.patch nfsdcld-retry-pause.patch /src/
 WORKDIR /src
 RUN tar -xJf nfs-utils-3.2.1.tar.xz
 WORKDIR /src/nfs-utils-3.2.1
@@ -25,6 +26,7 @@ RUN --network=none <<-EOF
 	set -eux
 	patch -p1 < /src/musl-getservbyport.patch
 	patch -p1 < /src/musl-stat64.patch
+	patch -p1 < /src/nfsdcld-retry-pause.patch
 	# The bundled rpcgen runs cpp on .x files; the pallet has only clang.
 	printf '#!/bin/sh\nexec clang -E -x c "$@"\n' >/usr/bin/cpp
 	chmod +x /usr/bin/cpp
@@ -45,6 +47,11 @@ RUN --network=none <<-EOF
 	# waiting for the other generators when one crashes, so the boot then
 	# misses units like the root and /usr mounts.
 	rm /rootfs/usr/lib/systemd/system-generators/nfsroot-generator
+	# nfsdctl isn't built, so start and stop nfsd with rpc.nfsd directly.
+	sed -i -e 's|^ExecStart=.*|ExecStart=/usr/sbin/rpc.nfsd|' -e 's|^ExecStop=.*|ExecStop=/usr/sbin/rpc.nfsd 0|' \
+		/rootfs/usr/lib/systemd/system/nfs-server.service
+	grep -qx 'ExecStart=/usr/sbin/rpc.nfsd' /rootfs/usr/lib/systemd/system/nfs-server.service
+	grep -qx 'ExecStop=/usr/sbin/rpc.nfsd 0' /rootfs/usr/lib/systemd/system/nfs-server.service
 	mkdir -p /rootfs/etc/nfs.conf.d
 	# As on Debian: no RDMA listener, which the kernel lacks, and an empty
 	# /etc/exports, since Tarn writes to /etc/exports.d.

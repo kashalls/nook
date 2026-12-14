@@ -1,0 +1,12 @@
+--- a/utils/nfsdcld/nfsdcld.c
++++ b/utils/nfsdcld/nfsdcld.c
+@@ -753,6 +753,9 @@
+ 	return 0;
+ 
+ fail_read:
++	/* While nfsd stops, every read of the pipe fails at once. Without a
++	 * pause this loop floods the log and can stall the shutdown. */
++	sleep(1);
+ 	cld_pipe_open(clnt);
+ 	return -1;
+ }
