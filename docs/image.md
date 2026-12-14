@@ -115,9 +115,10 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 | --- | --- | --- | --- | --- |
 | Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs and the `usr` verity signature | firmware, when the user turns Secure Boot on |
 | Update key (OpenPGP, ed25519) | `UPDATE_SIGNING_KEY` | `image/keys/tarn-updates.asc` | `SHA256SUMS` of each release | systemd-sysupdate, through the keyring baked into every image |
+| Module key (RSA 4096, X.509) | `MODULE_SIGNING_KEY` | `image/keys/tarn-module.crt` | every kernel module a release ships | the kernel, which loads no module without a signature it trusts |
 
 - One X.509 key serves both Secure Boot and verity, as mkosi's defaults do. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
-- Neither can be keyless like the CLI's Sigstore signing: firmware and sysupdate need a long-lived key. Both live in the secrets of the `release` environment, which only tag builds can use, with an offline backup. `image/keys/generate.sh` makes them.
+- None of them can be keyless like the CLI's Sigstore signing: firmware, sysupdate and the kernel need a long-lived key. They live in the secrets of the `release` environment, which only tag builds can use, with an offline backup. `image/keys/generate.sh` makes the image and update keys, and `image/keys/generate-module-key.sh` the module key.
 - Users enroll the Secure Boot key themselves, or run with Secure Boot off. Getting a Microsoft-signed shim is out of reach for now.
 - As with ParticleOS, a user can rebuild and sign with their own keys.
 
