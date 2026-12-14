@@ -56,8 +56,8 @@ python3 ./syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/
     sed '1,/^  hostname:/d' "$work/tarn.yaml"
 } >"$work/logging.yaml"
 mv "$work/logging.yaml" "$work/tarn.yaml"
-hash=$(c plan -f "$work/tarn.yaml" | tee /dev/stderr | grep -o 'approve [0-9a-f]*' | awk '{print $2}')
-c apply -f "$work/tarn.yaml" --approve "$hash"
+# Shipping logs changes no data, so it applies without approval.
+c apply -f "$work/tarn.yaml"
 for _ in $(seq 30); do
     grep -qa 'tarnd' "$work/syslog.out" 2>/dev/null && break
     sleep 2
