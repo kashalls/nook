@@ -146,6 +146,8 @@ The top directory belongs to the `owner` uid and gid. Root on the client is squa
 
 **Scrubs.** `tarn-helper` scrubs a pool that has never been scrubbed at its next hourly check, then every 30 days. `tarnctl pools` shows the last scan, and the events show it starting and finishing if they catch it running.
 
+**Power button.** Pressing it, or sending an ACPI power-off from the hypervisor (`virsh shutdown`, or `system_powerdown` in the QEMU monitor), shuts the host down cleanly: `tarn-helper` logs `power button pressed: powering off`.
+
 **Snapshots.** Hourly and daily snapshots of `tank/media` appear as `tank/media@tarn-hourly-<time>` and `tank/media@tarn-daily-<time>`. `tarnctl` can't list snapshots yet.
 
 **Metrics and SMART.** Issue a scrape-only certificate and read the metrics:
