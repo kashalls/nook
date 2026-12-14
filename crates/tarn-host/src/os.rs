@@ -197,6 +197,16 @@ impl Systemd {
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&err);
         if let Err(e) = ran {
+            // systemd 262's check-new exits 1 when nothing newer is offered,
+            // after printing {"available":null}.
+            if let Some(v) = stdout
+                .as_deref()
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .filter(|v| v.get("available").is_some_and(serde_json::Value::is_null))
+            {
+                return Ok(v);
+            }
             return Err(match stderr.trim() {
                 "" => e,
                 why => format!("systemd-sysupdate {}: {why}", args.join(" ")),
@@ -436,6 +446,7 @@ mod tests {
     struct Script {
         calls: Mutex<Vec<String>>,
         replies: Mutex<Vec<(&'static str, String)>>,
+        failures: Mutex<Vec<&'static str>>,
     }
 
     struct Shared(Arc<Script>);
@@ -459,8 +470,15 @@ mod tests {
             {
                 std::fs::write(path, std::mem::take(&mut stdout))?;
             }
+            let failed = self
+                .0
+                .failures
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| line.contains(n));
             Ok(Output {
-                code: Some(0),
+                code: Some(if failed { 1 } else { 0 }),
                 stdout,
                 stderr: String::new(),
             })
@@ -552,6 +570,42 @@ mod tests {
             2,
             "sysupdate's output files are removed"
         );
+    }
+
+    #[test]
+    fn nothing_newer_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let os_release = dir.path().join("os-release");
+        std::fs::write(&os_release, "IMAGE_VERSION=\"0.2.0\"\n").unwrap();
+        let script = Arc::new(Script::default());
+        script.replies.lock().unwrap().extend([
+            (
+                "--offline list",
+                r#"{"current":"0.2.0","all":["0.2.0"]}"#.to_string(),
+            ),
+            ("check-new", r#"{"available":null}"#.to_string()),
+        ]);
+        script.failures.lock().unwrap().push("check-new");
+        let os = Systemd::new(
+            Box::new(Shared(script.clone())),
+            vec![os_release.to_str().unwrap().into()],
+            dir.path().join("boot_id").to_str().unwrap(),
+        )
+        .with_run_dir(dir.path());
+        assert_eq!(os.updates().unwrap().available, None);
+
+        script
+            .replies
+            .lock()
+            .unwrap()
+            .retain(|(n, _)| *n != "check-new");
+        let os = Systemd::new(
+            Box::new(Shared(script)),
+            vec![os_release.to_str().unwrap().into()],
+            dir.path().join("boot_id").to_str().unwrap(),
+        )
+        .with_run_dir(dir.path());
+        assert!(os.updates().is_err());
     }
 
     #[test]
