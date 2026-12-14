@@ -47,7 +47,9 @@ fn approval_of<T>(req: &Request<T>, a: tarn_api::v1alpha1::Approval) -> Approval
 pub struct Service {
     pub host: Arc<dyn Host>,
     pub store: Arc<Store>,
-    pub hostname: String,
+    /// A fixed name to report; `None` reports the host's current one, which
+    /// the config can change.
+    pub hostname: Option<String>,
 }
 
 /// Who made a request: a short fingerprint of the client certificate.
@@ -114,7 +116,7 @@ impl tarn_api::Tarn for Service {
         Ok(Response::new(VersionResponse {
             version: VERSION.into(),
             commit: COMMIT.into(),
-            hostname: self.hostname.clone(),
+            hostname: self.hostname.clone().unwrap_or_else(tarn_host::hostname),
             image_version: image_version(),
         }))
     }
