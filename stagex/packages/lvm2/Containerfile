@@ -19,6 +19,13 @@ RUN --network=none <<-EOF
 		--enable-udev_rules --with-udevdir=/usr/lib/udev/rules.d
 	make -j "$(nproc)" device-mapper
 	make DESTDIR=/rootfs install_device-mapper
+	# configure enables udev's built-in blkid only if it finds libudev, which
+	# systemd builds after this; without it, the rule runs a blkid program,
+	# which is busybox's in the image and ignores -o udev.
+	rule=/rootfs/usr/lib/udev/rules.d/13-dm-disk.rules
+	sed -i 's|IMPORT{program}="[^"]*/blkid -o udev -p \$tempnode"|IMPORT{builtin}="blkid"|' "$rule"
+	grep -qF 'IMPORT{builtin}="blkid"' "$rule"
+	if grep -q 'blkid -o udev' "$rule"; then exit 1; fi
 EOF
 FROM stagex/core-filesystem AS package
 COPY --from=build /rootfs/ /
