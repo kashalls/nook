@@ -65,6 +65,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf swtpm socat fdisk jq mtools
       - name: Boot it and drive it with tarnctl
+        env:
+          TARN_SCREENSHOT: ${{ runner.temp }}/console.png
         run: image/test.sh "$PWD/image/mkosi.output/0.1.0"
+      - name: Keep the console screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console
+          path: ${{ runner.temp }}/console.png
       - name: Update to 0.2.0, then fall back from a broken 0.3.0
         run: image/update-test.sh "$PWD"/image/mkosi.output/{0.1.0,0.2.0,0.3.0}

@@ -7,6 +7,7 @@
 # slot B and a root partition, all created on first boot, and no plain copy of
 # the server key anywhere.
 # Usage: test.sh BUILD-OUTPUT-DIR
+# With TARN_SCREENSHOT set, a PNG of the screen is saved there once a pool exists.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./lib.sh
@@ -19,6 +20,11 @@ c disks
 mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
+if [ -n "${TARN_SCREENSHOT:-}" ]; then
+    # Let the console redraw with the new pool first.
+    sleep 6
+    monitor "screendump $TARN_SCREENSHOT -f png"
+fi
 
 monitor system_reset
 sleep 5
