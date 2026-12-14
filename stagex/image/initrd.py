@@ -108,6 +108,10 @@ def add(rel):
                 os.makedirs(dst)
                 shutil.copystat(src, dst)
         elif i == len(parts) - 1 and not os.path.exists(dst):
+            # A link that dangles in the image, like the factory /etc's
+            # relative os-release, dangles in the initrd too.
+            if not os.path.lexists(src):
+                return
             shutil.copy2(src, dst)
             with open(src, "rb") as f:
                 if f.read(4) == b"\x7fELF":
