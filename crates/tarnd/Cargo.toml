@@ -27,6 +27,9 @@ tonic = "0.14.5"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
+[target.'cfg(unix)'.dependencies]
+if-addrs = "0.16.0"
+
 [lints]
 workspace = true
 
