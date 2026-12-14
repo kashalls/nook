@@ -358,6 +358,28 @@ impl<R: Runner> Zfs for CliZfs<R> {
         self.zpool(Kind::Change, vec![s("scrub"), s(pool)])
             .map(drop)
     }
+
+    fn features(&self, pool: &str) -> Result<Vec<String>> {
+        let out = self.zpool(
+            Kind::Query,
+            vec![
+                s("get"),
+                s("-H"),
+                s("-o"),
+                s("property,value"),
+                s("all"),
+                s(pool),
+            ],
+        )?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let (prop, value) = l.split_once('\t')?;
+                let name = prop.strip_prefix("feature@")?;
+                (value != "disabled").then(|| name.to_string())
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +505,19 @@ errors: No known data errors
         assert_eq!(props.len(), 2);
         assert_eq!(props["recordsize"].value, "1048576");
         assert_eq!(props["compression"].source, "inherited from tank");
+    }
+
+    #[test]
+    fn features_are_those_enabled_or_active() {
+        let script = Script::new(vec![(
+            0,
+            "size\t1000\nfeature@async_destroy\tenabled\nfeature@lz4_compress\tactive\nfeature@draid\tdisabled\n",
+            "",
+        )]);
+        assert_eq!(
+            CliZfs::new(&script).features("tank").unwrap(),
+            ["async_destroy", "lz4_compress"]
+        );
     }
 
     #[test]

@@ -12,8 +12,8 @@ pub mod os;
 #[cfg(unix)]
 mod socket;
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -128,6 +128,8 @@ pub struct Local {
     zfs: Arc<dyn Zfs>,
     sys: Arc<dyn System>,
     os: Arc<dyn os::Os>,
+    /// Where sysupdate puts each version's list of supported ZFS pool features.
+    zfs_features: PathBuf,
     approvals: Verifier,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
@@ -140,6 +142,7 @@ impl Local {
             zfs,
             sys: Arc::new(LocalSystem::new("/")),
             os: Arc::new(os::Systemd::default()),
+            zfs_features: PathBuf::from("/var/lib/tarn-zfs-features"),
             approvals,
             lock: Mutex::new(()),
         }
@@ -153,6 +156,46 @@ impl Local {
     pub fn with_system(mut self, sys: Arc<dyn System>) -> Self {
         self.sys = sys;
         self
+    }
+
+    pub fn with_zfs_features(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.zfs_features = dir.into();
+        self
+    }
+
+    /// The features `version`'s OpenZFS lacks but an imported pool has enabled,
+    /// as "pool tank: a, b"; empty if it can read them all or published no list.
+    fn unreadable_features(&self, version: &str) -> Result<Vec<String>, HostError> {
+        let path = self
+            .zfs_features
+            .join(format!("tarn_{version}.zfs-features"));
+        let list = match std::fs::read_to_string(&path) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(%version, "no list of supported ZFS features; not checking");
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(unavailable(format!("{}: {e}", path.display()))),
+        };
+        let supported: BTreeSet<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut out = Vec::new();
+        for pool in self.zfs.pools().map_err(unavailable)? {
+            let missing: Vec<String> = self
+                .zfs
+                .features(&pool.name)
+                .map_err(unavailable)?
+                .into_iter()
+                .filter(|f| !supported.contains(f.as_str()))
+                .collect();
+            if !missing.is_empty() {
+                out.push(format!("pool {}: {}", pool.name, missing.join(", ")));
+            }
+        }
+        Ok(out)
     }
 
     /// Four blank 4 TiB disks sda..sdd (serials FAKE0000..FAKE0003), no pools,
@@ -366,6 +409,29 @@ impl Host for Local {
         let _guard = self.guard();
         let u = self.os.updates().map_err(unavailable)?;
         let signer = self.approve("rebooting", &reboot_digest(&u.boot_id), approval, caller)?;
+        let next = u
+            .installed
+            .iter()
+            .max_by(|a, b| os::compare_versions(a, b))
+            .filter(|v| **v != u.running);
+        if let Some(next) = next {
+            let unreadable = self.unreadable_features(next)?;
+            if !unreadable.is_empty() {
+                self.os.mark_bad(next).map_err(unavailable)?;
+                let _ = std::fs::remove_file(
+                    self.zfs_features.join(format!("tarn_{next}.zfs-features")),
+                );
+                tracing::warn!(%caller, version = %next, features = %unreadable.join("; "), "marked bad: its ZFS can't read the pools");
+                return Err(HostError::new(
+                    ErrorKind::Precondition,
+                    format!(
+                        "not rebooting: {next}'s OpenZFS can't read features these pools have enabled ({}). {next} is marked bad, so the host will keep booting {}",
+                        unreadable.join("; "),
+                        u.running
+                    ),
+                ));
+            }
+        }
         tracing::info!(%caller, %signer, "rebooting");
         self.os.reboot().map_err(unavailable)
     }
@@ -450,6 +516,48 @@ pub(crate) mod tests {
             host.reboot(Some(&reboot), "t").unwrap_err().kind,
             ErrorKind::Precondition
         );
+    }
+
+    #[test]
+    fn reboots_refuse_a_version_that_cant_read_the_pools() {
+        let pki = pki();
+        let dir = tempfile::tempdir().unwrap();
+        let zfs = Arc::new(FakeZfs::new());
+        let host = Local::new(
+            Arc::new(FakeInventory::new(vec![
+                (
+                    FakeInventory::disk("sda", "0x1", "FAKE0000", 4 << 40),
+                    vec![],
+                ),
+                (
+                    FakeInventory::disk("sdb", "0x2", "FAKE0001", 4 << 40),
+                    vec![],
+                ),
+            ])),
+            zfs.clone(),
+            Verifier::new(pki.ca.cert.as_bytes(), "nas").unwrap(),
+        )
+        .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
+        .with_zfs_features(dir.path());
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
+        zfs.set_features("tank", &["async_destroy", "lz4_compress", "fast_dedup"]);
+        let list = dir.path().join("tarn_0.2.0.zfs-features");
+        std::fs::write(&list, "# OpenZFS 2.2\nasync_destroy\nlz4_compress\n").unwrap();
+
+        let u = host.updates().unwrap();
+        let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
+        host.upgrade("0.2.0", Some(&ok), "t").unwrap();
+        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
+        let err = host.reboot(Some(&reboot), "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        assert!(err.message.contains("pool tank: fast_dedup"), "{err}");
+        assert!(!list.exists());
+
+        // Marked bad, 0.2.0 is passed over and the host comes back on 0.1.0.
+        host.reboot(Some(&reboot), "t").unwrap();
+        assert_eq!(host.updates().unwrap().running, "0.1.0");
     }
 
     #[test]

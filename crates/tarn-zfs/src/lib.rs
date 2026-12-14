@@ -150,4 +150,7 @@ pub trait Zfs: Send + Sync {
     fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()>;
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()>;
     fn scrub(&self, pool: &str) -> Result<()>;
+    /// The pool features enabled or active on an imported pool: what any
+    /// OpenZFS that imports it must support.
+    fn features(&self, pool: &str) -> Result<Vec<String>>;
 }
