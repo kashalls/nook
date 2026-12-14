@@ -101,6 +101,10 @@ done
 c pools | grep '^scan:   scrub' || { echo "the helper didn't scrub tank" >&2; exit 1; }
 
 grep -q 'Kernel command line:.* consoleblank=0 .*slab_nomerge pti=on' "$work/console.log"
+if grep -E 'systemd-udevd\[[0-9]+\]: .*(Unknown|Failed to resolve) (user|group)' "$work/console.log"; then
+    echo "a udev rule names a user or group the image doesn't have" >&2
+    exit 1
+fi
 if grep -E 'systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/console.log"; then
     echo "a sysctl didn't apply" >&2
     exit 1

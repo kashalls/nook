@@ -25,6 +25,7 @@ install -D -m 0644 ../dist/systemd/tarnd.service ../dist/systemd/tarn-helper.ser
     -t mkosi.extra/usr/lib/systemd/system/
 install -D -m 0644 ../dist/systemd/tarn.sysusers.conf mkosi.extra/usr/lib/sysusers.d/tarn.conf
 install -D -m 0644 sysusers/nfs.conf mkosi.extra/usr/lib/sysusers.d/tarn-nfs.conf
+install -D -m 0644 sysusers/tpm.conf mkosi.extra/usr/lib/sysusers.d/tarn-tpm.conf
 install -D -m 0755 "$bin/tarn-health" "$bin/tarn-console" "$bin/tarn-logship" -t mkosi.extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/tarn-healthy.service ../dist/systemd/tarn-logship.service \
     -t mkosi.extra/usr/lib/systemd/system/
