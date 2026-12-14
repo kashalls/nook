@@ -32,7 +32,8 @@ sleep 5
 up
 c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
-c plan -f "$work/tarn.yaml" | grep -q 'No changes'
+c plan -f "$work/tarn.yaml" | tee "$work/plan"
+grep -q 'No changes' "$work/plan"
 
 grep -q 'Kernel command line:.* consoleblank=0 .*slab_nomerge pti=on' "$work/console.log"
 if grep -E 'systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/console.log"; then
