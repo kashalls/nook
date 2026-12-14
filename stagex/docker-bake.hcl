@@ -25,7 +25,7 @@ variable "TARN_IMAGE_CERT" {
 }
 
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools"]
 }
 
 target "_package" {
@@ -118,6 +118,11 @@ target "nfs-utils" {
   }
 }
 
+target "smartmontools" {
+  inherits = ["_package"]
+  context  = "stagex/packages/smartmontools"
+}
+
 target "binaries" {
   context    = "."
   dockerfile = "stagex/tarn.Containerfile"
@@ -148,6 +153,7 @@ target "image" {
     "tarn/libnl"       = "target:libnl"
     "tarn/rpcbind"     = "target:rpcbind"
     "tarn/nfs-utils"   = "target:nfs-utils"
+    "tarn/smartmontools" = "target:smartmontools"
   }
   secret = [
     "id=image_key,src=${TARN_IMAGE_KEY}",
