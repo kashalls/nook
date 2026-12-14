@@ -239,7 +239,15 @@ impl System for LocalSystem {
     }
 
     fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()> {
-        fs::create_dir_all(self.root.join("etc/tarn"))?;
+        let dir = self.root.join("etc/tarn");
+        fs::create_dir_all(&dir)?;
+        // tarn-helper's umask makes the directory 0700, but tarn-logship runs as
+        // a dynamic user and must reach logging.json inside it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        }
         let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
         write_atomic(&self.logging_file(), &format!("{json}\n"))?;
         let out = std::process::Command::new("systemctl")
