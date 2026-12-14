@@ -34,3 +34,6 @@ sync
 # FAT overwrites file data in place, so this leaves no readable copy on the ESP.
 shred -u "$src"/*
 rmdir "$src" "$(dirname "$src")"
+# BusyBox shred, unlike coreutils, does not sync the removal. Unsynced, a
+# power cut brings the shredded files back, and the next boot seals them.
+sync
