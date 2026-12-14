@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
-    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, SystemRequest,
-    VersionRequest,
+    ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, PlanRequest, PoolsRequest,
+    SystemRequest, VersionRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -79,10 +79,18 @@ async fn start() -> Server {
     let state = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
+    let host = host(state.path(), &pki.ca.cert);
+    let events = Arc::new(tarnd::events::Hub::new());
+    tokio::spawn(tarnd::events::watch(
+        host.clone(),
+        events.clone(),
+        std::time::Duration::from_millis(50),
+    ));
     let svc = Service {
-        host: host(state.path(), &pki.ca.cert),
+        host,
         store: Arc::new(Store::open(state.path()).unwrap()),
         hostname: Some("test-host".into()),
+        events,
     };
     let tls = tarn_api::server_tls(
         pki.server.cert.as_bytes(),
@@ -345,6 +353,14 @@ async fn plan_approve_apply_roundtrip() {
         not_ours.message()
     );
 
+    let mut follow = c
+        .events(EventsRequest {
+            after: 0,
+            follow: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
     let done = c
         .apply(ApplyRequest {
             config_yaml: MIRROR.into(),
@@ -355,6 +371,32 @@ async fn plan_approve_apply_roundtrip() {
         .into_inner();
     assert_eq!(done.steps_run, 2);
     assert_eq!(done.generation, 1);
+
+    let mut seen = Vec::new();
+    while !seen.iter().any(|k: &String| k == "disk.pool") {
+        let e = tokio::time::timeout(std::time::Duration::from_secs(5), follow.message())
+            .await
+            .expect("no event within 5s")
+            .unwrap()
+            .expect("the stream ended");
+        seen.push(e.kind);
+    }
+    assert!(seen.contains(&"config.applied".to_string()), "{seen:?}");
+    assert!(seen.contains(&"pool.imported".to_string()), "{seen:?}");
+    let mut past = c
+        .events(EventsRequest {
+            after: 0,
+            follow: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut n = 0;
+    while let Some(e) = past.message().await.unwrap() {
+        n += 1;
+        assert_eq!(e.seq, n, "numbered from 1 with no gaps");
+    }
+    assert!(n >= 3);
 
     let cfg = c
         .get_config(GetConfigRequest {})

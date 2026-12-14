@@ -6,6 +6,8 @@ pub mod v1alpha1 {
     tonic::include_proto!("tarn.v1alpha1");
 }
 
+pub mod events;
+
 pub use tarn_pki as pki;
 
 use tonic::transport::{

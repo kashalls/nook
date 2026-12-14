@@ -30,20 +30,7 @@ pub struct Snapshot {
     pub disks: Vec<Disk>,
 }
 
-pub fn bytes(n: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", UNITS[i])
-    }
-}
+pub use tarn_api::events::bytes;
 
 fn rate(per_sec: f64) -> String {
     format!("{}/s", bytes(per_sec as u64))
@@ -66,6 +53,8 @@ pub struct Dashboard {
     updated: Option<SystemTime>,
     error: Option<String>,
     log: VecDeque<(String, String)>,
+    /// The host sends its own events, so polls aren't compared for changes.
+    server_events: bool,
     selected: usize,
     cpu: Option<f64>,
     net: BTreeMap<String, (f64, f64)>,
@@ -87,6 +76,12 @@ impl Dashboard {
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snap.as_ref()
+    }
+
+    /// An event from the host's event stream.
+    pub fn event(&mut self, e: &tarn_api::v1alpha1::Event) {
+        self.server_events = true;
+        self.note(UNIX_EPOCH + Duration::from_secs(e.time), e.message.clone());
     }
 
     fn note(&mut self, at: SystemTime, msg: String) {
@@ -125,8 +120,10 @@ impl Dashboard {
                     self.note(at, "reconnected".into());
                 }
                 if let Some(old) = self.snap.take() {
-                    for c in changes(&old, &snap) {
-                        self.note(at, c);
+                    if !self.server_events {
+                        for c in changes(&old, &snap) {
+                            self.note(at, c);
+                        }
                     }
                     if let (Some(o), Some(n), Some(t)) = (&old.system, &snap.system, self.updated) {
                         let secs = at.duration_since(t).unwrap_or_default().as_secs_f64();
@@ -534,129 +531,12 @@ fn pools_height(d: &Dashboard) -> u16 {
 
 /// A scan line reduced to what changes rarely: "scrub in progress", "scrub
 /// finished", and so on, without the progress figures that change every poll.
-fn scan_phase(scan: &str) -> String {
-    let kind = scan.split_whitespace().next().unwrap_or_default();
-    let kind = if kind == "resilvered" {
-        "resilver"
-    } else {
-        kind
-    };
-    if scan.contains("in progress") {
-        format!("{kind} in progress")
-    } else if scan.contains("canceled") {
-        format!("{kind} canceled")
-    } else if scan.starts_with("scrub repaired") || scan.starts_with("resilvered") {
-        format!("{kind} finished")
-    } else {
-        kind.to_string()
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct VdevState {
-    state: String,
-    errors: [u64; 3],
-}
-
-/// Every vdev of every pool, keyed by its path from the pool down.
-fn vdevs(pools: &[Pool]) -> BTreeMap<String, VdevState> {
-    fn walk(prefix: &str, v: &Vdev, out: &mut BTreeMap<String, VdevState>) {
-        let path = format!("{prefix}/{}", v.name);
-        for c in &v.children {
-            walk(&path, c, out);
-        }
-        out.insert(
-            path,
-            VdevState {
-                state: v.state.clone(),
-                errors: [v.read_errors, v.write_errors, v.checksum_errors],
-            },
-        );
-    }
-    let mut out = BTreeMap::new();
-    for p in pools {
-        for v in &p.vdevs {
-            walk(&p.name, v, &mut out);
-        }
-        for g in &p.groups {
-            for v in &g.vdevs {
-                walk(&format!("{}/{}", p.name, g.name), v, &mut out);
-            }
-        }
-    }
-    out
-}
-
 /// What changed between two polls, in words.
 pub fn changes(old: &Snapshot, new: &Snapshot) -> Vec<String> {
-    let mut out = Vec::new();
-
-    let old_pools: BTreeMap<&str, &Pool> = old.pools.iter().map(|p| (p.name.as_str(), p)).collect();
-    let new_pools: BTreeMap<&str, &Pool> = new.pools.iter().map(|p| (p.name.as_str(), p)).collect();
-    for (name, p) in &new_pools {
-        match old_pools.get(name) {
-            None => out.push(format!("pool {name} imported ({})", p.health)),
-            Some(o) => {
-                if o.health != p.health {
-                    out.push(format!("pool {name}: {} -> {}", o.health, p.health));
-                }
-                let (was, now) = (scan_phase(&o.scan), scan_phase(&p.scan));
-                if was != now && !now.is_empty() {
-                    out.push(format!("pool {name}: {now}"));
-                }
-                if o.errors != p.errors && !p.errors.is_empty() {
-                    out.push(format!("pool {name}: {}", p.errors));
-                }
-            }
-        }
-    }
-    for name in old_pools.keys().filter(|n| !new_pools.contains_key(*n)) {
-        out.push(format!("pool {name} is no longer imported"));
-    }
-
-    let (old_v, new_v) = (vdevs(&old.pools), vdevs(&new.pools));
-    for (path, v) in &new_v {
-        let Some(o) = old_v.get(path) else { continue };
-        if o.state != v.state {
-            out.push(format!("{path}: {} -> {}", o.state, v.state));
-        }
-        for (i, kind) in ["read", "write", "checksum"].iter().enumerate() {
-            if v.errors[i] > o.errors[i] {
-                out.push(format!(
-                    "{path}: +{} {kind} errors",
-                    v.errors[i] - o.errors[i]
-                ));
-            }
-        }
-    }
-
-    let old_d: BTreeMap<&str, &Disk> = old.disks.iter().map(|d| (d.name.as_str(), d)).collect();
-    let new_d: BTreeMap<&str, &Disk> = new.disks.iter().map(|d| (d.name.as_str(), d)).collect();
-    for (name, d) in &new_d {
-        match old_d.get(name) {
-            None => out.push(format!(
-                "disk {name} attached ({}, {})",
-                bytes(d.size_bytes),
-                if d.model.is_empty() {
-                    "unknown model"
-                } else {
-                    &d.model
-                }
-            )),
-            Some(o) if o.member_of != d.member_of => {
-                out.push(match (o.member_of.as_str(), d.member_of.as_str()) {
-                    ("", now) => format!("disk {name} joined pool {now}"),
-                    (was, "") => format!("disk {name} left pool {was}"),
-                    (was, now) => format!("disk {name} moved from pool {was} to {now}"),
-                })
-            }
-            Some(_) => {}
-        }
-    }
-    for name in old_d.keys().filter(|n| !new_d.contains_key(*n)) {
-        out.push(format!("disk {name} removed"));
-    }
-    out
+    tarn_api::events::changes(&old.pools, &old.disks, &new.pools, &new.disks)
+        .into_iter()
+        .map(|e| e.message)
+        .collect()
 }
 
 /// "HH:MM:SSZ" for a moment, in UTC.
@@ -679,7 +559,7 @@ fn health_style(health: &str) -> Style {
 fn pools_table(snap: &Snapshot) -> Table<'static> {
     let rows = snap.pools.iter().map(|p| {
         let pct = (p.allocated * 100).checked_div(p.size).unwrap_or(0);
-        let scan = scan_phase(&p.scan);
+        let scan = tarn_api::events::scan_phase(&p.scan);
         Row::new(vec![
             Cell::from(p.name.clone()),
             Cell::from(p.health.clone()).style(health_style(&p.health)),
@@ -918,7 +798,7 @@ mod tests {
         assert!(changes(&started, &further).is_empty());
         assert_eq!(changes(&further, &done), ["pool tank: scrub finished"]);
         assert_eq!(
-            scan_phase("resilvered 7.72T in 1 days 02:11:09 with 0 errors"),
+            tarn_api::events::scan_phase("resilvered 7.72T in 1 days 02:11:09 with 0 errors"),
             "resilver finished"
         );
     }

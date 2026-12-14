@@ -1,14 +1,16 @@
 //! `tarnctl dashboard`: a live view of one host, refreshed by polling the API.
 //!
-//! Until the host has an event stream, the change log is what this client
-//! notices between two polls, so anything that comes and goes within one
-//! interval is missed.
+//! The change log comes from the host's event stream. A host too old to have
+//! one gets what this client notices between two polls instead, which misses
+//! anything that comes and goes within one interval.
 
 use std::time::{Duration, SystemTime};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use tarn_api::TarnClient;
-use tarn_api::v1alpha1::{DisksRequest, PoolsRequest, SystemRequest, VersionRequest};
+use tarn_api::v1alpha1::{
+    DisksRequest, Event as HostEvent, EventsRequest, PoolsRequest, SystemRequest, VersionRequest,
+};
 use tarn_dash::{Dashboard, Snapshot, draw_remote};
 use tokio::sync::mpsc;
 use tonic::transport::Channel;
@@ -36,6 +38,34 @@ async fn fetch(c: &mut TarnClient<Channel>) -> Result<Snapshot, String> {
     })
 }
 
+/// Send the host's events to `tx`, reconnecting after `retry` whenever the
+/// stream ends. Returns at once if the host has no event stream.
+async fn follow(mut c: TarnClient<Channel>, tx: mpsc::UnboundedSender<HostEvent>, retry: Duration) {
+    let mut after = 0;
+    loop {
+        match c
+            .events(EventsRequest {
+                after,
+                follow: true,
+            })
+            .await
+        {
+            Ok(r) => {
+                let mut stream = r.into_inner();
+                while let Ok(Some(e)) = stream.message().await {
+                    after = e.seq;
+                    if tx.send(e).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(s) if s.code() == tonic::Code::Unimplemented => return,
+            Err(_) => {}
+        }
+        tokio::time::sleep(retry).await;
+    }
+}
+
 /// Run until the user quits.
 pub async fn run(
     mut client: TarnClient<Channel>,
@@ -56,6 +86,9 @@ pub async fn run(
         }
     });
 
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let follower = tokio::spawn(follow(client.clone(), events_tx, interval));
+
     let mut terminal = ratatui::init();
     let result = async {
         let mut dash = Dashboard::new();
@@ -72,6 +105,7 @@ pub async fn run(
                     };
                     dash.update(r, SystemTime::now());
                 }
+                Some(e) = events.recv() => dash.event(&e),
                 Some(key) = keys.recv() => match key {
                     KeyCode::Char('q') | KeyCode::Esc => break,
                     KeyCode::Up | KeyCode::Char('k') => dash.select(-1),
@@ -85,5 +119,6 @@ pub async fn run(
     }
     .await;
     ratatui::restore();
+    follower.abort();
     result
 }

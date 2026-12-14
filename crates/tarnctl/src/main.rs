@@ -14,7 +14,8 @@ use clap::{Args, Parser, Subcommand};
 use context::{Context, Overrides, TarnConfig};
 use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
-    self, ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
+    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, PlanRequest, PoolsRequest,
+    VersionRequest,
 };
 use tarn_api::{TarnClient, pki};
 use tarn_config::Config;
@@ -61,6 +62,13 @@ enum Cmd {
     Disks,
     /// Show imported pools and pools available to import.
     Pools,
+    /// What has happened on the host: pools and disks changing, configs
+    /// applied, upgrades and reboots.
+    Events {
+        /// Keep running and show new events as they happen.
+        #[arg(long, short = 'f')]
+        follow: bool,
+    },
     /// A live view of the host: pools, vdevs, disks and what changes.
     Dashboard {
         /// Seconds between refreshes.
@@ -323,6 +331,17 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             print!("{}", output::pools(&r));
+        }
+        Cmd::Events { follow } => {
+            let mut stream = client(&cli.conn)
+                .await?
+                .events(EventsRequest { after: 0, follow })
+                .await
+                .map_err(status)?
+                .into_inner();
+            while let Some(e) = stream.message().await.map_err(status)? {
+                println!("{}", output::event(&e));
+            }
         }
         Cmd::Dashboard { interval } => {
             let ctx = resolve(&cli.conn)?;

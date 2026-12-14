@@ -1,6 +1,7 @@
 //! The Tarn host daemon: serves the mTLS API and metrics.
 
 pub mod console;
+pub mod events;
 pub mod health;
 pub mod service;
 pub mod store;

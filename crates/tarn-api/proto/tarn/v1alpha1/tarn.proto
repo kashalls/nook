@@ -23,6 +23,38 @@ service Tarn {
   rpc Reboot(RebootRequest) returns (RebootResponse);
   // Load, memory, network and health: what a dashboard shows about the host.
   rpc System(SystemRequest) returns (SystemResponse);
+  // What has happened on the host: pools and disks changing, configs applied,
+  // upgrades and reboots. Sends the recent events after `after`, then, with
+  // `follow`, each new one as it happens.
+  rpc Events(EventsRequest) returns (stream Event);
+}
+
+message EventsRequest {
+  // Send only events with a greater seq. Sequence numbers start again at 1
+  // when tarnd restarts; an `after` beyond the latest sends everything kept.
+  uint64 after = 1;
+  bool follow = 2;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  // Something needs looking at, such as a degraded pool or new read errors.
+  SEVERITY_WARNING = 2;
+  // Data is at risk, such as a faulted disk or a suspended pool.
+  SEVERITY_CRITICAL = 3;
+}
+
+message Event {
+  uint64 seq = 1;
+  // Unix seconds.
+  uint64 time = 2;
+  Severity severity = 3;
+  // What happened, such as pool.health, vdev.errors, disk.removed or config.applied.
+  string kind = 4;
+  // What it happened to: a pool, a vdev as pool/.../device, or a disk.
+  string subject = 5;
+  string message = 6;
 }
 
 message SystemRequest {}
