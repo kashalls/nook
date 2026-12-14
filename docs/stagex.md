@@ -24,7 +24,7 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | libcryptsetup (and device-mapper from lvm2, with its udev rules) | **Ours.** systemd-veritysetup needs it. |
 | libtirpc | **Ours.** OpenZFS, rpcbind and nfs-utils need it on musl, with its RPC database, since musl has none. |
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
-| nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
+| nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions, the client's `nfsidmap` or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
 
 D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as root, so they talk to systemd over its private socket.
 
