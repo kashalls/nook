@@ -17,7 +17,7 @@ echo $! >"$work/http.pid"
 
 # publish DIR: offer the build in DIR as an update, next to what is already offered.
 publish() {
-    find "$1" -maxdepth 1 \( -name 'tarn_*.usr-*' -o -name 'tarn_*.efi*' -o -name 'tarn_*.zfs-features' \) -exec cp -t "$www" {} +
+    find "$1" -maxdepth 1 \( -name 'tarn-os_*.usr-*' -o -name 'tarn-os_*.efi*' -o -name 'tarn-os_*.zfs-features' \) -exec cp -t "$www" {} +
     (cd "$www" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -printf '%f\n' | sort |
         xargs sha256sum >SHA256SUMS && gpg --batch --yes --detach-sign -o SHA256SUMS.gpg SHA256SUMS)
     ls -l "$www"
@@ -31,7 +31,7 @@ wait_running() {
     echo "the host never came up running $1" >&2
     return 1
 }
-v() { basename "$(image_in "$1")" | sed -E 's/^tarn_(.*)\.raw.*/\1/'; }
+v() { basename "$(image_in "$1")" | sed -E 's/^tarn-os_(.*)\.raw.*/\1/'; }
 v1=$(v "$1") v2=$(v "$2") v3=$(v "$3")
 
 disk "$(image_in "$1")"

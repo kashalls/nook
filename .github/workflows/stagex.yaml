@@ -193,8 +193,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y sbsigntool mtools fdisk
           out=image/output/0.1.0
-          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/tarn_0.1.0.efi"
-          xz -dc "$out/tarn_0.1.0.raw.xz" > "$RUNNER_TEMP/disk.raw"
+          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/tarn-os_0.1.0.efi"
+          xz -dc "$out/tarn-os_0.1.0.raw.xz" > "$RUNNER_TEMP/disk.raw"
           start=$(sfdisk --json "$RUNNER_TEMP/disk.raw" |
             jq '.partitiontable.partitions[] | select(.type == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B") | .start')
           for f in BOOT/BOOTX64.EFI systemd/systemd-bootx64.efi Linux/tarn_0.1.0.efi; do

@@ -56,7 +56,7 @@ The image stage:
 3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
 4. **Disk.** Run `systemd-repart` with the definitions in `image/repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
 5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
-6. **Output.** Write `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`, the names sysupdate's transfer definitions match.
+6. **Output.** Write `tarn-os_<v>.raw.xz`, the split `usr` partitions, `tarn-os_<v>.efi` and `tarn-os_<v>.zfs-features`, the names sysupdate's transfer definitions match.
 
 Signing keys reach the build as BuildKit secrets, never as layers.
 

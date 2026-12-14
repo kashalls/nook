@@ -23,7 +23,7 @@ on_exit() {
 trap on_exit EXIT
 
 # The disk image in a build's output directory, not the split-out partitions.
-image_in() { find "$1" -maxdepth 1 -name 'tarn_*.raw*' ! -name '*.usr-*' ! -name '*.esp.*' | head -1; }
+image_in() { find "$1" -maxdepth 1 -name 'tarn-os_*.raw*' ! -name '*.usr-*' ! -name '*.esp.*' | head -1; }
 
 # disk IMAGE: a writable 8G copy of IMAGE at $work/boot.raw, with keys for a
 # host reached as localhost.
