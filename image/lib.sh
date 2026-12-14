@@ -9,7 +9,18 @@ stop_all() {
         kill "$(cat "$work/$p.pid" 2>/dev/null)" 2>/dev/null || true
     done
 }
-trap 'stop_all; echo "--- console:"; tail -n 200 "$work/console.log" 2>/dev/null || true' EXIT
+# On exit, show the end of the console without systemd's progress spinner, and
+# keep all of it in $TARN_LOG_DIR if that is set.
+on_exit() {
+    stop_all
+    echo "--- console:"
+    grep -av 'A start job is running' "$work/console.log" 2>/dev/null | tail -n 300 || true
+    if [ -n "${TARN_LOG_DIR:-}" ]; then
+        mkdir -p "$TARN_LOG_DIR"
+        cp "$work/console.log" "$TARN_LOG_DIR/$(basename "$0" .sh)-console.log" 2>/dev/null || true
+    fi
+}
+trap on_exit EXIT
 
 # The disk image in a build's output directory, not the split-out partitions.
 image_in() { find "$1" -maxdepth 1 -name 'tarn_*.raw*' ! -name '*.usr-*' ! -name '*.esp.*' | head -1; }
@@ -62,8 +73,10 @@ poweroff() {
 
 c() { "$tarnctl" -e localhost:51000 "$@"; }
 
+# up: until tarnd answers, for at most three minutes however long each try takes.
 up() {
-    for _ in $(seq 1 90); do
+    local deadline=$((SECONDS + 180))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         c version >/dev/null 2>&1 && return 0
         sleep 2
     done
