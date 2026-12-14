@@ -47,6 +47,7 @@ PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
     --stub="$root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --signtool=systemd-sbsign --sign-kernel \
     --secureboot-private-key="$key" --secureboot-certificate="$cert" \
+    --pcr-private-key="$key" --pcr-certificate="$cert" --pcr-banks=sha256 --sign-initrd-pcrs \
     --output="$root/efi/EFI/Linux/tarn_$v.efi"
 cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn_$v.efi"
 cp "$root/usr/share/tarn/zfs-features" "/out/tarn_$v.zfs-features"

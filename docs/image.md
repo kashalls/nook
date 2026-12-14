@@ -115,7 +115,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 
 | Key | Secret | Public half | Signs | Used by |
 | --- | --- | --- | --- | --- |
-| Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs and the `usr` verity signature | firmware, when the user turns Secure Boot on |
+| Image key (RSA 2048, X.509) | `IMAGE_SIGNING_KEY` | `image/keys/tarn-image.crt` | systemd-boot, UKIs, the `usr` verity signature and each UKI's expected PCR 11 values | firmware, when the user turns Secure Boot on; the TPM, which unseals the credentials only under a UKI it signed |
 | Update key (OpenPGP, ed25519) | `UPDATE_SIGNING_KEY` | `image/keys/tarn-updates.asc` | `SHA256SUMS` of each release | systemd-sysupdate, through the keyring baked into every image |
 | Module key (RSA 4096, X.509) | `MODULE_SIGNING_KEY` | `image/keys/tarn-module.crt` | every kernel module a release ships | the kernel, which loads no module without a signature it trusts |
 
