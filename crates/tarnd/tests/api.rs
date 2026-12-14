@@ -373,7 +373,8 @@ async fn plan_approve_apply_roundtrip() {
     assert_eq!(done.generation, 1);
 
     let mut seen = Vec::new();
-    while !seen.iter().any(|k: &String| k == "disk.pool") {
+    let has = |seen: &[String], k: &str| seen.iter().any(|s| s == k);
+    while !(has(&seen, "disk.pool") && has(&seen, "config.applied")) {
         let e = tokio::time::timeout(std::time::Duration::from_secs(5), follow.message())
             .await
             .expect("no event within 5s")
