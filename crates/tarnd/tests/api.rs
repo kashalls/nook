@@ -142,6 +142,28 @@ async fn version_over_mtls() {
 }
 
 #[tokio::test]
+async fn gives_up_on_a_server_that_never_answers() {
+    let pki = pki::generate(&["localhost".into()], "alice", 30, 30).unwrap();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap().to_string();
+    let _held = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((conn, _)) = silent.accept().await {
+            open.push(conn);
+        }
+    });
+    let err = tarn_api::connect(
+        &addr,
+        pki.ca.cert.as_bytes(),
+        pki.client.cert.as_bytes(),
+        pki.client.key.as_bytes(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, tarn_api::ConnectError::Timeout), "{err}");
+}
+
+#[tokio::test]
 async fn rejects_clients_from_another_ca() {
     let s = start().await;
     let other = pki::generate(&["localhost".into()], "intruder", 30, 30).unwrap();

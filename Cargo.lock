@@ -2481,6 +2481,7 @@ dependencies = [
  "tarn-pki",
  "tarn-zfs",
  "thiserror 2.0.21",
+ "tokio",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

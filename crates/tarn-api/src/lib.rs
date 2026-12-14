@@ -80,22 +80,35 @@ pub fn endpoint_url(endpoint: &str) -> String {
     }
 }
 
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error(transparent)]
+    Transport(#[from] tonic::transport::Error),
+    #[error("no answer within {}s", CONNECT_TIMEOUT.as_secs())]
+    Timeout,
+}
+
 /// Connect with mutual TLS: the server must chain to `ca_pem`, and we present `cert_pem`.
 pub async fn connect(
     endpoint: &str,
     ca_pem: &[u8],
     cert_pem: &[u8],
     key_pem: &[u8],
-) -> Result<TarnClient<Channel>, tonic::transport::Error> {
+) -> Result<TarnClient<Channel>, ConnectError> {
     install_crypto_provider();
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(ca_pem))
         .identity(Identity::from_pem(cert_pem, key_pem));
-    let channel = Endpoint::from_shared(endpoint_url(endpoint))?
+    let endpoint = Endpoint::from_shared(endpoint_url(endpoint))?
         .tls_config(tls)?
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .connect()
-        .await?;
+        .connect_timeout(CONNECT_TIMEOUT);
+    // connect_timeout covers only the TCP connect. A port forward, such as
+    // QEMU's, accepts that at once and then may never answer the handshake.
+    let channel = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect())
+        .await
+        .map_err(|_| ConnectError::Timeout)??;
     Ok(TarnClient::new(channel))
 }
 
