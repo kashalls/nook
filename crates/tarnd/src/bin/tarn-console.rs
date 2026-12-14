@@ -9,6 +9,9 @@ fn main() -> std::process::ExitCode {
 
     use clap::Parser;
     use ratatui::backend::CrosstermBackend;
+    use ratatui::crossterm::cursor::Hide;
+    use ratatui::crossterm::execute;
+    use ratatui::crossterm::terminal::{Clear, ClearType};
     use ratatui::layout::Rect;
     use ratatui::{Terminal, TerminalOptions, Viewport};
     use tarn_api::v1alpha1::VersionResponse;
@@ -41,20 +44,6 @@ fn main() -> std::process::ExitCode {
 
     let args = Args::parse();
     let host = tarn_host::Remote::new(&args.helper_socket);
-    let backend = CrosstermBackend::new(std::io::stdout());
-    // A console that can't report its size is drawn at the VGA text size.
-    let viewport = match ratatui::crossterm::terminal::size() {
-        Ok((w, h)) if w > 0 && h > 0 => Viewport::Fullscreen,
-        _ => Viewport::Fixed(Rect::new(0, 0, 80, 25)),
-    };
-    let mut terminal = match Terminal::with_options(backend, TerminalOptions { viewport }) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("tarn-console: {e}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-    let _ = terminal.hide_cursor();
     let mut dash = Dashboard::new();
     loop {
         let mut system = tarnd::system::gather(Path::new("/"));
@@ -94,10 +83,22 @@ fn main() -> std::process::ExitCode {
                 .map_err(|e| e.to_string())
                 .and_then(|pem| fingerprint(&pem)),
         };
-        // Repaint everything, so kernel messages printed since the last
-        // redraw don't linger.
-        let _ = terminal.clear();
-        if let Err(e) = terminal.draw(|f| draw_console(f, &dash, &console)) {
+        // Clear the screen and draw it whole on a fresh terminal, so kernel
+        // messages printed since the last redraw don't linger. Terminal::clear
+        // can't be used: it asks the terminal where the cursor is, and the
+        // console has no input to read the answer from.
+        let drawn = execute!(std::io::stdout(), Clear(ClearType::All), Hide)
+            .and_then(|()| {
+                // A console that can't report its size is drawn at the VGA text size.
+                let viewport = match ratatui::crossterm::terminal::size() {
+                    Ok((w, h)) if w > 0 && h > 0 => Viewport::Fullscreen,
+                    _ => Viewport::Fixed(Rect::new(0, 0, 80, 25)),
+                };
+                let backend = CrosstermBackend::new(std::io::stdout());
+                Terminal::with_options(backend, TerminalOptions { viewport })
+            })
+            .and_then(|mut t| t.draw(|f| draw_console(f, &dash, &console)).map(drop));
+        if let Err(e) = drawn {
             eprintln!("tarn-console: {e}");
             return std::process::ExitCode::FAILURE;
         }
