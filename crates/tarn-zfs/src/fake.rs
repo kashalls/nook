@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::{CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Vdev, Zfs};
+use crate::{CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Vdev, Zfs};
 
 #[derive(Debug, Clone)]
 struct FakePool {
@@ -17,6 +17,7 @@ struct FakePool {
     devices: Vec<PathBuf>,
     spares: Vec<PathBuf>,
     features: Vec<String>,
+    scan: Option<Scan>,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ impl FakeZfs {
             devices,
             spares: Vec::new(),
             features: Vec::new(),
+            scan: None,
         });
     }
 
@@ -83,6 +85,13 @@ impl FakeZfs {
         let mut st = self.state.lock().unwrap();
         if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool) {
             p.features = features.iter().map(|f| f.to_string()).collect();
+        }
+    }
+
+    pub fn set_scan(&self, pool: &str, scan: Option<Scan>) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool) {
+            p.scan = scan;
         }
     }
 
@@ -238,6 +247,7 @@ impl Zfs for FakeZfs {
             devices: req.devices.clone(),
             spares: req.spares.clone(),
             features: vec!["async_destroy".into(), "lz4_compress".into()],
+            scan: None,
         });
         st.datasets
             .insert(req.name.clone(), req.root_properties.clone());
@@ -325,10 +335,28 @@ impl Zfs for FakeZfs {
         Ok(())
     }
 
+    /// Finishes at once, with no errors.
     fn scrub(&self, pool: &str) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("scrub {pool}"))?;
-        imported(&mut st, pool).map(drop)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        imported(&mut st, pool)?.scan = Some(Scan {
+            function: "SCRUB".into(),
+            state: "FINISHED".into(),
+            start_time: now,
+            end_time: now,
+            to_examine: 0,
+            issued: 0,
+            errors: 0,
+        });
+        Ok(())
+    }
+
+    fn scan(&self, pool: &str) -> Result<Option<Scan>> {
+        let mut st = self.state.lock().unwrap();
+        imported(&mut st, pool).map(|p| p.scan.clone())
     }
 
     fn features(&self, pool: &str) -> Result<Vec<String>> {

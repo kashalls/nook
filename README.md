@@ -14,11 +14,11 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarn-plan` | Observes the host, plans the changes a config needs, and applies them under the safety rules below. |
 | `tarn-api` | The gRPC API (`proto/tarn/v1alpha1/tarn.proto`), mTLS helpers and a small PKI. |
 | `tarn-host` | The privileged operations behind one interface, and the Unix-socket protocol between `tarnd` and `tarn-helper`. |
-| `tarn-helper` | The root half: reads disks and drives ZFS, reachable only over a local socket. No network listener, no TLS. |
+| `tarn-helper` | The root half: reads disks and drives ZFS, reachable only over a local socket. No network listener, no TLS. Scrubs each pool 30 days after its last scrub, and after a resilver. |
 | `tarnd` | The unprivileged half: the API over mutual TLS and Prometheus metrics, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
-Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication, scrub scheduling, SMART.
+Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication, SMART.
 
 ## Safety model
 
@@ -72,6 +72,8 @@ tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o .
 curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key.pem \
   https://127.0.0.1:9273/metrics | grep tarn_pool
 ```
+
+Besides pool, device and disk health, the metrics cover scrubs: `tarn_pool_scrub_in_progress`, `tarn_pool_resilver_in_progress`, `tarn_pool_scan_progress_ratio`, `tarn_pool_scan_errors`, and `tarn_pool_last_scrub_end_timestamp_seconds`, which is missing when the last scrub is unknown, because the pool was never scrubbed or has resilvered since.
 
 A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
 

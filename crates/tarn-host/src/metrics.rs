@@ -117,6 +117,83 @@ pub fn render(inv: &dyn Inventory, zfs: &dyn Zfs, version: &str) -> String {
         }
     }
 
+    let mut scans = Vec::new();
+    for p in &pools {
+        match zfs.scan(&p.name) {
+            Ok(s) => scans.push((p.name.as_str(), s)),
+            Err(e) => {
+                tracing::warn!("metrics: scan of {}: {e}", p.name);
+                errors.insert("zfs", 1);
+            }
+        }
+    }
+    for (name, help, function) in [
+        (
+            "tarn_pool_scrub_in_progress",
+            "1 while the pool is scrubbing.",
+            "SCRUB",
+        ),
+        (
+            "tarn_pool_resilver_in_progress",
+            "1 while the pool is resilvering.",
+            "RESILVER",
+        ),
+    ] {
+        o.help(name, help);
+        for (pool, s) in &scans {
+            let running = s
+                .as_ref()
+                .is_some_and(|s| s.function == function && s.state == "SCANNING");
+            o.sample(name, &[("pool", pool)], u8::from(running));
+        }
+    }
+    o.help(
+        "tarn_pool_last_scrub_end_timestamp_seconds",
+        "When the pool's last scrub finished. Missing if unknown: never scrubbed, or resilvered since.",
+    );
+    for (pool, s) in &scans {
+        if let Some(s) = s
+            .as_ref()
+            .filter(|s| s.function == "SCRUB" && s.state == "FINISHED")
+        {
+            o.sample(
+                "tarn_pool_last_scrub_end_timestamp_seconds",
+                &[("pool", pool)],
+                s.end_time,
+            );
+        }
+    }
+    o.help(
+        "tarn_pool_scan_errors",
+        "Errors the pool's latest scrub or resilver ran into.",
+    );
+    for (pool, s) in &scans {
+        if let Some(s) = s {
+            o.sample(
+                "tarn_pool_scan_errors",
+                &[("pool", pool), ("function", &s.function)],
+                s.errors,
+            );
+        }
+    }
+    o.help(
+        "tarn_pool_scan_progress_ratio",
+        "How much of a running scrub or resilver is done, from 0 to 1.",
+    );
+    for (pool, s) in &scans {
+        if let Some(s) = s
+            .as_ref()
+            .filter(|s| s.state == "SCANNING" && s.to_examine > 0)
+        {
+            let ratio = s.issued as f64 / s.to_examine as f64;
+            o.sample(
+                "tarn_pool_scan_progress_ratio",
+                &[("pool", pool), ("function", &s.function)],
+                ratio.min(1.0),
+            );
+        }
+    }
+
     let mut leaves = Vec::new();
     for p in &pools {
         for v in p
@@ -229,6 +306,56 @@ mod tests {
             "tarn_collector_error{source=\"zfs\"} 0",
         ] {
             assert!(m.contains(line), "missing {line}\n{m}");
+        }
+    }
+
+    #[test]
+    fn renders_scrub_state() {
+        let inv = FakeInventory::new(vec![]);
+        let zfs = FakeZfs::new();
+        for (name, dev) in [
+            ("tank", "/dev/sda"),
+            ("fresh", "/dev/sdb"),
+            ("busy", "/dev/sdc"),
+        ] {
+            zfs.create_pool(&CreatePool {
+                name: name.into(),
+                vdev_type: None,
+                devices: vec![dev.into()],
+                spares: Vec::new(),
+                properties: Default::default(),
+                root_properties: Default::default(),
+            })
+            .unwrap();
+        }
+        let scan = |function: &str, state: &str, end: u64, issued: u64| tarn_zfs::Scan {
+            function: function.into(),
+            state: state.into(),
+            start_time: 100,
+            end_time: end,
+            to_examine: 400,
+            issued,
+            errors: 2,
+        };
+        zfs.set_scan("tank", Some(scan("SCRUB", "FINISHED", 1_800_000_000, 400)));
+        zfs.set_scan("busy", Some(scan("RESILVER", "SCANNING", 0, 100)));
+        let m = render(&inv, &zfs, "0.1.0");
+        for line in [
+            "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"tank\"} 1800000000",
+            "tarn_pool_scrub_in_progress{pool=\"tank\"} 0",
+            "tarn_pool_resilver_in_progress{pool=\"busy\"} 1",
+            "tarn_pool_scan_progress_ratio{pool=\"busy\",function=\"RESILVER\"} 0.25",
+            "tarn_pool_scan_errors{pool=\"tank\",function=\"SCRUB\"} 2",
+            "tarn_pool_scrub_in_progress{pool=\"fresh\"} 0",
+        ] {
+            assert!(m.contains(line), "missing {line}\n{m}");
+        }
+        for absent in [
+            "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"fresh\"}",
+            "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"busy\"}",
+            "tarn_pool_scan_progress_ratio{pool=\"tank\"",
+        ] {
+            assert!(!m.contains(absent), "unexpected {absent}\n{m}");
         }
     }
 }

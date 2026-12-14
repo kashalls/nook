@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{Importable, PoolStatus, Vdev};
+use crate::{Importable, PoolStatus, Scan, Vdev};
 
 const GROUPS: &[&str] = &["spares", "logs", "cache", "special", "dedup"];
 
@@ -188,6 +188,42 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
     Ok(pools)
 }
 
+/// Parse `zpool status -j --json-int <pool>` for that pool's latest scan.
+pub fn parse_scan(out: &str, pool: &str) -> Result<Option<Scan>, String> {
+    let v: serde_json::Value = serde_json::from_str(out).map_err(|e| err(e.to_string()))?;
+    let p = v
+        .get("pools")
+        .and_then(|p| p.get(pool))
+        .ok_or_else(|| err(format!("no pool {pool} in the output")))?;
+    let Some(scan) = p.get("scan_stats") else {
+        return Ok(None);
+    };
+    let text = |k: &str| {
+        scan.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| err(format!("scan_stats.{k} is missing")))
+    };
+    let num = |k: &str| {
+        scan.get(k)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| err(format!("scan_stats.{k} is missing or not a number")))
+    };
+    let function = text("function")?;
+    if function == "NONE" {
+        return Ok(None);
+    }
+    Ok(Some(Scan {
+        function,
+        state: text("state")?,
+        start_time: num("start_time")?,
+        end_time: num("end_time")?,
+        to_examine: num("to_examine")?,
+        issued: num("issued")?,
+        errors: num("errors")?,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +393,38 @@ status: One or more devices are missing from the system.
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    const SCRUBBED: &str = r#"{"output_version":{"command":"zpool status","vers_major":0,"vers_minor":1},
+      "pools":{"tank":{"name":"tank","state":"ONLINE","scan_stats":{"function":"SCRUB","state":"FINISHED",
+      "start_time":1765536000,"end_time":1765539723,"to_examine":2147483648,"examined":2147483648,
+      "skipped":0,"processed":0,"errors":0,"bytes_per_scan":0,"pass_start":1765536000,"scrub_pause":0,
+      "scrub_spent_paused":0,"issued_bytes_per_scan":0,"issued":2147483648}}}}"#;
+
+    #[test]
+    fn scan_stats_come_from_the_named_pool() {
+        let scan = super::parse_scan(SCRUBBED, "tank").unwrap().unwrap();
+        assert_eq!(scan.function, "SCRUB");
+        assert_eq!(scan.state, "FINISHED");
+        assert_eq!(scan.end_time, 1_765_539_723);
+        assert_eq!(scan.issued, 2_147_483_648);
+        assert!(super::parse_scan(SCRUBBED, "other").is_err());
+    }
+
+    #[test]
+    fn a_pool_never_scanned_has_no_scan() {
+        let none = r#"{"pools":{"tank":{"name":"tank"}}}"#;
+        assert_eq!(super::parse_scan(none, "tank").unwrap(), None);
+        let func_none = r#"{"pools":{"tank":{"scan_stats":{"function":"NONE","state":"NONE"}}}}"#;
+        assert_eq!(super::parse_scan(func_none, "tank").unwrap(), None);
+    }
+
+    #[test]
+    fn scan_numbers_must_be_numbers() {
+        let strings = SCRUBBED.replace(
+            "\"end_time\":1765539723",
+            "\"end_time\":\"Sat Dec 12 11:02:03 2026\"",
+        );
+        assert!(super::parse_scan(&strings, "tank").is_err());
     }
 }

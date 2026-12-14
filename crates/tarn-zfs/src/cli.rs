@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CreatePool, Error, Importable, Pool, PropValue, Result, Zfs, parse_importable, parse_status,
+    CreatePool, Error, Importable, Pool, PropValue, Result, Scan, Zfs, parse_importable,
+    parse_scan, parse_status,
 };
 
 #[derive(Debug)]
@@ -359,6 +360,14 @@ impl<R: Runner> Zfs for CliZfs<R> {
             .map(drop)
     }
 
+    fn scan(&self, pool: &str) -> Result<Option<Scan>> {
+        let out = self.zpool(
+            Kind::Query,
+            vec![s("status"), s("-j"), s("--json-int"), s(pool)],
+        )?;
+        parse_scan(&out, pool).map_err(|d| parse_err("zpool status -j", d))
+    }
+
     fn features(&self, pool: &str) -> Result<Vec<String>> {
         let out = self.zpool(
             Kind::Query,
@@ -505,6 +514,21 @@ errors: No known data errors
         assert_eq!(props.len(), 2);
         assert_eq!(props["recordsize"].value, "1048576");
         assert_eq!(props["compression"].source, "inherited from tank");
+    }
+
+    #[test]
+    fn scan_asks_for_whole_numbers() {
+        let script = Script::new(vec![(
+            0,
+            r#"{"pools":{"tank":{"scan_stats":{"function":"SCRUB","state":"SCANNING","start_time":10,"end_time":0,"to_examine":100,"issued":25,"errors":0}}}}"#,
+            "",
+        )]);
+        let scan = CliZfs::new(&script).scan("tank").unwrap().unwrap();
+        assert_eq!((scan.state.as_str(), scan.issued), ("SCANNING", 25));
+        assert_eq!(
+            script.calls.lock().unwrap().as_slice(),
+            ["zpool status -j --json-int tank"]
+        );
     }
 
     #[test]

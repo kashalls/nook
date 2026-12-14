@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use cli::{CHANGE_TIMEOUT, CliZfs, Output, QUERY_TIMEOUT, Runner, SystemRunner};
-pub use parse::{parse_importable, parse_status};
+pub use parse::{parse_importable, parse_scan, parse_status};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -129,6 +129,23 @@ pub struct CreatePool {
     pub root_properties: BTreeMap<String, String>,
 }
 
+/// A pool's latest scrub or resilver. ZFS keeps only the latest, so a
+/// resilver replaces the record of the scrub before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scan {
+    /// `SCRUB`, `RESILVER` or `ERRORSCRUB`.
+    pub function: String,
+    /// `SCANNING`, `FINISHED` or `CANCELED`.
+    pub state: String,
+    /// Unix seconds.
+    pub start_time: u64,
+    /// Unix seconds; 0 while scanning.
+    pub end_time: u64,
+    pub to_examine: u64,
+    pub issued: u64,
+    pub errors: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropValue {
     pub value: String,
@@ -150,6 +167,8 @@ pub trait Zfs: Send + Sync {
     fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()>;
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()>;
     fn scrub(&self, pool: &str) -> Result<()>;
+    /// The pool's latest scrub or resilver; `None` if it has never had one.
+    fn scan(&self, pool: &str) -> Result<Option<Scan>>;
     /// The pool features enabled or active on an imported pool: what any
     /// OpenZFS that imports it must support.
     fn features(&self, pool: &str) -> Result<Vec<String>>;
