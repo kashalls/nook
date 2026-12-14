@@ -32,5 +32,5 @@ done
 # disk before the plain ones go, or a power cut now would leave neither.
 sync
 # FAT overwrites file data in place, so this leaves no readable copy on the ESP.
-shred --remove "$src"/*
+shred -u "$src"/*
 rmdir "$src" "$(dirname "$src")"
