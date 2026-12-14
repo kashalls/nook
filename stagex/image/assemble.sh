@@ -12,17 +12,16 @@ cert=/run/secrets/image_cert
 kver=$(ls "$root/usr/lib/modules")
 mkdir -p /out /work/initrd
 
-# The initrd is the image without Tarn, ZFS and the kernel: it only has to
-# find, verify and mount /usr, and create the root partition on first boot.
-cp -a "$root/." /work/initrd/
-rm -rf /work/initrd/usr/lib/modules /work/initrd/usr/local/bin \
-    /work/initrd/usr/lib/systemd/system/tarn* /work/initrd/usr/lib/systemd/system/zfs*
+# The initrd only has to find, verify and mount /usr, and create the root
+# partition on first boot.
+python3 -I /opt/initrd.py "$root" /work/initrd
 ln -sf ../usr/lib/os-release /work/initrd/etc/initrd-release
 # The initrd never runs sysusers itself; udev and journald need the users.
 systemd-sysusers --root=/work/initrd
 ln -sf usr/lib/systemd/systemd /work/initrd/init
 (cd /work/initrd && find . | LC_ALL=C sort | cpio -o -H newc --reproducible --quiet) \
     | xz --check=crc32 -9 >/work/initrd.img
+du -sh /work/initrd /work/initrd.img
 
 # systemd-boot, signed, as the removable-media path and its own path.
 mkdir -p "$root/boot" "$root/efi/EFI/BOOT" "$root/efi/EFI/systemd" "$root/efi/EFI/Linux"

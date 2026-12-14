@@ -52,7 +52,7 @@ All base images are pinned by digest.
 The image stage:
 
 1. **Root filesystem.** Copy every runtime package and Tarn's binaries into one `/usr` tree. Add the files `image/mkosi.extra` adds today, and the factory `/etc`.
-2. **Initrd.** Build it from the same packages: systemd, `repart`, `veritysetup`, and the erofs and dm-verity modules.
+2. **Initrd.** `stagex/image/initrd.py` copies from the root only what finds, verifies and mounts `/usr` and creates the root partition: systemd without networking, updates or the boot loader, udev and its rules, mke2fs and e2fsck, busybox for the emergency shell, and every library those link or that systemd's `.note.dlopen` lists. erofs and dm-verity are built into the kernel. The build fails if a listed program is missing, or if a udev rule runs a program the image has and the initrd lacks.
 3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
 4. **Disk.** Run `systemd-repart` with the same definitions as `image/mkosi.repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
 5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
