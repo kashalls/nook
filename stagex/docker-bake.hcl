@@ -14,8 +14,7 @@ variable "IMAGE_VERSION" {
   default = "0.0.0"
 }
 
-# The image signing key and certificate (PEM), as in image/mkosi.key and
-# image/mkosi.crt.
+# The image signing key and certificate (PEM).
 variable "TARN_IMAGE_KEY" {
   default = ""
 }
@@ -131,7 +130,7 @@ target "binaries" {
   }
 }
 
-# Run image/stage.sh first: it fills image/mkosi.extra.
+# Run image/stage.sh first: it fills image/extra.
 target "image" {
   inherits = ["_package"]
   context  = "stagex/image"
@@ -139,8 +138,8 @@ target "image" {
     IMAGE_VERSION = IMAGE_VERSION
   }
   contexts = {
-    "extra"           = "image/mkosi.extra"
-    "repart"          = "image/mkosi.repart"
+    "extra"           = "image/extra"
+    "repart"          = "image/repart"
     "tarn/lvm2"       = "target:lvm2"
     "tarn/popt"       = "target:popt"
     "tarn/cryptsetup" = "target:cryptsetup"
@@ -159,5 +158,5 @@ target "image" {
     "id=image_key,src=${TARN_IMAGE_KEY}",
     "id=image_cert,src=${TARN_IMAGE_CERT}",
   ]
-  output = ["type=local,dest=image/mkosi.output/stagex-${IMAGE_VERSION}"]
+  output = ["type=local,dest=image/output/${IMAGE_VERSION}"]
 }

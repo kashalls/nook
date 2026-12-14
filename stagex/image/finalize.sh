@@ -25,8 +25,9 @@ rm -f /usr/lib/libncurses++*
 rm -f /usr/lib/systemd/system/ldconfig.service /usr/lib/systemd/system/*/ldconfig.service
 systemd-hwdb update --usr
 
-# The pool features this version's OpenZFS supports, as image/mkosi.finalize
-# publishes them: OpenZFS's list for its own major.minor release is the newest.
+# The pool features this version's OpenZFS supports, for hosts to check their
+# pools against before booting it: OpenZFS's list for its own major.minor
+# release is the newest.
 ver=$(ls /usr/share/zfs/compatibility.d | sed -n 's/^openzfs-\([0-9]*\.[0-9]*\)$/\1/p' |
     sort -t. -k1,1n -k2,2n | tail -n 1)
 [ -n "$ver" ] || { echo "no OpenZFS compatibility list" >&2; exit 1; }

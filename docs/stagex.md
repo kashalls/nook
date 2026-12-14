@@ -1,6 +1,6 @@
 # Building Tarn on StageX
 
-Tarn's image is built with mkosi from Debian packages. This plan moves the whole build to [StageX](https://stagex.tools/): a Linux distribution that is bootstrapped from a tiny seed, reproducible, and signed by several maintainers. Every StageX package is an OCI image layer built from a Containerfile.
+Tarn's image is built on [StageX](https://stagex.tools/). Up to v0.2.0 it was built with mkosi from Debian packages; this is the plan that moved it. StageX is a Linux distribution that is bootstrapped from a tiny seed, reproducible, and signed by several maintainers. Every StageX package is an OCI image layer built from a Containerfile.
 
 We gain three things:
 
@@ -51,12 +51,12 @@ All base images are pinned by digest.
 
 The image stage:
 
-1. **Root filesystem.** Copy every runtime package and Tarn's binaries into one `/usr` tree. Add the files `image/mkosi.extra` adds today, and the factory `/etc`.
+1. **Root filesystem.** Copy every runtime package and Tarn's binaries into one `/usr` tree. Add the files in `image/extra`, and the factory `/etc`.
 2. **Initrd.** `stagex/image/initrd.py` copies from the root only what finds, verifies and mounts `/usr` and creates the root partition: systemd without networking, updates or the boot loader, udev and its rules, mke2fs and e2fsck, busybox for the emergency shell, and every library those link or that systemd's `.note.dlopen` lists. erofs and dm-verity are built into the kernel. The build fails if a listed program is missing, or if a udev rule runs a program the image has and the initrd lacks.
 3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
-4. **Disk.** Run `systemd-repart` with the same definitions as `image/mkosi.repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
+4. **Disk.** Run `systemd-repart` with the definitions in `image/repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
 5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
-6. **Output.** Write the same files mkosi writes today: `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`. That way `image/test.sh`, `image/update-test.sh` and the release workflow work unchanged.
+6. **Output.** Write the files mkosi wrote: `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`. sysupdate's transfer definitions match these names, so hosts installed from a mkosi release find StageX releases.
 
 Signing keys reach the build as BuildKit secrets, never as layers.
 
@@ -86,9 +86,9 @@ Signing and reproducibility pull against each other:
 
 1. **Binaries:** the x86_64 Linux binaries are built in `pallet-rust`, and CI checks that two builds match. Done in the first PR.
 2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel, OpenZFS, the NFS server and smartctl. Each one is built and checked in CI.
-3. **Image:** assembly, then the existing boot test (`image/test.sh`) against the StageX image, alongside the Debian one.
-4. **Updates:** the existing A/B update and rollback test (`image/update-test.sh`) passes on the StageX image.
-5. **Switch:** releases ship the StageX image. mkosi and the Debian configuration are removed.
+3. **Image:** assembly, then the boot test (`image/test.sh`) against the StageX image. Done.
+4. **Updates:** the A/B update and rollback test (`image/update-test.sh`) passes on the StageX image. Done.
+5. **Switch:** releases ship the StageX image, built without the CI cache and signed with the release keys, the module key among them. mkosi and the Debian configuration are removed. Hosts on v0.2.0, the last Debian release, update in place: CI builds v0.2.0 from its tag, updates it to this branch's image, and checks that the pool, an NFS share and the file on it come through, and that the new version's first boot has no failures. The release job first runs at the next tag.
 6. **Secure Boot:** opt-in, and tested both ways. Every build is signed and boots with Secure Boot off; a user who wants it trusts our key in their firmware and turns it on. Either way, the kernel only loads modules we signed.
 
 ## Limits
