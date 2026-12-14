@@ -1,0 +1,6 @@
+# The services the image's daemons look up by name: rpcbind and rpc.nfsd fail
+# without them, and StageX has no netbase to provide the full list.
+sunrpc		111/tcp		portmapper rpcbind
+sunrpc		111/udp		portmapper rpcbind
+nfs		2049/tcp
+nfs		2049/udp
