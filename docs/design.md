@@ -198,6 +198,7 @@ No shell, but no dead ends either:
 - One Prometheus endpoint from the host: pool state, vdev errors, scrub age and result, capacity, ARC stats, SMART attributes and temperature per disk (labelled by WWN, serial and bay if known), workload restarts.
 - An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling.
 - Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%.
+- Log shipping to syslog servers and SIEMs, set in the config under `host.logging.destinations`. Each destination is an endpoint over TCP, optionally TLS, in one of two formats: `rfc5424` (syslog) or `json_lines`, which suits collectors such as Vector and Fluent Bit. A small shipper in Tarn follows the journal from a saved cursor, so a reboot or an unreachable endpoint neither loses nor repeats entries. It sends the host's logs, kernel audit records and the event stream. TLS verifies the server against a CA in the config and can present a client certificate. UDP syslog is left out: it drops messages silently and can't be encrypted. The image gets no syslog daemon.
 - `tarnctl dashboard`: a live terminal view of one host from any workstation, in the spirit of `talosctl dashboard`. It shows:
   - version, uptime, health, CPU, memory and load (the `System` RPC);
   - gateways, DNS and each interface's addresses and traffic;
@@ -221,7 +222,7 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 | --- | --- | --- |
 | M0 | Image builds and boots; `apid`, `storaged` read-only; import an existing pool by GUID | Existing pool imports read-only and `tarnctl pool status` matches `zpool status` |
 | M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset |
-| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `tarnctl dashboard` | A pulled disk raises an event within a minute and shows in `tarnctl dashboard`; scrub results are visible as metrics |
+| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `tarnctl dashboard`; alert rules; log shipping | A pulled disk raises an event within a minute and shows in `tarnctl dashboard`; scrub results are visible as metrics; the host's logs and events reach a syslog endpoint over TLS |
 | M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
 | M4 | Pool create/replace/spare with plan approval; replication image | Disk replacement end to end through the API on real hardware |
 | M5 | CSI driver, NVMe-oF image, UI | A Kubernetes cluster runs its PVCs from Tarn |
