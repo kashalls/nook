@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         # Together these build every package.
-        target: [erofs-utils, linux, systemd, zfs]
+        target: [erofs-utils, linux, nfs-utils, rpcbind, systemd, zfs]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +128,8 @@ jobs:
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
       - name: Build 0.2.0
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -146,6 +148,8 @@ jobs:
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
       - name: Stage a tarnd that never starts
         run: |
           broken=$RUNNER_TEMP/broken
@@ -178,6 +182,8 @@ jobs:
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
       - run: ls -lhR image/mkosi.output
       - name: Install the test tools
         run: |

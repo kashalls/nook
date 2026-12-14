@@ -1,0 +1,21 @@
+# Netlink libraries, which nfs-utils needs. musl.patch is Alpine's: libnl's
+# private kernel headers otherwise redefine musl's in6_addr.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-bison . /
+COPY --from=stagex/core-flex . /
+COPY --from=stagex/core-linux-headers . /
+ADD --checksum=sha256:fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18 \
+    https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz /src/
+COPY musl.patch /src/
+WORKDIR /src
+RUN tar -xzf libnl-3.12.0.tar.gz
+WORKDIR /src/libnl-3.12.0
+RUN --network=none <<-EOF
+	set -eux
+	patch -p1 < /src/musl.patch
+	./configure --prefix=/usr --sysconfdir=/etc --disable-static --disable-cli
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /

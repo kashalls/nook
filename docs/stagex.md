@@ -17,13 +17,14 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | Need | Source |
 | --- | --- |
 | Rust toolchain, clang, cmake, perl, meson, ninja, gperf | StageX pallets and packages |
-| musl, OpenSSL, zlib, xz, libffi, attr, acl, libcap, util-linux, elfutils, kmod, libaio, json-c, argon2, tpm2-tss, libseccomp, gpg, e2fsprogs, dosfstools | StageX packages |
+| musl, OpenSSL, zlib, xz, libffi, attr, acl, libcap, util-linux, elfutils, kmod, libaio, json-c, argon2, tpm2-tss, libseccomp, gpg, e2fsprogs, dosfstools, libevent, SQLite | StageX packages |
 | Kernel | **Ours.** StageX's server config plus `stagex/packages/linux/tarn.config`: module signing by our key, lockdown, the hardening Talos uses, and the console fonts. |
 | OpenZFS 2.4.5 (supports Linux 4.18 to 7.3) | **Ours**, built against our kernel. The module is signed. |
 | systemd | **Ours**, with these turned on: systemd-boot and the stub, `repart`, `sysupdate`, `veritysetup`, `tmpfiles`, `networkd`, `resolved`, TPM2, OpenSSL, seccomp |
 | libcryptsetup (and device-mapper from lvm2, with its udev rules) | **Ours.** systemd-veritysetup needs it. |
-| libtirpc | **Ours.** OpenZFS needs it on musl. |
+| libtirpc | **Ours.** OpenZFS, rpcbind and nfs-utils need it on musl, with its RPC database, since musl has none. |
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
+| nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
 
 D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as root, so they talk to systemd over its private socket.
 
@@ -83,7 +84,7 @@ Signing and reproducibility pull against each other:
 ## Steps
 
 1. **Binaries:** the x86_64 Linux binaries are built in `pallet-rust`, and CI checks that two builds match. Done in the first PR.
-2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel and OpenZFS. Each one is built and checked in CI.
+2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel, OpenZFS, and the NFS server. Each one is built and checked in CI.
 3. **Image:** assembly, then the existing boot test (`image/test.sh`) against the StageX image, alongside the Debian one.
 4. **Updates:** the existing A/B update and rollback test (`image/update-test.sh`) passes on the StageX image.
 5. **Switch:** releases ship the StageX image. mkosi and the Debian configuration are removed.
