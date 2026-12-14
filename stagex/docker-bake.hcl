@@ -25,7 +25,7 @@ variable "TARN_IMAGE_CERT" {
 }
 
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils"]
 }
 
 target "_package" {
@@ -94,6 +94,30 @@ target "zfs" {
   }
 }
 
+target "libnl" {
+  inherits = ["_package"]
+  context  = "stagex/packages/libnl"
+}
+
+target "rpcbind" {
+  inherits = ["_package"]
+  context  = "stagex/packages/rpcbind"
+  contexts = {
+    "tarn/libtirpc" = "target:libtirpc"
+    "tarn/systemd"  = "target:systemd"
+  }
+}
+
+target "nfs-utils" {
+  inherits = ["_package"]
+  context  = "stagex/packages/nfs-utils"
+  contexts = {
+    "tarn/libnl"    = "target:libnl"
+    "tarn/libtirpc" = "target:libtirpc"
+    "tarn/systemd"  = "target:systemd"
+  }
+}
+
 target "binaries" {
   context    = "."
   dockerfile = "stagex/tarn.Containerfile"
@@ -121,6 +145,9 @@ target "image" {
     "tarn/linux"      = "target:linux"
     "tarn/lz4"        = "target:lz4"
     "tarn/erofs-utils" = "target:erofs-utils"
+    "tarn/libnl"       = "target:libnl"
+    "tarn/rpcbind"     = "target:rpcbind"
+    "tarn/nfs-utils"   = "target:nfs-utils"
   }
   secret = [
     "id=image_key,src=${TARN_IMAGE_KEY}",
