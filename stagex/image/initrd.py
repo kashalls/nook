@@ -65,6 +65,7 @@ SKIP = [
 TREES = [
     "etc",
     "usr/lib/systemd/system",
+    "usr/lib/systemd/system.conf.d",
     "usr/lib/udev/rules.d",
     "usr/lib/modprobe.d",
     "usr/lib/sysctl.d",
