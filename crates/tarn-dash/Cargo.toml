@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 ratatui = "0.30.0"
-tarn-api = { version = "0.1.0", path = "../tarn-api" }
+tarn-api = { version = "0.2.0", path = "../tarn-api" }
 
 [lints]
 workspace = true
