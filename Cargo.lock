@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "prost",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-disks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustls-pki-types",
  "serde",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-pki"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-plan"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "serde",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-zfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2577,7 +2577,7 @@ dependencies = [
 
 [[package]]
 name = "tarnctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "tarnd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
