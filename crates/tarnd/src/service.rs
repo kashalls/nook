@@ -1,19 +1,23 @@
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
+use tarn_api::events::event;
 use tarn_api::pki::Role;
 use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
-    ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, GetConfigRequest, GetConfigResponse,
-    PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest, RebootResponse,
-    SystemRequest, SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
-    UpgradeResponse, VersionRequest, VersionResponse,
+    ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, Event, EventsRequest,
+    GetConfigRequest, GetConfigResponse, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse,
+    RebootRequest, RebootResponse, Severity, SystemRequest, SystemResponse, UpdatesRequest,
+    UpdatesResponse, UpgradeRequest, UpgradeResponse, VersionRequest, VersionResponse,
 };
 use tarn_config::Config;
 use tarn_host::{ErrorKind, Host, HostError};
 use tarn_plan::Plan;
+use tokio::sync::broadcast::error::RecvError;
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
+use crate::events::Hub;
 use crate::store::Store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -50,6 +54,7 @@ pub struct Service {
     /// A fixed name to report; `None` reports the host's current one, which
     /// the config can change.
     pub hostname: Option<String>,
+    pub events: Arc<Hub>,
 }
 
 /// Who made a request: a short fingerprint of the client certificate.
@@ -108,6 +113,55 @@ fn plan_json(p: &Plan) -> String {
 
 #[tonic::async_trait]
 impl tarn_api::Tarn for Service {
+    type EventsStream = ReceiverStream<Result<Event, Status>>;
+
+    async fn events(
+        &self,
+        req: Request<EventsRequest>,
+    ) -> Result<Response<Self::EventsStream>, Status> {
+        allow(&req, Role::Read)?;
+        let EventsRequest { after, follow } = req.into_inner();
+        let (past, mut rx) = self.events.since(after);
+        let (tx, out) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut last = after;
+            for e in past {
+                last = e.seq;
+                if tx.send(Ok(e)).await.is_err() {
+                    return;
+                }
+            }
+            if !follow {
+                return;
+            }
+            loop {
+                let e = tokio::select! {
+                    _ = tx.closed() => return,
+                    e = rx.recv() => e,
+                };
+                match e {
+                    Ok(e) if e.seq > last => {
+                        last = e.seq;
+                        if tx.send(Ok(e)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        let _ = tx
+                            .send(Err(Status::resource_exhausted(format!(
+                                "fell behind the event stream; ask again with after {last}"
+                            ))))
+                            .await;
+                        return;
+                    }
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(out)))
+    }
+
     async fn system(
         &self,
         req: Request<SystemRequest>,
@@ -205,6 +259,17 @@ impl tarn_api::Tarn for Service {
             generation,
             "apply succeeded"
         );
+        if applied.steps_run > 0 {
+            self.events.publish(event(
+                Severity::Info,
+                "config.applied",
+                &format!("generation {generation}"),
+                format!(
+                    "config generation {generation} applied by {who}: {} step(s)",
+                    applied.steps_run
+                ),
+            ));
+        }
         Ok(Response::new(ApplyResponse {
             plan_json: plan_json(&applied.plan),
             steps_run: u32::try_from(applied.steps_run).unwrap_or(u32::MAX),
@@ -264,8 +329,15 @@ impl tarn_api::Tarn for Service {
         let who = caller(&req);
         let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
         let version = req.into_inner().version;
-        self.blocking(move |h| h.upgrade(&version, approval.as_ref(), &who))
+        let (v, w) = (version.clone(), who.clone());
+        self.blocking(move |h| h.upgrade(&v, approval.as_ref(), &w))
             .await?;
+        self.events.publish(event(
+            Severity::Info,
+            "os.upgrade",
+            &version,
+            format!("upgrade to {version} started by {who}"),
+        ));
         Ok(Response::new(UpgradeResponse {}))
     }
 
@@ -276,8 +348,15 @@ impl tarn_api::Tarn for Service {
         allow(&req, Role::Admin)?;
         let who = caller(&req);
         let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
-        self.blocking(move |h| h.reboot(approval.as_ref(), &who))
+        let w = who.clone();
+        self.blocking(move |h| h.reboot(approval.as_ref(), &w))
             .await?;
+        self.events.publish(event(
+            Severity::Warning,
+            "os.reboot",
+            "host",
+            format!("reboot requested by {who}"),
+        ));
         Ok(Response::new(RebootResponse {}))
     }
 }

@@ -20,6 +20,14 @@ c disks
 mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
+for _ in $(seq 15); do
+    c events >"$work/events"
+    grep -q 'pool tank imported' "$work/events" && break
+    sleep 2
+done
+cat "$work/events"
+grep -q 'config generation 1 applied by' "$work/events"
+grep -q 'pool tank imported' "$work/events" || { echo "no event for the new pool" >&2; exit 1; }
 c version | grep -q '^host:   tarn-ci ' || { echo "the hostname wasn't applied" >&2; exit 1; }
 if [ -n "${TARN_SCREENSHOT:-}" ]; then
     # Let the console redraw with the new pool first.

@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
@@ -73,6 +74,9 @@ async fn wait(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
+/// How often to look for changes in pools and disks.
+const EVENT_CHECK: Duration = Duration::from_secs(10);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -131,10 +135,23 @@ async fn main() -> anyhow::Result<()> {
     let (tx, rx) = watch::channel(false);
     tokio::spawn(shutdown_signal(tx));
 
+    let events = Arc::new(tarnd::events::Hub::new());
+    events.publish(tarn_api::events::event(
+        tarn_api::v1alpha1::Severity::Info,
+        "tarnd.started",
+        "tarnd",
+        format!("tarnd {} started", tarnd::service::VERSION),
+    ));
+    tokio::spawn(tarnd::events::watch(
+        host.clone(),
+        events.clone(),
+        EVENT_CHECK,
+    ));
     let svc = Service {
         host: host.clone(),
         store,
         hostname: None,
+        events,
     };
     let metrics_task = tokio::spawn(tarnd::serve_metrics(
         metrics,

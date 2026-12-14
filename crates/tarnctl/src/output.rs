@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use tarn_api::v1alpha1::{Disk, Pool, PoolsResponse, Vdev};
+use tarn_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Vdev};
 use tarn_plan::Plan;
 
 pub fn bytes(n: u64) -> String {
@@ -47,6 +47,20 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
 
 fn dash(s: &str) -> String {
     if s.is_empty() { "-".into() } else { s.into() }
+}
+
+/// One line: when, how serious, what.
+pub fn event(e: &v1alpha1::Event) -> String {
+    let severity = match e.severity() {
+        v1alpha1::Severity::Critical => "CRITICAL",
+        v1alpha1::Severity::Warning => "WARNING",
+        _ => "INFO",
+    };
+    format!(
+        "{}  {severity:<8}  {}",
+        tarn_api::events::utc(e.time),
+        e.message
+    )
 }
 
 pub fn disks(disks: &[Disk]) -> String {
