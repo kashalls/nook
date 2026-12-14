@@ -78,6 +78,9 @@ pub struct DiskInfo {
     pub disk: Disk,
     /// The imported pool the disk is part of, if any.
     pub member_of: Option<String>,
+    /// The latest SMART reading, if the disk has been read.
+    #[serde(default)]
+    pub smart: Option<smart::Health>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +280,11 @@ fn unavailable(e: impl std::fmt::Display) -> HostError {
 
 impl Host for Local {
     fn disks(&self) -> Result<Vec<DiskInfo>, HostError> {
+        let readings = self
+            .smart
+            .as_ref()
+            .map(|s| s.readings())
+            .unwrap_or_default();
         let pools = self.zfs.pools().map_err(unavailable)?;
         let mut members = BTreeMap::new();
         for p in &pools {
@@ -293,6 +301,7 @@ impl Host for Local {
             .into_iter()
             .map(|disk| DiskInfo {
                 member_of: members.get(&disk.name).cloned(),
+                smart: readings.get(&disk.name).map(smart::Health::from),
                 disk,
             })
             .collect())

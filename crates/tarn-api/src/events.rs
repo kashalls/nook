@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::v1alpha1::{Disk, Event, Pool, Severity, Vdev};
+use crate::v1alpha1::{Disk, Event, Pool, Severity, SmartHealth, Vdev};
 
 /// An event not yet published: no sequence number or time.
 pub fn event(severity: Severity, kind: &str, subject: &str, message: String) -> Event {
@@ -196,6 +196,9 @@ pub fn changes(
             )),
             Some(_) => {}
         }
+        if let (Some(o), Some(h)) = (old_d.get(name).and_then(|o| o.smart.as_ref()), &d.smart) {
+            smart_changes(name, o, h, &mut out);
+        }
     }
     for (name, d) in old_d.iter().filter(|(n, _)| !new_d.contains_key(*n)) {
         let (severity, message) = if d.member_of.is_empty() {
@@ -209,6 +212,107 @@ pub fn changes(
         out.push(event(severity, "disk.removed", name, message));
     }
     out
+}
+
+/// The temperature a disk should stay under, as the alert rules have it.
+fn hot(h: &SmartHealth) -> i64 {
+    if h.nvme { 70 } else { 55 }
+}
+
+fn smart_changes(name: &str, o: &SmartHealth, h: &SmartHealth, out: &mut Vec<Event>) {
+    let mut push = |severity, kind, message| out.push(event(severity, kind, name, message));
+    match (o.passed, h.passed) {
+        (Some(true), Some(false)) => push(
+            Severity::Critical,
+            "disk.smart",
+            format!("disk {name} failed its SMART health check"),
+        ),
+        (Some(false), Some(true)) => push(
+            Severity::Info,
+            "disk.smart",
+            format!("disk {name} passes its SMART health check again"),
+        ),
+        _ => {}
+    }
+    if h.unreadable_sectors > o.unreadable_sectors {
+        push(
+            Severity::Warning,
+            "disk.sectors",
+            format!(
+                "disk {name} has {} unreadable sectors (was {})",
+                h.unreadable_sectors, o.unreadable_sectors
+            ),
+        );
+    }
+    if h.reallocated_sectors > o.reallocated_sectors {
+        push(
+            Severity::Warning,
+            "disk.sectors",
+            format!(
+                "disk {name} has reallocated {} sectors (was {})",
+                h.reallocated_sectors, o.reallocated_sectors
+            ),
+        );
+    }
+    match (o.nvme_critical_warning, h.nvme_critical_warning) {
+        (0, w) if w != 0 => push(
+            Severity::Critical,
+            "disk.smart",
+            format!("disk {name} reports NVMe critical warning {w:#04x}"),
+        ),
+        (w, 0) if w != 0 => push(
+            Severity::Info,
+            "disk.smart",
+            format!("disk {name} no longer reports an NVMe critical warning"),
+        ),
+        _ => {}
+    }
+    if h.nvme_media_errors > o.nvme_media_errors {
+        push(
+            Severity::Warning,
+            "disk.sectors",
+            format!(
+                "disk {name} has {} media errors (was {})",
+                h.nvme_media_errors, o.nvme_media_errors
+            ),
+        );
+    }
+    if let (Some(was), Some(now)) = (o.temperature_celsius, h.temperature_celsius) {
+        let limit = hot(h);
+        if was < limit && now >= limit {
+            push(
+                Severity::Warning,
+                "disk.temperature",
+                format!("disk {name} is at {now}°C"),
+            );
+        } else if was >= limit && now < limit {
+            push(
+                Severity::Info,
+                "disk.temperature",
+                format!("disk {name} is back to {now}°C"),
+            );
+        }
+    }
+}
+
+/// A disk's health in a few characters, such as `ok 38°C`, `WARN` or `FAILED`.
+pub fn health(h: Option<&SmartHealth>) -> String {
+    let Some(h) = h else {
+        return "-".into();
+    };
+    let state = if h.passed == Some(false) {
+        "FAILED"
+    } else if h.nvme_critical_warning != 0 || h.unreadable_sectors != 0 {
+        "WARN"
+    } else if h.passed == Some(true) {
+        "ok"
+    } else {
+        "?"
+    };
+    match h.temperature_celsius {
+        Some(t) => format!("{state} {t}°C"),
+        None => state.into(),
+    }
 }
 
 /// A byte count in binary units, such as `1.5 TiB`.
@@ -315,5 +419,44 @@ mod tests {
         assert_eq!(utc(1_797_139_815), "2026-12-13 05:30:15Z");
         assert_eq!(utc(1_709_251_199), "2024-02-29 23:59:59Z");
         assert_eq!(utc(0), "1970-01-01 00:00:00Z");
+    }
+
+    #[test]
+    fn smart_changes_are_events() {
+        let read = |passed, temp, pending| Disk {
+            smart: Some(SmartHealth {
+                passed: Some(passed),
+                temperature_celsius: Some(temp),
+                unreadable_sectors: pending,
+                ..SmartHealth::default()
+            }),
+            ..disk("sda", "tank")
+        };
+        let kinds = |old: Disk, new: Disk| -> Vec<(i32, String)> {
+            changes(&[], &[old], &[], &[new])
+                .into_iter()
+                .map(|e| (e.severity, e.message))
+                .collect()
+        };
+        assert_eq!(kinds(read(true, 40, 0), read(true, 41, 0)), []);
+        assert_eq!(
+            kinds(read(true, 40, 0), read(false, 56, 8)),
+            [
+                (
+                    Severity::Critical as i32,
+                    "disk sda failed its SMART health check".into()
+                ),
+                (
+                    Severity::Warning as i32,
+                    "disk sda has 8 unreadable sectors (was 0)".into()
+                ),
+                (Severity::Warning as i32, "disk sda is at 56°C".into()),
+            ]
+        );
+        assert_eq!(
+            kinds(read(true, 56, 8), read(true, 50, 8)),
+            [(Severity::Info as i32, "disk sda is back to 50°C".into())]
+        );
+        assert_eq!(kinds(disk("sda", "tank"), read(false, 80, 9)), []);
     }
 }

@@ -74,10 +74,14 @@ pub fn disks(disks: &[Disk]) -> String {
                 dash(&d.serial),
                 dash(&d.model),
                 dash(&d.member_of),
+                tarn_api::events::health(d.smart.as_ref()),
             ]
         })
         .collect();
-    table(&["NAME", "SIZE", "WWN", "SERIAL", "MODEL", "POOL"], &rows)
+    table(
+        &["NAME", "SIZE", "WWN", "SERIAL", "MODEL", "POOL", "HEALTH"],
+        &rows,
+    )
 }
 
 fn vdev_rows(v: &Vdev, depth: usize, rows: &mut Vec<Vec<String>>) {
