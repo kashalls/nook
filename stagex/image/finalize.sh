@@ -19,6 +19,8 @@ ln -s ../usr/lib/os-release /etc/os-release
 rm -rf /usr/include /usr/share/man /usr/share/doc /usr/share/info \
     /usr/lib/pkgconfig /usr/share/pkgconfig /usr/share/aclocal
 find /usr/lib -name '*.a' -delete
+# ncurses' C++ binding: nothing uses it, and it would need libc++.
+rm -f /usr/lib/libncurses++*
 
 # The image ships only /usr; tmpfiles links what the host needs from here.
 mkdir -p /usr/share/factory
@@ -33,7 +35,7 @@ missing=$(find /usr -type f \( -perm -u+x -o -name '*.so*' \) | while read -r f;
     *.so | *.so.*) errors='Error loading shared library' ;;
     *) errors='Error (loading shared library|relocating)' ;;
     esac
-    /lib/ld-musl-x86_64.so.1 --list "$f" 2>&1 >/dev/null |
+    LD_LIBRARY_PATH=/usr/lib/systemd /lib/ld-musl-x86_64.so.1 --list "$f" 2>&1 >/dev/null |
         grep -E "$errors" | sed "s|^|$f: |" || true
 done)
 if [ -n "$missing" ]; then

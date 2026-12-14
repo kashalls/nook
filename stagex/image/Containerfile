@@ -24,6 +24,7 @@ COPY --from=stagex/user-json-c . /
 COPY --from=stagex/user-kmod . /
 COPY --from=stagex/user-libaio . /
 COPY --from=stagex/user-libassuan . /
+COPY --from=stagex/core-libcap-ng . /
 COPY --from=stagex/user-libgcrypt . /
 COPY --from=stagex/user-libgpg-error . /
 COPY --from=stagex/user-libksba . /
