@@ -1,11 +1,11 @@
 # Building Tarn on StageX
 
-Tarn's image is built on [StageX](https://stagex.tools/). Up to v0.2.0 it was built with mkosi from Debian packages; this is the plan that moved it. StageX is a Linux distribution that is bootstrapped from a tiny seed, reproducible, and signed by several maintainers. Every StageX package is an OCI image layer built from a Containerfile.
+Tarn's image is built on [StageX](https://stagex.tools/). StageX is a Linux distribution that is bootstrapped from a tiny seed, reproducible, and signed by several maintainers. Every StageX package is an OCI image layer built from a Containerfile.
 
 We gain three things:
 
 - **Rebuildable from source.** Anyone can rebuild a release, toolchain included, and get the same bytes we published.
-- **Our own kernel.** It lets us sign the ZFS module with our own key, which is what booting with Secure Boot on needs. Under Secure Boot, Debian's kernel only loads modules signed by Debian or by a MOK key.
+- **Our own kernel.** It lets us sign the ZFS module with our own key, which is what booting with Secure Boot on needs. Under Secure Boot, a distribution's kernel only loads modules signed by the distribution or by a MOK key.
 - **Only what Tarn needs.** Every package in the image is one we chose, with the build options we chose.
 
 Talos takes the same path: its toolchain is bootstrapped with StageX ([siderolabs/toolchain](https://github.com/siderolabs/toolchain)), and it builds its own systemd, cryptsetup, ZFS and sd-boot packages on top ([siderolabs/pkgs](https://github.com/siderolabs/pkgs)).
@@ -56,20 +56,20 @@ The image stage:
 3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
 4. **Disk.** Run `systemd-repart` with the definitions in `image/repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
 5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
-6. **Output.** Write the files mkosi wrote: `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`. sysupdate's transfer definitions match these names, so hosts installed from a mkosi release find StageX releases.
+6. **Output.** Write `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`, the names sysupdate's transfer definitions match.
 
 Signing keys reach the build as BuildKit secrets, never as layers.
 
 ## What booting it needed
 
-Debian's packages do several things a from-source build has to do itself:
+A distribution's packages do several things a from-source build has to do itself:
 
 - **device-mapper's udev rules.** lvm2 only installs them with `--enable-udev_rules`. Without them a dm device never gets `DM_NAME`, so `/dev/mapper/usr` never appears and the initrd waits forever for `/usr`.
 - **udev's built-in blkid.** lvm2's configure only uses it if it finds libudev, which systemd builds after lvm2. The rule otherwise runs a `blkid` program, which in the image is busybox's; it ignores `-o udev`, and udev rejects its output. The lvm2 package rewrites the rule.
 - **A separate `/usr/sbin`.** StageX's packages install there, so systemd is built with `split-bin=true`. Otherwise its default `PATH` leaves out `/usr/sbin`, and repart can't find `mkfs.ext4` to format the root.
 - **Users in the initrd.** The initrd never runs sysusers itself, so `assemble.sh` does, for udev and journald.
 - **musl has no `ldconfig`.** `ldconfig.service` is removed, or it fails on every boot.
-- **The hardware database.** `finalize.sh` builds it, as Debian's packaging does.
+- **The hardware database.** `finalize.sh` builds it, as distributions' packaging does.
 - **libseccomp.** systemd loads it with `dlopen`, and without it skips every `SystemCallFilter=`, silently. `finalize.sh` checks it's there, and the image test checks systemd reports `+SECCOMP`.
 - **Kernel modules on demand.** Talos's kernel sets a static usermode helper, routed to its init. We don't: with nothing to route to, the kernel couldn't load modules on demand.
 
@@ -82,14 +82,10 @@ Signing and reproducibility pull against each other:
 - **Checking a rebuild.** Someone rebuilding without our keys compares the unsigned outputs, or strips the signatures before comparing.
 - **CI.** It builds twice and checks that the bytes match, as the binaries job already does.
 
-## Steps
+## Still to do
 
-1. **Binaries:** the x86_64 Linux binaries are built in `pallet-rust`, and CI checks that two builds match. Done in the first PR.
-2. **Packages:** libtirpc, device-mapper and libcryptsetup, erofs-utils, systemd, the kernel, OpenZFS, the NFS server and smartctl. Each one is built and checked in CI.
-3. **Image:** assembly, then the boot test (`image/test.sh`) against the StageX image. Done.
-4. **Updates:** the A/B update and rollback test (`image/update-test.sh`) passes on the StageX image. Done.
-5. **Switch:** releases ship the StageX image, built without the CI cache and signed with the release keys, the module key among them. mkosi and the Debian configuration are removed. Hosts on v0.2.0, the last Debian release, update in place: CI builds v0.2.0 from its tag, updates it to this branch's image, and checks that the pool, an NFS share and the file on it come through, and that the new version's first boot has no failures. Two things had to match what v0.2.0 left behind. Its hosts sealed their credentials to PCR 11 values signed with the image key, so the StageX UKI signs its own the same way, with the initrd-only policy mkosi also added. And Debian's repart gave their second signature partition a share of the free space: systemd 262 refuses to dissect a disk with a signature partition over 4M, so ours carries upstream's fix, which ignores such a partition instead. The release job first runs at the next tag.
-6. **Secure Boot:** opt-in, and tested both ways. Every build is signed and boots with Secure Boot off; a user who wants it trusts our key in their firmware and turns it on. Either way, the kernel only loads modules we signed.
+- **Secure Boot on.** Every build is signed and boots with Secure Boot off; a user who wants it trusts our key in their firmware and turns it on. Either way, the kernel only loads modules we signed. No test boots with Secure Boot on yet.
+- **Rebuild checks for the image.** CI checks that two builds of the binaries match; the packages and the image aren't compared yet.
 
 ## Limits
 
