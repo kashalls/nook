@@ -122,6 +122,7 @@ Network: DHCP on every wired interface by default through systemd-networkd. A `n
 - One X.509 key serves both Secure Boot and verity, as mkosi's defaults do. Until the boot verifies the verity signature itself, the trust in `/usr` comes from the `usrhash=` inside the signed UKI.
 - None of them can be keyless like the CLI's Sigstore signing: firmware, sysupdate and the kernel need a long-lived key. They live in the secrets of the `release` environment, which only tag builds can use, with an offline backup. `image/keys/generate.sh` makes the image and update keys, and `image/keys/generate-module-key.sh` the module key.
 - Users enroll the Secure Boot key themselves, or run with Secure Boot off. Getting a Microsoft-signed shim is out of reach for now.
+- Hosts installed with v0.2.0 or earlier should stay with Secure Boot off. Their systemd (257) sealed the credentials to PCR 7, the Secure Boot state, as well as to the signed PCR 11 values, and updates don't seal them again. Turning Secure Boot on changes PCR 7, so the TPM no longer unseals them, and tarnd and tarn-helper don't start until the host is provisioned again. Hosts installed later seal to the signed PCR 11 values alone, which Secure Boot doesn't change.
 - As with ParticleOS, a user can rebuild and sign with their own keys.
 
 ## API work
