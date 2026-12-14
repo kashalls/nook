@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -107,16 +107,31 @@ impl LocalSystem {
 }
 
 /// Replace `path` with `content` in one step, readable by everyone: networkd
-/// reads its files as its own user.
+/// reads its files as its own user. The new file is on disk before this
+/// returns, so a power cut right after an apply doesn't undo it.
 fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     let tmp = path.with_extension("tarn-new");
-    fs::write(&tmp, content)?;
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(content.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
+        f.set_permissions(fs::Permissions::from_mode(0o644))?;
     }
-    fs::rename(&tmp, path)
+    f.sync_all()?;
+    fs::rename(&tmp, path)?;
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// Make a rename in `dir` durable. Windows can't open a directory as a file.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 impl System for LocalSystem {

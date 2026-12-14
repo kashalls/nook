@@ -8,6 +8,17 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// Make a rename in `dir` durable. Windows can't open a directory as a file.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 fn generation_of(p: &Path) -> Option<u64> {
     p.file_name()?.to_str()?.strip_suffix(".yaml")?.parse().ok()
 }
@@ -50,6 +61,7 @@ impl Store {
         f.write_all(yaml.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, self.path(next))?;
+        sync_dir(&self.dir)?;
         Ok(next)
     }
 
