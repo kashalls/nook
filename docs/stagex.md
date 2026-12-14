@@ -17,11 +17,11 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | Need | Source |
 | --- | --- |
 | Rust toolchain, clang, cmake, perl, meson, ninja, gperf | StageX pallets and packages |
-| musl, OpenSSL, zlib, xz, libffi, attr, acl, libcap, util-linux, elfutils, kmod, libaio, json-c, argon2, tpm2-tss, gpg, e2fsprogs, dosfstools | StageX packages |
-| Kernel | **Ours.** Our config, with module signing by our key and lockdown. |
+| musl, OpenSSL, zlib, xz, libffi, attr, acl, libcap, util-linux, elfutils, kmod, libaio, json-c, argon2, tpm2-tss, libseccomp, gpg, e2fsprogs, dosfstools | StageX packages |
+| Kernel | **Ours.** StageX's server config plus `stagex/packages/linux/tarn.config`: module signing by our key, lockdown, the hardening Talos uses, and the console fonts. |
 | OpenZFS 2.4.5 (supports Linux 4.18 to 7.3) | **Ours**, built against our kernel. The module is signed. |
-| systemd | **Ours**, with these turned on: systemd-boot and the stub, `repart`, `sysupdate`, `veritysetup`, `tmpfiles`, `networkd`, `resolved`, TPM2, OpenSSL |
-| libcryptsetup (and device-mapper from lvm2) | **Ours.** systemd-veritysetup needs it. |
+| systemd | **Ours**, with these turned on: systemd-boot and the stub, `repart`, `sysupdate`, `veritysetup`, `tmpfiles`, `networkd`, `resolved`, TPM2, OpenSSL, seccomp |
+| libcryptsetup (and device-mapper from lvm2, with its udev rules) | **Ours.** systemd-veritysetup needs it. |
 | libtirpc | **Ours.** OpenZFS needs it on musl. |
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
 
@@ -51,12 +51,24 @@ The image stage:
 
 1. **Root filesystem.** Copy every runtime package and Tarn's binaries into one `/usr` tree. Add the files `image/mkosi.extra` adds today, and the factory `/etc`.
 2. **Initrd.** Build it from the same packages: systemd, `repart`, `veritysetup`, and the erofs and dm-verity modules.
-3. **UKI.** Add the kernel, initrd, command line and os-release to `systemd-stub` as sections, with `objcopy`. This avoids needing `ukify` and its Python dependencies.
+3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
 4. **Disk.** Run `systemd-repart` with the same definitions as `image/mkosi.repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
-5. **Sign.** Sign systemd-boot and the UKI with `systemd-sbsign`.
-6. **Output.** Write the same files mkosi writes today: `tarn_<v>.raw.xz`, the split `usr` partitions and `tarn_<v>.efi`. That way `image/test.sh`, `image/update-test.sh` and the release workflow work unchanged.
+5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
+6. **Output.** Write the same files mkosi writes today: `tarn_<v>.raw.xz`, the split `usr` partitions, `tarn_<v>.efi` and `tarn_<v>.zfs-features`. That way `image/test.sh`, `image/update-test.sh` and the release workflow work unchanged.
 
 Signing keys reach the build as BuildKit secrets, never as layers.
+
+## What booting it needed
+
+Debian's packages do several things a from-source build has to do itself:
+
+- **device-mapper's udev rules.** lvm2 only installs them with `--enable-udev_rules`. Without them a dm device never gets `DM_NAME`, so `/dev/mapper/usr` never appears and the initrd waits forever for `/usr`.
+- **udev's built-in blkid.** lvm2's configure only uses it if it finds libudev, which systemd builds after lvm2. The rule otherwise runs a `blkid` program, which in the image is busybox's; it ignores `-o udev`, and udev rejects its output. The lvm2 package rewrites the rule.
+- **Users in the initrd.** The initrd never runs sysusers itself, so `assemble.sh` does, for udev and journald.
+- **musl has no `ldconfig`.** `ldconfig.service` is removed, or it fails on every boot.
+- **The hardware database.** `finalize.sh` builds it, as Debian's packaging does.
+- **libseccomp.** systemd loads it with `dlopen`, and without it skips every `SystemCallFilter=`, silently. `finalize.sh` checks it's there, and the image test checks systemd reports `+SECCOMP`.
+- **Kernel modules on demand.** Talos's kernel sets a static usermode helper, routed to its init. We don't: with nothing to route to, the kernel couldn't load modules on demand.
 
 ## Reproducibility and signatures
 
