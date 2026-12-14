@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tarn_config::{Keep, LogDestination};
+use tarn_config::{Keep, LogDestination, NfsExport};
 use tarn_disks::Signature;
 
 pub use apply::{ApplyError, apply};
@@ -102,6 +102,11 @@ pub enum Step {
     SetLogDestinations {
         from: Vec<LogDestination>,
         to: Vec<LogDestination>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetNfsExports {
+        from: Vec<NfsExport>,
+        to: Vec<NfsExport>,
     },
 }
 
@@ -236,6 +241,30 @@ impl fmt::Display for Step {
                     changes.push(format!("stop sending to {}", d.endpoint));
                 }
                 write!(f, "logs: {}", changes.join("; "))
+            }
+            Step::SetNfsExports { from, to } => {
+                let mut changes = Vec::new();
+                for x in to.iter().filter(|x| !from.contains(x)) {
+                    let clients: Vec<String> = x
+                        .clients
+                        .iter()
+                        .map(|c| {
+                            let access = match c.access {
+                                tarn_config::Access::Ro => "ro",
+                                tarn_config::Access::Rw => "rw",
+                            };
+                            format!("{} {access}", c.hosts)
+                        })
+                        .collect();
+                    changes.push(format!("export {} to {}", x.dataset, clients.join(", ")));
+                }
+                for x in from
+                    .iter()
+                    .filter(|x| !to.iter().any(|t| t.dataset == x.dataset))
+                {
+                    changes.push(format!("stop exporting {}", x.dataset));
+                }
+                write!(f, "nfs: {}", changes.join("; "))
             }
         }
     }

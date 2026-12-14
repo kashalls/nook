@@ -18,7 +18,7 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarnd` | The unprivileged half: the API over mutual TLS, Prometheus metrics and the event stream, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
-Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares and replication.
+Not built yet: workloads and dataset bindings, SMB shares and replication.
 
 ## Safety model
 
@@ -157,11 +157,19 @@ storage:
       keep: { hourly: 48, daily: 14, weekly: 8, monthly: 12 }
   wipe:
     - serial: ZCH0FFE1            # allow destroying what's on this disk
+shares:
+  nfs:
+    - dataset: tank/media
+      clients:
+        - { hosts: 10.0.10.0/24, access: rw }   # squash: root (default), none or all
+        - { hosts: "*", access: ro }
 ```
 
 `identity` is validated but not acted on yet.
 
 Log destinations go to `/etc/tarn/logging.json`, and `tarn-logship` restarts to use them. It follows the journal (system logs, kernel messages and audit records) and sends each entry as RFC 5424 syslog, framed by octet counting, or as a line of JSON. Each destination keeps its own position in the journal, so one that is down gets what it missed when it comes back; the first time, it gets everything since boot. The position is saved every second, so after a crash the last second can be sent twice. `tls://` checks the server's certificate against `ca`; client certificates aren't supported yet. There is no UDP.
+
+NFS exports go to `/etc/exports.d/tarn.exports`, with each dataset at its ZFS mountpoint, and the kernel NFS server starts, reloads or stops to match. An export only takes effect while its dataset is mounted (`mp`), so an unmounted dataset is never exported as the empty directory beneath it. Every export is `sync` and `sec=sys`; `squash` is `root` (the default), `none` or `all`, and `insecure: true` accepts clients on ports above 1024, as macOS sends from.
 
 Snapshot policies go to `/etc/tarn/snapshots.json`, which `tarn-helper` checks every minute. It takes each kind it keeps once a period, in UTC, as `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`, and destroys the oldest of that kind past the count. It never destroys any other snapshot. Keeping fewer of a kind needs approval, since it destroys the oldest. A kind left out, or a dataset dropped from every policy, stops being snapshotted, and the snapshots it already has stay. Snapshots are per dataset, not recursive.
 

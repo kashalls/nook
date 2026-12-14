@@ -299,6 +299,10 @@ impl Zfs for FakeZfs {
                         source: "local".into(),
                     },
                     None if k.contains(':') => return None,
+                    None if k == "mountpoint" => PropValue {
+                        value: format!("/{dataset}"),
+                        source: "default".into(),
+                    },
                     None => PropValue {
                         value: DEFAULTS
                             .iter()

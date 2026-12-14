@@ -65,6 +65,22 @@ done
 grep -qa 'tarnd' "$work/syslog.out" || { echo "no logs reached the syslog receiver" >&2; exit 1; }
 echo "syslog messages received: $(python3 ./syslog-receiver.py check "$work/syslog.out")"
 
+# Export tank/media over NFS and mount it from the runner. QEMU's user
+# networking makes the runner 10.0.2.2, from an unprivileged port.
+cat >>"$work/tarn.yaml" <<'YAML'
+shares:
+  nfs:
+    - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
+YAML
+c apply -f "$work/tarn.yaml"
+mkdir -p "$work/nfs"
+sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2 127.0.0.1:/tank/media "$work/nfs"
+echo hello | sudo tee "$work/nfs/hello.txt" >/dev/null
+sudo umount "$work/nfs"
+sudo mount -t nfs4 -o port=2049,ro 127.0.0.1:/tank/media "$work/nfs"
+grep -q hello "$work/nfs/hello.txt" || { echo "the file written over NFS didn't come back" >&2; exit 1; }
+sudo umount "$work/nfs"
+
 monitor system_reset
 sleep 5
 up

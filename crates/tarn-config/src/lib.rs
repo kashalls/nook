@@ -21,6 +21,57 @@ pub struct Config {
     pub identity: Identity,
     #[serde(default)]
     pub storage: Storage,
+    #[serde(default)]
+    pub shares: Shares,
+}
+
+/// File shares the host serves itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Shares {
+    #[serde(default)]
+    pub nfs: Vec<NfsExport>,
+}
+
+/// A dataset exported over NFS by the kernel server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NfsExport {
+    pub dataset: String,
+    pub clients: Vec<NfsClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NfsClient {
+    /// An address, a CIDR range, a host name or wildcard, or `*` for anyone.
+    pub hosts: String,
+    #[serde(default)]
+    pub access: Access,
+    #[serde(default)]
+    pub squash: Squash,
+    /// Accept requests from ports above 1024, as macOS and clients behind NAT send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insecure: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    #[default]
+    Ro,
+    Rw,
+}
+
+/// Which clients' users are mapped to the anonymous user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Squash {
+    None,
+    /// Only root: the NFS server's usual default.
+    #[default]
+    Root,
+    All,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

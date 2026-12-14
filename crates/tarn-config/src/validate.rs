@@ -56,6 +56,7 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     validate_storage(cfg, &mut e);
     validate_network(cfg, &mut e);
     validate_logging(cfg, &mut e);
+    validate_shares(cfg, &mut e);
     e.0
 }
 
@@ -292,6 +293,43 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
                 e.push(
                     &dp,
                     format!("{ds} is already in a snapshot policy at {prev}"),
+                );
+            }
+        }
+    }
+}
+
+fn validate_shares(cfg: &Config, e: &mut Errs) {
+    let pools: BTreeSet<&str> = cfg.storage.pools.iter().map(|p| p.name.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    for (i, x) in cfg.shares.nfs.iter().enumerate() {
+        let p = format!("shares.nfs[{i}]");
+        if let Err(msg) = valid_dataset_name(&x.dataset) {
+            e.push(format!("{p}.dataset"), msg);
+        } else if !pools.contains(x.dataset.split('/').next().unwrap_or_default()) {
+            e.push(
+                format!("{p}.dataset"),
+                format!("{:?} is not on a pool in storage.pools", x.dataset),
+            );
+        }
+        if !seen.insert(x.dataset.as_str()) {
+            e.push(&p, format!("{} is exported twice", x.dataset));
+        }
+        if x.clients.is_empty() {
+            e.push(format!("{p}.clients"), "no clients");
+        }
+        for (j, c) in x.clients.iter().enumerate() {
+            let ok = !c.hosts.is_empty()
+                && c.hosts
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ".:/*?-_[]@".contains(ch));
+            if !ok {
+                e.push(
+                    format!("{p}.clients[{j}].hosts"),
+                    format!(
+                        "{:?} is not an address, range, host name or wildcard",
+                        c.hosts
+                    ),
                 );
             }
         }
@@ -719,5 +757,26 @@ host:
         assert!(has(&e, "only applies to tls://"), "{e:?}");
         assert!(has(&e, "duplicate endpoint"), "{e:?}");
         assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    #[test]
+    fn nfs_export_rules() {
+        let e = errors(
+            r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "1" } ]
+shares:
+  nfs:
+    - { dataset: tank/media, clients: [ { hosts: 10.0.10.0/24, access: rw }, { hosts: "a b" } ] }
+    - { dataset: tank/media, clients: [ { hosts: "*" } ] }
+    - { dataset: other/x, clients: [] }
+"#,
+        );
+        assert!(has(&e, "is not an address"), "{e:?}");
+        assert!(has(&e, "exported twice"), "{e:?}");
+        assert!(has(&e, "not on a pool"), "{e:?}");
+        assert!(has(&e, "no clients"), "{e:?}");
+        assert_eq!(e.len(), 4, "{e:?}");
     }
 }

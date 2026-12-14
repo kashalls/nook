@@ -128,6 +128,12 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: cfg.host.logging.destinations.clone(),
         });
     }
+    if obs.nfs_exports != cfg.shares.nfs {
+        steps.push(Step::SetNfsExports {
+            from: obs.nfs_exports.clone(),
+            to: cfg.shares.nfs.clone(),
+        });
+    }
     steps
 }
 
