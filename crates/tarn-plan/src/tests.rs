@@ -4,7 +4,7 @@ use tarn_disks::fake::FakeInventory;
 use tarn_zfs::Zfs;
 use tarn_zfs::fake::FakeZfs;
 
-use crate::{ApplyError, FakeSystem, Plan, Step, apply, observe, plan};
+use crate::{ApplyError, FakeSystem, Plan, Step, System, apply, observe, plan};
 
 const GIB: u64 = 1 << 30;
 
@@ -676,4 +676,30 @@ fn nfs_exports_follow_the_config() {
         h.plan(CREATE).steps[0].to_string(),
         "nfs: stop exporting tank/media"
     );
+}
+
+#[test]
+fn dataset_owner_is_set_on_create_and_kept() {
+    let h = Host::new();
+    let owned = CREATE.replace(
+        "    - name: tank/apps\n",
+        "    - name: tank/apps\n      owner: { uid: 2000, gid: 2000, mode: \"0775\" }\n",
+    );
+    let p = h.plan(&owned);
+    let shown: Vec<String> = p.steps.iter().map(ToString::to_string).collect();
+    assert!(
+        shown.contains(&"set owner of tank/apps: 2000:2000 0775".to_string()),
+        "{shown:?}"
+    );
+    h.apply_approved(&owned);
+    assert_eq!(h.sys.owner("/tank/apps").unwrap(), (2000, 2000, 0o775));
+    assert!(h.plan(&owned).is_noop());
+
+    let changed = owned.replace("uid: 2000", "uid: 2001");
+    let p = h.plan(&changed);
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["set owner of tank/apps: 2000:2000 0775 -> 2001:2000 0775"]
+    );
+    assert!(!p.needs_approval());
 }

@@ -392,8 +392,28 @@ impl<'a> Planner<'a> {
                         dataset: ds.name.clone(),
                         properties: normalized(&ds.properties),
                     });
+                    if let Some(o) = &ds.owner {
+                        self.datasets.push(Step::SetOwner {
+                            dataset: ds.name.clone(),
+                            from: None,
+                            to: o.clone(),
+                        });
+                    }
                 }
                 continue;
+            }
+            if let Some(o) = &ds.owner {
+                let have = obs.owners.get(&ds.name).copied();
+                let same = have.is_some_and(|(u, g, m)| {
+                    u == o.uid && g == o.gid && o.mode_bits().is_none_or(|want| want == m)
+                });
+                if !same {
+                    self.datasets.push(Step::SetOwner {
+                        dataset: ds.name.clone(),
+                        from: have,
+                        to: o.clone(),
+                    });
+                }
             }
             let live = obs.properties.get(&ds.name);
             for (key, value) in &ds.properties {

@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tarn_config::{Keep, LogDestination, NfsExport};
+use tarn_config::{Keep, LogDestination, NfsExport, Owner};
 use tarn_disks::Signature;
 
 pub use apply::{ApplyError, apply};
@@ -74,6 +74,14 @@ pub enum Step {
         property: String,
         from: Option<String>,
         to: String,
+    },
+    /// Change who owns a dataset's top directory.
+    #[serde(rename_all = "camelCase")]
+    SetOwner {
+        dataset: String,
+        /// Owner, group and permission bits as found; none if not yet created.
+        from: Option<(u32, u32, u32)>,
+        to: Owner,
     },
     #[serde(rename_all = "camelCase")]
     SetHostname {
@@ -198,6 +206,23 @@ impl fmt::Display for Step {
                 "set {property} on {dataset}: {} -> {to}",
                 from.as_deref().unwrap_or("unset")
             ),
+            Step::SetOwner { dataset, from, to } => {
+                let want = format!(
+                    "{}:{}{}",
+                    to.uid,
+                    to.gid,
+                    to.mode
+                        .as_deref()
+                        .map(|m| format!(" {m}"))
+                        .unwrap_or_default()
+                );
+                match from {
+                    Some((u, g, m)) => {
+                        write!(f, "set owner of {dataset}: {u}:{g} {m:04o} -> {want}")
+                    }
+                    None => write!(f, "set owner of {dataset}: {want}"),
+                }
+            }
             Step::SetHostname { from, to } => write!(
                 f,
                 "set hostname: {} -> {to}",

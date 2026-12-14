@@ -118,7 +118,7 @@ storage:
   pools:
     - { name: tank, mode: create, layout: mirror, disks: [ { serial: TARN0 }, { serial: TARN1 } ] }
   datasets:
-    - { name: tank/media, properties: { recordsize: 1M, compression: zstd } }
+    - { name: tank/media, properties: { recordsize: 1M, compression: zstd }, owner: { uid: 2000, gid: 2000, mode: "0775" } }
   snapshotPolicies:
     - { name: media, datasets: [tank/media], keep: { hourly: 2 } }
 YAML

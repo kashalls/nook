@@ -380,6 +380,30 @@ pub struct Dataset {
     pub name: String,
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
+    /// Who owns the dataset's top directory. Only that directory changes;
+    /// nothing inside it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Owner {
+    pub uid: u32,
+    pub gid: u32,
+    /// Permission bits in octal, such as "0775"; unset leaves them as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl Owner {
+    /// `mode` as a number.
+    pub fn mode_bits(&self) -> Option<u32> {
+        self.mode
+            .as_deref()
+            .and_then(|m| u32::from_str_radix(m, 8).ok())
+            .filter(|m| *m <= 0o7777)
+    }
 }
 
 impl Dataset {

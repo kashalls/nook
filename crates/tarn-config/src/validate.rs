@@ -246,6 +246,18 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
         if !ds_names.insert(ds.name.as_str()) {
             e.push(&p, format!("duplicate dataset {:?}", ds.name));
         }
+        if let Some(o) = &ds.owner
+            && o.mode.is_some()
+            && o.mode_bits().is_none()
+        {
+            e.push(
+                format!("{p}.owner.mode"),
+                format!(
+                    "{:?} is not an octal mode such as \"0775\"",
+                    o.mode.as_deref().unwrap_or_default()
+                ),
+            );
+        }
         for (k, v) in &ds.properties {
             let pp = format!("{p}.properties.{k}");
             if !props::valid_key(k) {
@@ -778,5 +790,22 @@ shares:
         assert!(has(&e, "not on a pool"), "{e:?}");
         assert!(has(&e, "no clients"), "{e:?}");
         assert_eq!(e.len(), 4, "{e:?}");
+    }
+
+    #[test]
+    fn dataset_owner_mode_is_octal() {
+        let e = errors(
+            r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "1" } ]
+  datasets:
+    - { name: tank/a, owner: { uid: 2000, gid: 2000, mode: "0775" } }
+    - { name: tank/b, owner: { uid: 2000, gid: 2000, mode: "0995" } }
+    - { name: tank/c, owner: { uid: 2000, gid: 2000 } }
+"#,
+        );
+        assert!(has(&e, "not an octal mode"), "{e:?}");
+        assert_eq!(e.len(), 1, "{e:?}");
     }
 }

@@ -151,6 +151,7 @@ storage:
   datasets:
     - name: tank/media
       properties: { recordsize: 1M, compression: zstd, quota: 20T }
+      owner: { uid: 2000, gid: 2000, mode: "0775" }   # the top directory only
   snapshotPolicies:
     - name: apps
       datasets: [tank/apps]
@@ -168,6 +169,8 @@ shares:
 `identity` is validated but not acted on yet.
 
 Log destinations go to `/etc/tarn/logging.json`, and `tarn-logship` restarts to use them. It follows the journal (system logs, kernel messages and audit records) and sends each entry as RFC 5424 syslog, framed by octet counting, or as a line of JSON. Each destination keeps its own position in the journal, so one that is down gets what it missed when it comes back; the first time, it gets everything since boot. The position is saved every second, so after a crash the last second can be sent twice. `tls://` checks the server's certificate against `ca`; client certificates aren't supported yet. There is no UDP.
+
+A dataset's `owner` sets the uid, gid and, if `mode` is given, the permission bits of its top directory once it is mounted. Nothing below that directory changes, so files already in it keep their owners.
 
 NFS exports go to `/etc/exports.d/tarn.exports`, with each dataset at its ZFS mountpoint, and the kernel NFS server starts, reloads or stops to match. An export only takes effect while its dataset is mounted (`mp`), so an unmounted dataset is never exported as the empty directory beneath it. Every export is `sync` and `sec=sys`; `squash` is `root` (the default), `none` or `all`, and `insecure: true` accepts clients on ports above 1024, as macOS sends from.
 

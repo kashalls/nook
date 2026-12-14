@@ -131,6 +131,12 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         Step::RestartNetwork => s(sys.restart_network()),
         Step::SetSnapshotRetention { to, .. } => s(sys.set_snapshot_retention(to)),
         Step::SetLogDestinations { to, .. } => s(sys.set_log_destinations(to)),
+        Step::SetOwner { dataset, to, .. } => {
+            let path = crate::observe::mounted_at(zfs, dataset)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("{dataset} is not mounted"))?;
+            s(sys.set_owner(&path, to.uid, to.gid, to.mode_bits()))
+        }
         Step::SetNfsExports { to, .. } => {
             let mut paths = Vec::new();
             for x in to {

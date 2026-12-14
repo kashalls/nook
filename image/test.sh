@@ -75,6 +75,8 @@ YAML
 c apply -f "$work/tarn.yaml"
 mkdir -p "$work/nfs"
 sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2 127.0.0.1:/tank/media "$work/nfs"
+owner=$(stat -c '%u:%g %a' "$work/nfs")
+[ "$owner" = "2000:2000 775" ] || { echo "tank/media is $owner, not 2000:2000 775" >&2; exit 1; }
 echo hello | sudo tee "$work/nfs/hello.txt" >/dev/null
 sudo umount "$work/nfs"
 sudo mount -t nfs4 -o port=2049,ro 127.0.0.1:/tank/media "$work/nfs"

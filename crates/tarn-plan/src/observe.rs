@@ -44,6 +44,9 @@ pub struct Observed {
     /// The NFS exports last applied.
     #[serde(default)]
     pub nfs_exports: Vec<tarn_config::NfsExport>,
+    /// Owner, group and permission bits of mounted datasets that name an owner.
+    #[serde(default)]
+    pub owners: BTreeMap<String, (u32, u32, u32)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +63,8 @@ pub enum ObserveError {
     Logging(std::io::Error),
     #[error("read the NFS exports: {0}")]
     Nfs(std::io::Error),
+    #[error("read the owner of {0}: {1}")]
+    Owner(String, std::io::Error),
 }
 
 pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
@@ -131,6 +136,7 @@ pub fn observe(
 
     let mut datasets = BTreeMap::new();
     let mut properties = BTreeMap::new();
+    let mut owners = BTreeMap::new();
     for pool in &cfg.storage.pools {
         if !pools.iter().any(|p| p.name == pool.name) {
             continue;
@@ -145,6 +151,15 @@ pub fn observe(
             if names.contains(&ds.name) && !ds.properties.is_empty() {
                 let keys: Vec<String> = ds.properties.keys().cloned().collect();
                 properties.insert(ds.name.clone(), zfs.properties(&ds.name, &keys)?);
+            }
+            if names.contains(&ds.name)
+                && ds.owner.is_some()
+                && let Some(path) = mounted_at(zfs, &ds.name)?
+            {
+                let o = sys
+                    .owner(&path)
+                    .map_err(|e| ObserveError::Owner(path.clone(), e))?;
+                owners.insert(ds.name.clone(), o);
             }
         }
         datasets.insert(pool.name.clone(), names);
@@ -161,5 +176,16 @@ pub fn observe(
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
         nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
+        owners,
     })
+}
+
+/// Where `dataset` is mounted, if it is.
+pub(crate) fn mounted_at(zfs: &dyn Zfs, dataset: &str) -> Result<Option<String>, tarn_zfs::Error> {
+    let p = zfs.properties(dataset, &["mounted".into(), "mountpoint".into()])?;
+    let get = |k: &str| p.get(k).map(|v| v.value.as_str()).unwrap_or_default();
+    Ok(
+        (get("mounted") == "yes" && get("mountpoint").starts_with('/'))
+            .then(|| get("mountpoint").to_string()),
+    )
 }
