@@ -2,9 +2,10 @@
 # Boot an image in QEMU with two blank disks, then drive it from outside with
 # tarnctl: create a mirror and a dataset, hard-reset the VM, and check the pool
 # comes back. The host gets its keys from `tarnctl image prepare` and seals
-# them to an emulated TPM on first boot. Then power off and check the boot
-# disk: a verity /usr in slot A, an empty slot B and a root partition, all
-# created on first boot, and no plain copy of the server key anywhere.
+# them to an emulated TPM on first boot, and shows its status on the console.
+# Then power off and check the boot disk: a verity /usr in slot A, an empty
+# slot B and a root partition, all created on first boot, and no plain copy of
+# the server key anywhere.
 # Usage: test.sh BUILD-OUTPUT-DIR
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -26,6 +27,11 @@ c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | grep -q 'No changes'
 
+grep -q 'Started.*tarn-console.service' "$work/console.log"
+if grep -E 'tarn-console.service: (Main process exited|Failed|Scheduled restart)' "$work/console.log"; then
+    echo "the console status screen stopped" >&2
+    exit 1
+fi
 grep -q 'Finished.*systemd-veritysetup@usr.service\|Started.*systemd-veritysetup@usr.service' "$work/console.log"
 for f in tarn.ca.pem tarn.server.pem tarn.server-key.pem; do
     grep -q "sealed $f with host+tpm2" "$work/console.log" || { echo "$f was not sealed to the TPM" >&2; exit 1; }

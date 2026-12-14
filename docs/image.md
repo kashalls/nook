@@ -121,11 +121,19 @@ Built in step 5:
   - `tarnctl upgrade [--to <version>] [--reboot]` installs the newest offered version, or the one given, and waits for the install to finish. With `--reboot`, it also reboots the host and waits for it to come back. If the new version failed its trial boot and the host rolled back, it says so and exits non-zero.
   - `tarnctl reboot` reboots the host.
 
+The console shows a status screen instead of a login prompt; there is no getty and no sshd. `tarn-console` redraws it on tty1 every five seconds:
+
+- the version, hostname and uptime;
+- whether the host is healthy, by the same checks that bless a boot, and what is wrong if not;
+- each network address, and the `tarnctl -e` endpoint to reach the host;
+- the SHA-256 fingerprint of the server certificate, in the form `openssl x509 -noout -fingerprint -sha256 -in pki/server.pem` prints, so it can be checked against the one `tarnctl pki init` made;
+- each pool's health and space used.
+
+It runs as `tarn` and gets only the server certificate, not its key. The kernel log also goes to the screen, and the next redraw clears it. systemd's status and the journal stay on the serial console.
+
 Still to do:
 
 - The ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. It needs each release to publish its supported feature list.
-- A console status screen in place of a login prompt: version, addresses, server key fingerprint and pool health. There is no getty and no sshd. Debug builds can add a console shell as a build profile.
-- The console screen and `tarnctl dashboard` (M2 in the design doc) show the same data from the same calls, so build them together.
 
 ## CI
 
@@ -157,7 +165,7 @@ Still to do:
 4. sysupdate, boot assessment and the health gate, plus the `update` CI job: done. CI builds 0.1.0, 0.2.0 and a 0.3.0 whose tarnd never starts, all signed with a throwaway GPG key, and serves them over HTTP to the VM. It checks two things:
    - 0.1.0 updates to 0.2.0, which is blessed (`tarn_0.2.0.efi`).
    - 0.3.0 takes over the old slot, fails its health check on its one trial boot, is marked bad (`tarn_0.3.0+0-1.efi`), and the host falls back to 0.2.0 and stays there.
-5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. Still open from this step: the ZFS feature check and the console status screen.
+5. Upgrade and reboot through the API: done, and the CI update test drives both upgrades with `tarnctl upgrade --reboot`. For the broken version, `tarnctl` reports the rollback. Still open from this step: the ZFS feature check. The console status screen is done.
 6. Release signing keys and the published update channel: built, waiting on the keys. A `v*` tag builds the image in the `release` environment and signs it:
    - systemd-boot, the UKI and the verity signature with `IMAGE_SIGNING_KEY`;
    - `SHA256SUMS` with `UPDATE_SIGNING_KEY`.

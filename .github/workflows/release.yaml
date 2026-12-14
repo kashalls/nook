@@ -55,7 +55,7 @@ jobs:
           toolchain: stable
       - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b # v27.1
       - name: Build Tarn
-        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health
+        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health --bin tarn-console
       - name: Load the signing keys
         env:
           IMAGE_SIGNING_KEY: ${{ secrets.IMAGE_SIGNING_KEY }}

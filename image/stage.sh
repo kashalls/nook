@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stage what the image build needs: the OpenZFS source, Tarn's binaries and
 # units, and the update settings. Environment:
-#   TARN_BIN_DIR         where tarnd, tarn-helper and tarn-health are (../target/release)
+#   TARN_BIN_DIR         where tarnd, tarn-helper, tarn-health and tarn-console are
+#                        (../target/release)
 #   TARN_UPDATE_URL      where sysupdate looks for new versions (GitHub releases)
 #   TARN_UPDATE_KEYRING  OpenPGP public keyring that signs SHA256SUMS
 #                        (default: the release key in keys/tarn-updates.asc)
@@ -22,7 +23,7 @@ install -D -m 0755 "$bin/tarnd" "$bin/tarn-helper" -t mkosi.extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/tarnd.service ../dist/systemd/tarn-helper.service \
     -t mkosi.extra/usr/lib/systemd/system/
 install -D -m 0644 ../dist/systemd/tarn.sysusers.conf mkosi.extra/usr/lib/sysusers.d/tarn.conf
-install -D -m 0755 "$bin/tarn-health" -t mkosi.extra/usr/local/bin/
+install -D -m 0755 "$bin/tarn-health" "$bin/tarn-console" -t mkosi.extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/tarn-healthy.service -t mkosi.extra/usr/lib/systemd/system/
 
 # Updates: where to fetch them, and the key their SHA256SUMS must be signed
