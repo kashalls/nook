@@ -632,3 +632,27 @@ fn snapshot_policies_follow_the_config_and_fewer_kept_needs_approval() {
         "snapshots: tank/apps is no longer snapshotted; its snapshots stay"
     );
 }
+
+#[test]
+fn log_destinations_follow_the_config() {
+    let h = Host::new();
+    let one = r#"
+version: v1alpha1
+host:
+  logging:
+    destinations:
+      - { endpoint: "tcp://10.0.10.5:5170", format: json_lines }
+"#;
+    let p = h.plan(one);
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["logs: send to tcp://10.0.10.5:5170 as json_lines"]
+    );
+    assert!(!p.needs_approval());
+    h.apply(one, None).unwrap();
+    assert!(h.plan(one).is_noop());
+    assert_eq!(
+        h.plan("version: v1alpha1").steps[0].to_string(),
+        "logs: stop sending to tcp://10.0.10.5:5170"
+    );
+}

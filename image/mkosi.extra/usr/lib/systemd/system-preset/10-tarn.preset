@@ -13,4 +13,5 @@ enable tarn-helper.service
 enable tarnd.service
 enable tarn-healthy.service
 enable tarn-console.service
+enable tarn-logship.service
 disable *

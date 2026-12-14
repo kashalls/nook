@@ -38,6 +38,9 @@ pub struct Observed {
     /// The snapshot policies the helper follows.
     #[serde(default)]
     pub snapshot_retention: BTreeMap<String, tarn_config::Keep>,
+    /// Where the journal is sent.
+    #[serde(default)]
+    pub log_destinations: Vec<tarn_config::LogDestination>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +53,8 @@ pub enum ObserveError {
     Network(std::io::Error),
     #[error("read the snapshot policies: {0}")]
     Snapshots(std::io::Error),
+    #[error("read the log destinations: {0}")]
+    Logging(std::io::Error),
 }
 
 pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
@@ -149,5 +154,6 @@ pub fn observe(
         hostname: sys.hostname().ok(),
         network_files: sys.network_files().map_err(ObserveError::Network)?,
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
+        log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
     })
 }

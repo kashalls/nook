@@ -25,7 +25,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b # v27.1
       - name: Build Tarn
-        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health --bin tarn-console --bin tarnctl
+        run: cargo build --locked --release --bin tarnd --bin tarn-helper --bin tarn-health --bin tarn-console --bin tarn-logship --bin tarnctl
       - name: Make a throwaway update signing key
         run: |
           gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Tarn CI updates' ed25519 sign never
@@ -43,7 +43,7 @@ jobs:
           mkosi -C image --image-version 0.2.0 --output-directory mkosi.output/0.2.0 build
           broken=$RUNNER_TEMP/broken
           mkdir -p "$broken"
-          cp target/release/tarn-helper target/release/tarn-health target/release/tarn-console "$broken/"
+          cp target/release/tarn-helper target/release/tarn-health target/release/tarn-console target/release/tarn-logship "$broken/"
           printf '#!/bin/sh\nexit 1\n' > "$broken/tarnd"
           chmod +x "$broken/tarnd"
           TARN_BIN_DIR=$broken image/stage.sh

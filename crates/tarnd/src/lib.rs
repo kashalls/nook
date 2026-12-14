@@ -3,6 +3,7 @@
 pub mod console;
 pub mod events;
 pub mod health;
+pub mod logship;
 pub mod service;
 pub mod store;
 pub mod system;

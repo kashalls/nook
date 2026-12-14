@@ -55,6 +55,7 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     validate_identity(cfg, &mut e);
     validate_storage(cfg, &mut e);
     validate_network(cfg, &mut e);
+    validate_logging(cfg, &mut e);
     e.0
 }
 
@@ -292,6 +293,36 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
                     &dp,
                     format!("{ds} is already in a snapshot policy at {prev}"),
                 );
+            }
+        }
+    }
+}
+
+fn validate_logging(cfg: &Config, e: &mut Errs) {
+    let mut seen = BTreeSet::new();
+    for (i, d) in cfg.host.logging.destinations.iter().enumerate() {
+        let p = format!("host.logging.destinations[{i}]");
+        if !seen.insert(d.endpoint.as_str()) {
+            e.push(&p, format!("duplicate endpoint {:?}", d.endpoint));
+        }
+        match d.parts() {
+            Err(msg) => e.push(format!("{p}.endpoint"), msg),
+            Ok((true, ..)) => {
+                if !d
+                    .ca
+                    .as_deref()
+                    .is_some_and(|c| c.contains("-----BEGIN CERTIFICATE-----"))
+                {
+                    e.push(
+                        format!("{p}.ca"),
+                        "tls needs the PEM certificate of the CA that signed the server's",
+                    );
+                }
+            }
+            Ok((false, ..)) => {
+                if d.ca.is_some() {
+                    e.push(format!("{p}.ca"), "a CA only applies to tls:// endpoints");
+                }
             }
         }
     }
@@ -664,5 +695,29 @@ storage:
         let r = cfg.storage.snapshot_retention();
         assert_eq!(r.len(), 2);
         assert_eq!(r["tank/db"].to_string(), "48 hourly, 14 daily");
+    }
+
+    #[test]
+    fn log_destination_rules() {
+        let e = errors(
+            r#"
+version: v1alpha1
+host:
+  logging:
+    destinations:
+      - { endpoint: "udp://siem:514", format: rfc5424 }
+      - { endpoint: "tls://siem:6514", format: rfc5424 }
+      - { endpoint: "tcp://siem", format: json_lines }
+      - { endpoint: "tcp://siem:5170", format: json_lines, ca: "x" }
+      - { endpoint: "tcp://[fd00::1]:5170", format: json_lines }
+      - { endpoint: "tcp://[fd00::1]:5170", format: json_lines }
+"#,
+        );
+        assert!(has(&e, "must start with tcp:// or tls://"), "{e:?}");
+        assert!(has(&e, "tls needs the PEM certificate"), "{e:?}");
+        assert!(has(&e, "needs a port"), "{e:?}");
+        assert!(has(&e, "only applies to tls://"), "{e:?}");
+        assert!(has(&e, "duplicate endpoint"), "{e:?}");
+        assert_eq!(e.len(), 5, "{e:?}");
     }
 }
