@@ -22,7 +22,7 @@ use tarn_config::Config;
 use tarn_disks::fake::FakeInventory;
 use tarn_disks::{Disk, Inventory};
 use tarn_pki::approval::{Approval, Refused, Verifier, reboot_digest, upgrade_digest};
-use tarn_plan::{ApplyError, Plan};
+use tarn_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use tarn_zfs::fake::FakeZfs;
 use tarn_zfs::{Importable, Pool, Zfs};
 
@@ -126,6 +126,7 @@ pub use os::{Updates, Upgrade, UpgradeState};
 pub struct Local {
     inv: Arc<dyn Inventory>,
     zfs: Arc<dyn Zfs>,
+    sys: Arc<dyn System>,
     os: Arc<dyn os::Os>,
     approvals: Verifier,
     /// Serializes plan and apply so an apply always acts on the state it observed.
@@ -137,6 +138,7 @@ impl Local {
         Self {
             inv,
             zfs,
+            sys: Arc::new(LocalSystem::new("/")),
             os: Arc::new(os::Systemd::default()),
             approvals,
             lock: Mutex::new(()),
@@ -145,6 +147,11 @@ impl Local {
 
     pub fn with_os(mut self, os: Arc<dyn os::Os>) -> Self {
         self.os = os;
+        self
+    }
+
+    pub fn with_system(mut self, sys: Arc<dyn System>) -> Self {
+        self.sys = sys;
         self
     }
 
@@ -169,6 +176,7 @@ impl Local {
             approvals,
         )
         .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
+        .with_system(Arc::new(FakeSystem::new("nas")))
     }
 
     /// Check `approval` covers `digest`, for an action described as `what`.
@@ -204,7 +212,7 @@ impl Local {
     }
 
     fn plan_locked(&self, cfg: &Config) -> Result<Plan, HostError> {
-        let obs = tarn_plan::observe(cfg, self.inv.as_ref(), self.zfs.as_ref())
+        let obs = tarn_plan::observe(cfg, self.inv.as_ref(), self.zfs.as_ref(), self.sys.as_ref())
             .map_err(|e| HostError::new(ErrorKind::Unavailable, format!("observe host: {e}")))?;
         Ok(tarn_plan::plan(cfg, &obs))
     }
@@ -288,6 +296,7 @@ impl Host for Local {
             Some(&plan.hash),
             self.inv.as_ref(),
             self.zfs.as_ref(),
+            self.sys.as_ref(),
         ) {
             Ok(steps_run) => {
                 tracing::info!(%caller, signer = signer.as_deref().unwrap_or("-"), plan = %plan.hash, steps = steps_run, "applied");

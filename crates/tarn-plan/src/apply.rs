@@ -1,7 +1,7 @@
 use tarn_disks::Inventory;
 use tarn_zfs::{CreatePool, Zfs};
 
-use crate::{Plan, Step};
+use crate::{Plan, Step, System};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
@@ -28,6 +28,7 @@ pub fn apply(
     approval: Option<&str>,
     inv: &dyn Inventory,
     zfs: &dyn Zfs,
+    sys: &dyn System,
 ) -> Result<usize, ApplyError> {
     if !plan.blockers.is_empty() {
         return Err(ApplyError::Blocked(plan.blockers.clone()));
@@ -47,7 +48,7 @@ pub fn apply(
         _ => {}
     }
     for (index, step) in plan.steps.iter().enumerate() {
-        run(step, inv, zfs).map_err(|error| ApplyError::StepFailed {
+        run(step, inv, zfs, sys).map_err(|error| ApplyError::StepFailed {
             index,
             step: Box::new(step.clone()),
             error,
@@ -56,8 +57,9 @@ pub fn apply(
     Ok(plan.steps.len())
 }
 
-fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
+fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Result<(), String> {
     let z = |r: tarn_zfs::Result<()>| r.map_err(|e| e.to_string());
+    let s = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
     match step {
         Step::WipeDisk {
             disk,
@@ -123,6 +125,10 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<(), String> {
             to,
             ..
         } => z(zfs.set_property(dataset, property, to)),
+        Step::SetHostname { to, .. } => s(sys.set_hostname(to)),
+        Step::WriteNetworkFile { file, content, .. } => s(sys.write_network_file(file, content)),
+        Step::RemoveNetworkFile { file } => s(sys.remove_network_file(file)),
+        Step::RestartNetwork => s(sys.restart_network()),
     }
 }
 

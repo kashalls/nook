@@ -54,6 +54,7 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     }
     validate_identity(cfg, &mut e);
     validate_storage(cfg, &mut e);
+    validate_network(cfg, &mut e);
     e.0
 }
 
@@ -256,9 +257,90 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
     }
 }
 
+fn validate_network(cfg: &Config, e: &mut Errs) {
+    let mut seen = BTreeSet::new();
+    for (i, n) in cfg.host.network.interfaces.iter().enumerate() {
+        let p = format!("host.network.interfaces[{i}]");
+        match (&n.name, &n.mac) {
+            (Some(name), None) => {
+                if !valid_interface_name(name) {
+                    e.push(
+                        format!("{p}.name"),
+                        format!("{name:?} is not an interface name"),
+                    );
+                }
+            }
+            (None, Some(mac)) => {
+                if !valid_mac(mac) {
+                    e.push(
+                        format!("{p}.mac"),
+                        format!("{mac:?} is not a MAC address like aa:bb:cc:dd:ee:ff"),
+                    );
+                }
+            }
+            _ => e.push(&p, "set exactly one of name and mac"),
+        }
+        if !seen.insert(n.to_string().to_ascii_lowercase()) {
+            e.push(&p, format!("{n} is configured more than once"));
+        }
+        if !n.dhcp() && n.addresses.is_empty() {
+            e.push(&p, "with dhcp off it needs at least one address");
+        }
+        for (j, a) in n.addresses.iter().enumerate() {
+            if !valid_prefix(a) {
+                e.push(
+                    format!("{p}.addresses[{j}]"),
+                    format!("{a:?} is not an address with a prefix length, like 10.0.10.5/24"),
+                );
+            }
+        }
+        for (field, list) in [("gateways", &n.gateways), ("dns", &n.dns)] {
+            for (j, a) in list.iter().enumerate() {
+                if a.parse::<std::net::IpAddr>().is_err() {
+                    e.push(
+                        format!("{p}.{field}[{j}]"),
+                        format!("{a:?} is not an IP address"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn valid_interface_name(n: &str) -> bool {
+    // The kernel's IFNAMSIZ less the terminating NUL.
+    !n.is_empty()
+        && n.len() <= 15
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+fn valid_mac(m: &str) -> bool {
+    let parts: Vec<&str> = m.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn valid_prefix(a: &str) -> bool {
+    let Some((ip, len)) = a.split_once('/') else {
+        return false;
+    };
+    let Ok(len) = len.parse::<u8>() else {
+        return false;
+    };
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(_)) => len <= 32,
+        Ok(std::net::IpAddr::V6(_)) => len <= 128,
+        Err(_) => false,
+    }
+}
+
 fn valid_hostname(h: &str) -> bool {
+    // The kernel keeps at most 64 bytes.
     !h.is_empty()
-        && h.len() <= 253
+        && h.len() <= 64
         && h.split('.').all(|l| {
             !l.is_empty()
                 && l.len() <= 63
@@ -452,5 +534,58 @@ identity:
     #[test]
     fn empty_config_is_valid() {
         assert!(errors("version: v1alpha1").is_empty());
+    }
+
+    #[test]
+    fn network_interfaces() {
+        let ok = errors(
+            r#"
+version: v1alpha1
+host:
+  hostname: nas1
+  network:
+    interfaces:
+      - { name: enp1s0, addresses: [10.0.10.5/24, "fd00::5/64"], gateways: [10.0.10.1], dns: [10.0.10.1] }
+      - { mac: "AA:bb:cc:dd:ee:ff" }
+"#,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let e = errors(
+            r#"
+version: v1alpha1
+host:
+  network:
+    interfaces:
+      - { name: enp1s0, mac: "aa:bb:cc:dd:ee:ff" }
+      - {}
+      - { name: "this-name-is-too-long" }
+      - { mac: "aa:bb:cc" }
+      - { name: eth0, dhcp: false }
+      - { name: eth1, addresses: [10.0.0.5], gateways: [nope], dns: ["10.0.0.300"] }
+      - { name: eth1 }
+"#,
+        );
+        for needle in [
+            "interfaces[0]: set exactly one of name and mac",
+            "interfaces[1]: set exactly one of name and mac",
+            "interfaces[2].name",
+            "interfaces[3].mac",
+            "interfaces[4]: with dhcp off it needs at least one address",
+            "interfaces[5].addresses[0]",
+            "interfaces[5].gateways[0]",
+            "interfaces[5].dns[0]",
+            "interfaces[6]: eth1 is configured more than once",
+        ] {
+            assert!(has(&e, needle), "{needle}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn hostnames_fit_the_kernel() {
+        let long = "a".repeat(65);
+        assert!(has(
+            &errors(&format!("version: v1alpha1\nhost: {{ hostname: {long} }}")),
+            "not a valid hostname"
+        ));
     }
 }

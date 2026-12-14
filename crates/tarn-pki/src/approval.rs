@@ -111,25 +111,44 @@ pub fn deadline(after: Duration) -> u64 {
         .as_secs()
 }
 
+#[derive(Debug, Clone)]
+enum HostName {
+    Fixed(String),
+    /// Read at each check, so a renamed host takes approvals for its new name.
+    Current(fn() -> String),
+}
+
 /// Checks approvals for one host against its CA.
 #[derive(Debug, Clone)]
 pub struct Verifier {
     ca: Vec<u8>,
-    host: String,
+    host: HostName,
 }
 
 impl Verifier {
     pub fn new(ca_pem: &[u8], host: impl Into<String>) -> Result<Self, Error> {
+        Self::with_host(ca_pem, HostName::Fixed(host.into()))
+    }
+
+    /// A verifier for whatever `current` names the host when each approval is checked.
+    pub fn following(ca_pem: &[u8], current: fn() -> String) -> Result<Self, Error> {
+        Self::with_host(ca_pem, HostName::Current(current))
+    }
+
+    fn with_host(ca_pem: &[u8], host: HostName) -> Result<Self, Error> {
         let ca = CertificateDer::from_pem_slice(ca_pem).map_err(|e| Error::Ca(e.to_string()))?;
         webpki::anchor_from_trusted_cert(&ca).map_err(|e| Error::Ca(e.to_string()))?;
         Ok(Self {
             ca: ca.to_vec(),
-            host: host.into(),
+            host,
         })
     }
 
-    pub fn host(&self) -> &str {
-        &self.host
+    pub fn host(&self) -> String {
+        match &self.host {
+            HostName::Fixed(h) => h.clone(),
+            HostName::Current(f) => f(),
+        }
     }
 
     /// Accept `a` as approval of the plan with `digest`, now. Returns the signer's name.
@@ -161,10 +180,11 @@ impl Verifier {
         )
         .map_err(|_| Refused::Signature)?;
 
-        if a.host != self.host {
+        let this = self.host();
+        if a.host != this {
             return Err(Refused::WrongHost {
                 approved: a.host.clone(),
-                this: self.host.clone(),
+                this,
             });
         }
         let now = since_epoch.as_secs();

@@ -20,6 +20,7 @@ c disks
 mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
+c version | grep -q '^host:   tarn-ci ' || { echo "the hostname wasn't applied" >&2; exit 1; }
 if [ -n "${TARN_SCREENSHOT:-}" ]; then
     # Let the console redraw with the new pool first.
     sleep 6

@@ -6,6 +6,8 @@ use tarn_config::{Config, DiskRef};
 use tarn_disks::{Disk, Inventory, Signature};
 use tarn_zfs::{Importable, Pool, PropValue, Zfs};
 
+use crate::System;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedDisk {
     pub disk: Disk,
@@ -28,6 +30,11 @@ pub struct Observed {
     pub datasets: BTreeMap<String, Vec<String>>,
     /// Current values of configured properties on configured datasets that exist.
     pub properties: BTreeMap<String, BTreeMap<String, PropValue>>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    /// Tarn's networkd files, by file name.
+    #[serde(default)]
+    pub network_files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +43,8 @@ pub enum ObserveError {
     Disks(#[from] std::io::Error),
     #[error("{0}")]
     Zfs(#[from] tarn_zfs::Error),
+    #[error("read the network settings: {0}")]
+    Network(std::io::Error),
 }
 
 pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
@@ -46,7 +55,12 @@ pub(crate) fn matches(d: &Disk, r: &DiskRef) -> bool {
     }
 }
 
-pub fn observe(cfg: &Config, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<Observed, ObserveError> {
+pub fn observe(
+    cfg: &Config,
+    inv: &dyn Inventory,
+    zfs: &dyn Zfs,
+    sys: &dyn System,
+) -> Result<Observed, ObserveError> {
     let pools = zfs.pools()?;
     let importable = zfs.importable()?;
 
@@ -127,5 +141,7 @@ pub fn observe(cfg: &Config, inv: &dyn Inventory, zfs: &dyn Zfs) -> Result<Obser
         importable,
         datasets,
         properties,
+        hostname: sys.hostname().ok(),
+        network_files: sys.network_files().map_err(ObserveError::Network)?,
     })
 }

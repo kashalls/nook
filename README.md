@@ -117,6 +117,13 @@ CI installs these exact units on a runner and imports a pool and creates a datas
 version: v1alpha1
 host:
   hostname: tank-01
+  network:
+    interfaces:                   # any interface not named here uses DHCP
+      - name: enp1s0              # or mac: "aa:bb:cc:dd:ee:ff"
+        addresses: [10.0.10.40/24]
+        gateways: [10.0.10.1]
+        dns: [10.0.10.1]
+      - name: enp2s0              # no addresses: DHCP
 identity:
   groups: [ { name: media, gid: 2000 } ]
   users: [ { name: media, uid: 2000, groups: [media] } ]
@@ -135,6 +142,8 @@ storage:
 ```
 
 `identity` is validated but not acted on yet.
+
+The hostname goes to `/etc/hostname` and the kernel. Each interface becomes a systemd-networkd file, `/etc/systemd/network/10-tarn-NN.network`, and networkd restarts when any of them change; interfaces dropped from the config lose their files. Both take effect without a reboot, and like every change they need a signed approval. A host renamed this way takes approvals for its new name.
 
 ## Development
 

@@ -1,0 +1,306 @@
+//! The host's name and network settings, as files Tarn owns under /etc.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use tarn_config::{Interface, Network};
+
+/// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
+/// DHCP-everything default, so they win for the interfaces they match.
+const PREFIX: &str = "10-tarn-";
+const SUFFIX: &str = ".network";
+
+pub trait System: Send + Sync {
+    /// The hostname set in /etc/hostname, or the kernel's when there is none.
+    fn hostname(&self) -> io::Result<String>;
+    /// Tarn's networkd files, by file name.
+    fn network_files(&self) -> io::Result<BTreeMap<String, String>>;
+    fn set_hostname(&self, name: &str) -> io::Result<()>;
+    fn write_network_file(&self, file: &str, content: &str) -> io::Result<()>;
+    fn remove_network_file(&self, file: &str) -> io::Result<()>;
+    fn restart_network(&self) -> io::Result<()>;
+}
+
+/// The networkd files for `net`, by file name, with the interface each is for.
+pub fn network_files(net: &Network) -> BTreeMap<String, (String, String)> {
+    net.interfaces
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                format!("{PREFIX}{i:02}{SUFFIX}"),
+                (n.to_string(), render(n)),
+            )
+        })
+        .collect()
+}
+
+/// What an interface's settings come to, in a few words.
+pub fn summary(n: &Interface) -> String {
+    let mut parts = Vec::new();
+    if n.dhcp() {
+        parts.push("dhcp".to_string());
+    }
+    parts.extend(n.addresses.iter().cloned());
+    if !n.gateways.is_empty() {
+        parts.push(format!("via {}", n.gateways.join(", ")));
+    }
+    if !n.dns.is_empty() {
+        parts.push(format!("dns {}", n.dns.join(", ")));
+    }
+    parts.join(" ")
+}
+
+fn render(n: &Interface) -> String {
+    let mut s = String::from(
+        "# Written by Tarn from the host config; it replaces this file on apply.\n[Match]\n",
+    );
+    match (&n.name, &n.mac) {
+        (Some(name), _) => s += &format!("Name={name}\n"),
+        (None, Some(mac)) => s += &format!("MACAddress={}\n", mac.to_ascii_lowercase()),
+        (None, None) => {}
+    }
+    s += "\n[Network]\n";
+    if n.dhcp() {
+        s += "DHCP=yes\n";
+    } else {
+        s += "DHCP=no\nIPv6AcceptRA=no\n";
+    }
+    for a in &n.addresses {
+        s += &format!("Address={a}\n");
+    }
+    for g in &n.gateways {
+        s += &format!("Gateway={g}\n");
+    }
+    for d in &n.dns {
+        s += &format!("DNS={d}\n");
+    }
+    s
+}
+
+/// The running host, with its files under `root`.
+pub struct LocalSystem {
+    root: PathBuf,
+}
+
+impl LocalSystem {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn network_dir(&self) -> PathBuf {
+        self.root.join("etc/systemd/network")
+    }
+
+    fn file(&self, name: &str) -> io::Result<PathBuf> {
+        if !name.starts_with(PREFIX) || !name.ends_with(SUFFIX) || name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name} is not one of Tarn's network files"),
+            ));
+        }
+        Ok(self.network_dir().join(name))
+    }
+}
+
+/// Replace `path` with `content` in one step, readable by everyone: networkd
+/// reads its files as its own user.
+fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+    let tmp = path.with_extension("tarn-new");
+    fs::write(&tmp, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
+    }
+    fs::rename(&tmp, path)
+}
+
+impl System for LocalSystem {
+    fn hostname(&self) -> io::Result<String> {
+        let read = |p: &str| {
+            fs::read_to_string(self.root.join(p))
+                .map(|s| s.trim().to_string())
+                .ok()
+                .filter(|s| !s.is_empty())
+        };
+        read("etc/hostname")
+            .or_else(|| read("proc/sys/kernel/hostname"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no hostname is set"))
+    }
+
+    fn network_files(&self) -> io::Result<BTreeMap<String, String>> {
+        let entries = match fs::read_dir(self.network_dir()) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = BTreeMap::new();
+        for e in entries {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(PREFIX) && name.ends_with(SUFFIX) {
+                out.insert(name, fs::read_to_string(e.path())?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn set_hostname(&self, name: &str) -> io::Result<()> {
+        write_atomic(&self.root.join("etc/hostname"), &format!("{name}\n"))?;
+        fs::write(self.root.join("proc/sys/kernel/hostname"), name)
+    }
+
+    fn write_network_file(&self, file: &str, content: &str) -> io::Result<()> {
+        let path = self.file(file)?;
+        fs::create_dir_all(self.network_dir())?;
+        write_atomic(&path, content)
+    }
+
+    fn remove_network_file(&self, file: &str) -> io::Result<()> {
+        match fs::remove_file(self.file(file)?) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
+    }
+
+    fn restart_network(&self) -> io::Result<()> {
+        let out = std::process::Command::new("systemctl")
+            .args(["restart", "systemd-networkd.service"])
+            .output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "systemctl restart systemd-networkd: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+}
+
+/// An in-memory host, which counts network restarts.
+#[derive(Default)]
+pub struct FakeSystem {
+    state: Mutex<(String, BTreeMap<String, String>, usize)>,
+}
+
+impl FakeSystem {
+    pub fn new(hostname: &str) -> Self {
+        Self {
+            state: Mutex::new((hostname.to_string(), BTreeMap::new(), 0)),
+        }
+    }
+
+    pub fn restarts(&self) -> usize {
+        self.lock().2
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (String, BTreeMap<String, String>, usize)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl System for FakeSystem {
+    fn hostname(&self) -> io::Result<String> {
+        Ok(self.lock().0.clone())
+    }
+
+    fn network_files(&self) -> io::Result<BTreeMap<String, String>> {
+        Ok(self.lock().1.clone())
+    }
+
+    fn set_hostname(&self, name: &str) -> io::Result<()> {
+        self.lock().0 = name.to_string();
+        Ok(())
+    }
+
+    fn write_network_file(&self, file: &str, content: &str) -> io::Result<()> {
+        self.lock().1.insert(file.to_string(), content.to_string());
+        Ok(())
+    }
+
+    fn remove_network_file(&self, file: &str) -> io::Result<()> {
+        self.lock().1.remove(file);
+        Ok(())
+    }
+
+    fn restart_network(&self) -> io::Result<()> {
+        self.lock().2 += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_networkd_files() {
+        let net: Network = serde_yaml_ng::from_str(
+            r#"
+interfaces:
+  - { name: enp1s0, addresses: [10.0.10.5/24], gateways: [10.0.10.1], dns: [10.0.10.1, 1.1.1.1] }
+  - { mac: "AA:BB:CC:DD:EE:FF" }
+"#,
+        )
+        .unwrap();
+        let files = network_files(&net);
+        let names: Vec<&str> = files.keys().map(String::as_str).collect();
+        assert_eq!(names, ["10-tarn-00.network", "10-tarn-01.network"]);
+        assert_eq!(
+            files["10-tarn-00.network"].1,
+            "# Written by Tarn from the host config; it replaces this file on apply.
+[Match]
+Name=enp1s0
+
+[Network]
+DHCP=no
+IPv6AcceptRA=no
+Address=10.0.10.5/24
+Gateway=10.0.10.1
+DNS=10.0.10.1
+DNS=1.1.1.1
+"
+        );
+        let (iface, mac) = &files["10-tarn-01.network"];
+        assert_eq!(iface, "mac AA:BB:CC:DD:EE:FF");
+        assert!(mac.contains("MACAddress=aa:bb:cc:dd:ee:ff\n\n[Network]\nDHCP=yes\n"));
+        assert_eq!(
+            summary(&net.interfaces[0]),
+            "10.0.10.5/24 via 10.0.10.1 dns 10.0.10.1, 1.1.1.1"
+        );
+    }
+
+    #[test]
+    fn local_files_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("proc/sys/kernel")).unwrap();
+        fs::create_dir_all(dir.path().join("etc")).unwrap();
+        fs::write(dir.path().join("proc/sys/kernel/hostname"), "tarn\n").unwrap();
+        let sys = LocalSystem::new(dir.path());
+        assert_eq!(sys.hostname().unwrap(), "tarn");
+        assert!(sys.network_files().unwrap().is_empty());
+
+        sys.set_hostname("nas1").unwrap();
+        assert_eq!(sys.hostname().unwrap(), "nas1");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("proc/sys/kernel/hostname")).unwrap(),
+            "nas1"
+        );
+
+        sys.write_network_file("10-tarn-00.network", "x\n").unwrap();
+        fs::write(dir.path().join("etc/systemd/network/50-other.network"), "").unwrap();
+        let files = sys.network_files().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files["10-tarn-00.network"], "x\n");
+        assert!(sys.write_network_file("../hostname", "x").is_err());
+        assert!(sys.remove_network_file("50-other.network").is_err());
+        sys.remove_network_file("10-tarn-00.network").unwrap();
+        sys.remove_network_file("10-tarn-00.network").unwrap();
+        assert!(sys.network_files().unwrap().is_empty());
+    }
+}
