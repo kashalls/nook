@@ -1,10 +1,6 @@
 # StageX's own systemd is built for containers. Tarn's host also needs
 # sysupdate (and importd, which it downloads through), repart, veritysetup
 # through libcryptsetup, TPM2, tmpfiles, networkd and OpenSSL.
-# dissect-ignore-bad-verity-sig.patch is upstream's 67aee30aa7, after v262.2:
-# Debian's repart gave v0.2.0 hosts a second signature partition of over 4M,
-# and without it systemd 262 refuses to dissect their disk, so the ESP isn't
-# mounted once they boot that slot.
 FROM stagex/pallet-clang-meson-busybox AS build
 COPY --from=stagex/core-bash . /
 COPY --from=stagex/core-coreutils . /
@@ -27,11 +23,9 @@ COPY --from=tarn/lvm2 . /
 COPY --from=tarn/cryptsetup . /
 ADD --checksum=sha256:116432ee9dce9bfef4c7da7963c6de41899ab44197f2876ee99545707a5c7c1f \
     https://github.com/systemd/systemd/archive/v262.2/systemd-262.2.tar.gz /src/
-COPY dissect-ignore-bad-verity-sig.patch /src/
 WORKDIR /src
 RUN tar -xzf systemd-262.2.tar.gz
 WORKDIR /src/systemd-262.2
-RUN patch -p1 < /src/dissect-ignore-bad-verity-sig.patch
 ENV SOURCE_DATE_EPOCH=1
 RUN --network=none <<-EOF
 	set -eux
