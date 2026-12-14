@@ -24,7 +24,7 @@ RUN --network=none <<-EOF
 		--with-systemdunitdir=/usr/lib/systemd/system \
 		--with-systemdpresetdir=/usr/lib/systemd/system-preset \
 		--with-mounthelperdir=/usr/sbin \
-		--disable-pyzfs --disable-sysvinit
+		--disable-pyzfs --disable-sysvinit --without-libunwind
 	make -j "$(nproc)"
 	make DESTDIR=/rootfs install
 EOF
