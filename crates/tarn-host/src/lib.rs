@@ -9,6 +9,7 @@
 
 pub mod metrics;
 pub mod os;
+pub mod scrub;
 #[cfg(unix)]
 mod socket;
 

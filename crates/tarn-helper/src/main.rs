@@ -10,14 +10,17 @@ mod unix {
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use anyhow::Context;
     use clap::{Parser, ValueEnum};
     use tarn_disks::SysfsInventory;
     use tarn_host::{Host, Local};
     use tarn_pki::approval::Verifier;
-    use tarn_zfs::CliZfs;
+    use tarn_zfs::{CliZfs, Zfs};
+
+    /// How often to look for pools whose scrub is due.
+    const SCRUB_CHECK: Duration = Duration::from_secs(60 * 60);
 
     #[derive(Clone, Copy, ValueEnum)]
     enum Backend {
@@ -130,18 +133,31 @@ mod unix {
         .with_context(|| format!("{}", args.approval_ca.display()))?;
 
         let host: Arc<dyn Host> = match args.backend {
-            Backend::Host => Arc::new(Local::new(
-                Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
-                Arc::new(
+            Backend::Host => {
+                let zfs: Arc<dyn Zfs> = Arc::new(
                     CliZfs::system()
                         .with_search_dirs(args.zfs_search_dirs.clone())
                         .with_timeouts(
                             Duration::from_secs(args.zfs_query_timeout),
                             Duration::from_secs(args.zfs_change_timeout),
                         ),
-                ),
-                approvals,
-            )),
+                );
+                let scrubs = zfs.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs());
+                        tarn_host::scrub::run_due(&*scrubs, now, tarn_host::scrub::EVERY);
+                        std::thread::sleep(SCRUB_CHECK);
+                    }
+                });
+                Arc::new(Local::new(
+                    Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
+                    zfs,
+                    approvals,
+                ))
+            }
             Backend::Fake => {
                 tracing::warn!("using the fake backend: no real disks or pools are touched");
                 Arc::new(Local::fake(approvals))

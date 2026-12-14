@@ -34,6 +34,13 @@ c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | tee "$work/plan"
 grep -q 'No changes' "$work/plan"
+# tank was created after the first boot's scrub check, so the helper scrubs it
+# when it starts again.
+for _ in $(seq 1 15); do
+    c pools | grep -q '^scan:   scrub' && break
+    sleep 2
+done
+c pools | grep '^scan:   scrub' || { echo "the helper didn't scrub tank" >&2; exit 1; }
 
 grep -q 'Kernel command line:.* consoleblank=0 .*slab_nomerge pti=on' "$work/console.log"
 if grep -E 'systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/console.log"; then
