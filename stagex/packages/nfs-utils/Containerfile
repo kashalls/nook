@@ -2,9 +2,9 @@
 # getservbyport always answers, which would keep statd from ever choosing a
 # port, and musl has no stat64 for the bundled rpcgen.
 #
-# Left out: Kerberos (gss); blkmapd; junctions, which need libxml2; and
-# nfsdctl, which needs readline and which nfs-server.service falls back from
-# to rpc.nfsd.
+# Left out: Kerberos (gss); blkmapd; junctions, which need libxml2; the client's
+# nfsidmap, which needs keyutils; and nfsdctl, which needs readline and which
+# nfs-server.service falls back from to rpc.nfsd.
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-bsd-compat-headers . /
 COPY --from=stagex/core-linux-headers . /
@@ -28,6 +28,10 @@ RUN --network=none <<-EOF
 	# The bundled rpcgen runs cpp on .x files; the pallet has only clang.
 	printf '#!/bin/sh\nexec clang -E -x c "$@"\n' >/usr/bin/cpp
 	chmod +x /usr/bin/cpp
+	# nfsidmap, the NFS client's ID mapping helper, always needs keyutils; the
+	# server never runs it.
+	sed -i 's/^\(@CONFIG_NFSV4_TRUE@am__append_1 = idmapd\) nfsidmap$/\1/' utils/Makefile.in
+	grep -qx '@CONFIG_NFSV4_TRUE@am__append_1 = idmapd' utils/Makefile.in
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
 		--with-systemd=/usr/lib/systemd/system \
 		--with-statduser=statd \
