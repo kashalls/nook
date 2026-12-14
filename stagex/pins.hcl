@@ -14,6 +14,7 @@ target "_stagex" {
     "stagex/core-curl" = "docker-image://docker.io/stagex/core-curl:sx2026.11.1@sha256:937996bec550ef05ddb573fbcd36843e45eff2206505b23f41d8eac879c8c0f8"
     "stagex/core-filesystem" = "docker-image://docker.io/stagex/core-filesystem:sx2026.11.1@sha256:da28831927652291b0fa573092fd41c8c96ca181ea224df7bff40e1833c3db13"
     "stagex/core-flex" = "docker-image://docker.io/stagex/core-flex:sx2026.11.1@sha256:cb59795fb1909fe9ec376451ef2b06149f4c504b1bda91a163f0b7704874fb44"
+    "stagex/core-libcap-ng" = "docker-image://docker.io/stagex/core-libcap-ng:sx2026.11.1@sha256:572fc84c0cc23d0148cfd38093c27f583ee26ec87b4a479d159cbe5d943b2f96"
     "stagex/core-libffi" = "docker-image://docker.io/stagex/core-libffi:sx2026.11.1@sha256:9970a8f65b70569ed6b33f39f8895c4cc62de1bd1a79166609a770e160101d9f"
     "stagex/core-libtool" = "docker-image://docker.io/stagex/core-libtool:sx2026.11.1@sha256:4740fb88e96c567450fe9b40552b353b065446dca7d200b9132bdea80c4f1222"
     "stagex/core-libucontext" = "docker-image://docker.io/stagex/core-libucontext:sx2026.11.1@sha256:8664c449ebb7709a6c61725059a5391a577676342f23c963de7d23af6e4b5117"
