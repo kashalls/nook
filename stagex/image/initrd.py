@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -77,6 +78,8 @@ TREES = [
 # Libraries systemd can dlopen that only programs left out here use: curl for
 # importd and sysupdate, gcrypt for gpg.
 SKIP_DLOPEN = ["libcurl.so*", "libgcrypt.so*"]
+SHT_NOTE = 7
+DLOPEN_NOTE = 0x407C0C0A
 
 LOADER = "/lib/ld-musl-x86_64.so.1"
 LISTED = re.compile(r"^\s*(?:\S+\s+=>\s+)?(/\S+)\s+\(0x[0-9a-f]+\)\s*$")
@@ -164,14 +167,30 @@ def needed(rel):
 
 
 def dlopened(rel):
-    """Sonames systemd's .note.dlopen says rel may load."""
-    out = subprocess.run(
-        ["systemd-analyze", "dlopen-metadata", "--json=short", "--root", ROOT, "/" + rel],
-        capture_output=True, text=True,
-    )
-    if out.returncode != 0:
-        return []
-    return [s for entry in json.loads(out.stdout) for s in entry["soname"]]
+    """Sonames systemd's .note.dlopen says rel may load. The notes are read
+    here because systemd-analyze needs elfutils, which this systemd lacks."""
+    with open(os.path.join(ROOT, rel), "rb") as f:
+        elf = f.read()
+    if elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
+        sys.exit(f"{rel} is not a 64-bit little-endian ELF")
+    shoff, = struct.unpack_from("<Q", elf, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", elf, 0x3A)
+    sonames = []
+    for i in range(shnum):
+        sh_type, = struct.unpack_from("<I", elf, shoff + i * shentsize + 4)
+        if sh_type != SHT_NOTE:
+            continue
+        off, size = struct.unpack_from("<QQ", elf, shoff + i * shentsize + 0x18)
+        pos, end = off, off + size
+        while pos + 12 <= end:
+            namesz, descsz, ntype = struct.unpack_from("<III", elf, pos)
+            name = pos + 12
+            desc = name + (namesz + 3) // 4 * 4
+            pos = desc + (descsz + 3) // 4 * 4
+            if ntype == DLOPEN_NOTE and elf[name:name + namesz] == b"FDO\0":
+                for entry in json.loads(elf[desc:desc + descsz].rstrip(b"\0")):
+                    sonames += entry["soname"]
+    return sonames
 
 
 def find_lib(soname):
