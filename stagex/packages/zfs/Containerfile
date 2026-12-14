@@ -21,6 +21,7 @@ RUN --network=none <<-EOF
 		--prefix=/usr --sysconfdir=/etc --localstatedir=/var \
 		--with-config=user \
 		--with-udevdir=/usr/lib/udev \
+		--enable-systemd \
 		--with-systemdunitdir=/usr/lib/systemd/system \
 		--with-systemdpresetdir=/usr/lib/systemd/system-preset \
 		--with-mounthelperdir=/usr/sbin \
