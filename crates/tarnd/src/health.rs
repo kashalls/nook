@@ -28,11 +28,18 @@ pub fn missing_pools(config_yaml: Option<&str>, imported: &[&str]) -> Result<Vec
 /// Everything wrong with this boot right now; empty when it is healthy.
 pub fn problems(sys_root: &Path, api: SocketAddr, store: &Store, host: &dyn Host) -> Vec<String> {
     let mut out = Vec::new();
-    if !sys_root.join("module/zfs").exists() {
-        out.push("the zfs module isn't loaded".to_string());
-    }
     if TcpStream::connect_timeout(&api, Duration::from_secs(2)).is_err() {
         out.push(format!("tarnd isn't listening on {api}"));
+    }
+    out.extend(host_problems(sys_root, store, host));
+    out
+}
+
+/// Everything [`problems`] checks but whether tarnd answers.
+pub fn host_problems(sys_root: &Path, store: &Store, host: &dyn Host) -> Vec<String> {
+    let mut out = Vec::new();
+    if !sys_root.join("module/zfs").exists() {
+        out.push("the zfs module isn't loaded".to_string());
     }
     let latest = match store.latest() {
         Ok(l) => l,

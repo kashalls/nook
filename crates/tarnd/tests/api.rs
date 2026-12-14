@@ -5,7 +5,8 @@ use std::sync::Arc;
 use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
-    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, VersionRequest,
+    ApplyRequest, DisksRequest, GetConfigRequest, PlanRequest, PoolsRequest, SystemRequest,
+    VersionRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -139,6 +140,22 @@ async fn version_over_mtls() {
         .into_inner();
     assert_eq!(v.hostname, "test-host");
     assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn system_reports_this_machine() {
+    let s = start().await;
+    let r = client(&s)
+        .await
+        .system(SystemRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(r.cpus > 0 && r.cpu_total_ticks > 0, "{r:?}");
+    assert!(r.memory_total > 0 && r.memory_available <= r.memory_total);
+    assert!(r.uptime_secs > 0 && r.tasks > 0);
+    assert!(r.interfaces.iter().all(|i| i.name != "lo"));
 }
 
 #[tokio::test]

@@ -21,6 +21,47 @@ service Tarn {
   rpc Upgrade(UpgradeRequest) returns (UpgradeResponse);
   // Reboot. Needs an admin's approval for the current boot.
   rpc Reboot(RebootRequest) returns (RebootResponse);
+  // Load, memory, network and health: what a dashboard shows about the host.
+  rpc System(SystemRequest) returns (SystemResponse);
+}
+
+message SystemRequest {}
+
+message Interface {
+  string name = 1;
+  string mac = 2;
+  // The kernel's operstate: up, down, dormant, unknown and so on.
+  string state = 3;
+  // Link speed in Mb/s; 0 if unknown.
+  uint32 speed_mbps = 4;
+  // In CIDR form, e.g. 10.0.10.40/24.
+  repeated string addresses = 5;
+  // Totals since boot; a client works out rates from two samples.
+  uint64 rx_bytes = 6;
+  uint64 tx_bytes = 7;
+}
+
+message SystemResponse {
+  uint64 uptime_secs = 1;
+  uint32 cpus = 2;
+  string cpu_model = 3;
+  // Busy and total CPU time since boot, in clock ticks; a client works out
+  // usage from two samples.
+  uint64 cpu_busy_ticks = 4;
+  uint64 cpu_total_ticks = 5;
+  uint64 memory_total = 6;
+  uint64 memory_available = 7;
+  double load1 = 8;
+  double load5 = 9;
+  double load15 = 10;
+  // Processes and threads.
+  uint32 tasks = 11;
+  // Physical interfaces and bonds, bridges and VLANs; not loopback.
+  repeated Interface interfaces = 12;
+  repeated string gateways = 13;
+  repeated string dns = 14;
+  // Why the host isn't healthy; empty if it is.
+  repeated string problems = 15;
 }
 
 message UpdatesRequest {}

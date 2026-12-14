@@ -4,6 +4,7 @@ pub mod console;
 pub mod health;
 pub mod service;
 pub mod store;
+pub mod system;
 
 use std::sync::Arc;
 use std::time::Duration;

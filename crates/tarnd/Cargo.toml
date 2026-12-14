@@ -29,6 +29,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [target.'cfg(unix)'.dependencies]
 if-addrs = "0.16.0"
+ratatui = "0.30.0"
+tarn-dash = { version = "0.1.0", path = "../tarn-dash" }
 
 [lints]
 workspace = true
