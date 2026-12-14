@@ -87,6 +87,22 @@ jobs:
             | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
           sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1 --nocapture
 
+  alert-rules:
+    name: alert rules
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check and test the alert rules
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/dist/prometheus:/rules:ro" -w /rules \
+              --entrypoint promtool prom/prometheus:v3.17.0 "$@"
+          }
+          promtool check rules tarn-rules.yaml
+          promtool test rules tarn-rules.test.yaml
+
   systemd:
     name: run under systemd
     runs-on: ubuntu-26.04
