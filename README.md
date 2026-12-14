@@ -18,7 +18,7 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarnd` | The unprivileged half: the API over mutual TLS and Prometheus metrics, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
-Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication, SMART.
+Not built yet: the OS image and A/B updates, workloads and dataset bindings, shares, snapshots and replication.
 
 ## Safety model
 
@@ -74,6 +74,8 @@ curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key
 ```
 
 Besides pool, device and disk health, the metrics cover scrubs: `tarn_pool_scrub_in_progress`, `tarn_pool_resilver_in_progress`, `tarn_pool_scan_progress_ratio`, `tarn_pool_scan_errors`, and `tarn_pool_last_scrub_end_timestamp_seconds`, which is missing when the last scrub is unknown, because the pool was never scrubbed or has resilvered since.
+
+Disk health comes from `smartctl`, read every five minutes in the background, without waking disks that are asleep. `tarn_disk_smart_available` says whether a disk could be read; for those that could, `tarn_disk_smart_passed`, `tarn_disk_temperature_celsius`, `tarn_disk_power_on_hours`, the raw counts of the ATA attributes that most often come before a failure (`tarn_disk_ata_attribute_raw`, ids 5, 187, 188, 197, 198 and 199), and for NVMe the critical warning, spare, endurance used and media errors.
 
 A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
 

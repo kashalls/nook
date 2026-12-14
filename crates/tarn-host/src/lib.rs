@@ -10,6 +10,7 @@
 pub mod metrics;
 pub mod os;
 pub mod scrub;
+pub mod smart;
 #[cfg(unix)]
 mod socket;
 
@@ -132,6 +133,8 @@ pub struct Local {
     /// Where sysupdate puts each version's list of supported ZFS pool features.
     zfs_features: PathBuf,
     approvals: Verifier,
+    /// SMART readings, refreshed elsewhere; none with the fake backend.
+    smart: Option<Arc<smart::Smart>>,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
 }
@@ -145,8 +148,14 @@ impl Local {
             os: Arc::new(os::Systemd::default()),
             zfs_features: PathBuf::from("/var/lib/tarn-zfs-features"),
             approvals,
+            smart: None,
             lock: Mutex::new(()),
         }
+    }
+
+    pub fn with_smart(mut self, smart: Arc<smart::Smart>) -> Self {
+        self.smart = Some(smart);
+        self
     }
 
     pub fn with_os(mut self, os: Arc<dyn os::Os>) -> Self {
@@ -358,9 +367,15 @@ impl Host for Local {
     }
 
     fn metrics(&self) -> Result<String, HostError> {
+        let smart = self
+            .smart
+            .as_ref()
+            .map(|s| s.readings())
+            .unwrap_or_default();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
+            &smart,
             VERSION,
         ))
     }

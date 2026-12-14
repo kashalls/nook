@@ -14,13 +14,17 @@ mod unix {
 
     use anyhow::Context;
     use clap::{Parser, ValueEnum};
-    use tarn_disks::SysfsInventory;
+    use tarn_disks::{Inventory, SysfsInventory};
+    use tarn_host::smart::Smart;
     use tarn_host::{Host, Local};
     use tarn_pki::approval::Verifier;
     use tarn_zfs::{CliZfs, Zfs};
 
     /// How often to look for pools whose scrub is due.
     const SCRUB_CHECK: Duration = Duration::from_secs(60 * 60);
+    /// How often to read SMART: often enough to catch a disk heating up, while
+    /// smartctl's own `-n standby` leaves sleeping disks asleep.
+    const SMART_CHECK: Duration = Duration::from_secs(5 * 60);
 
     #[derive(Clone, Copy, ValueEnum)]
     enum Backend {
@@ -152,11 +156,20 @@ mod unix {
                         std::thread::sleep(SCRUB_CHECK);
                     }
                 });
-                Arc::new(Local::new(
-                    Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root)),
-                    zfs,
-                    approvals,
-                ))
+                let inv: Arc<dyn Inventory> =
+                    Arc::new(SysfsInventory::new(&args.sys_root, &args.dev_root));
+                let smart = Arc::new(Smart::system());
+                let (disks, readings) = (inv.clone(), smart.clone());
+                std::thread::spawn(move || {
+                    loop {
+                        match disks.disks() {
+                            Ok(d) => readings.refresh(&d),
+                            Err(e) => tracing::warn!("smart: list disks: {e}"),
+                        }
+                        std::thread::sleep(SMART_CHECK);
+                    }
+                });
+                Arc::new(Local::new(inv, zfs, approvals).with_smart(smart))
             }
             Backend::Fake => {
                 tracing::warn!("using the fake backend: no real disks or pools are touched");
