@@ -25,6 +25,9 @@ RUN --network=none <<-EOF
 	set -eux
 	patch -p1 < /src/musl-getservbyport.patch
 	patch -p1 < /src/musl-stat64.patch
+	# The bundled rpcgen runs cpp on .x files; the pallet has only clang.
+	printf '#!/bin/sh\nexec clang -E -x c "$@"\n' >/usr/bin/cpp
+	chmod +x /usr/bin/cpp
 	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
 		--with-systemd=/usr/lib/systemd/system \
 		--with-statduser=statd \
