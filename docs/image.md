@@ -132,7 +132,7 @@ Built in step 5:
   - It installs by starting `tarn-update@<version>.service`, which requires `boot-complete.target`, so a host only updates from a boot that passes its health check.
   - It reboots with `systemctl reboot`.
 - **ZFS feature check:** a pool with a feature enabled that an older OpenZFS doesn't know can't be imported by it, and `zpool upgrade` can't be undone. So before rebooting into a newer installed version, the helper checks every imported pool's enabled and active features against the list that version supports.
-  - Each image build publishes that list as `tarn_<version>.zfs-features`, taken from OpenZFS's own `compatibility.d` list for its release; the image also carries its own copy in `/usr/share/tarn/zfs-features`.
+  - Each image build publishes that list as `tarn-os_<version>.zfs-features`, taken from OpenZFS's own `compatibility.d` list for its release; the image also carries its own copy in `/usr/share/tarn/zfs-features`.
   - sysupdate installs it next to the rest of the version (`30-zfs-features.transfer`), into `/var/lib/tarn-zfs-features`, so it's covered by the same signed `SHA256SUMS`.
   - If any feature is missing, the reboot is refused with the pool and features named, and the new version's UKI is marked bad (`+0-N`), so systemd-boot passes over it even after an unplanned reboot. A version installed by a release without this transfer has no list; the check is then skipped with a warning.
 - **Signed approvals:** both changes carry one. The admin signs a digest of `upgrade <version>` or `reboot` together with the host's current boot ID, so an approval can't be replayed after the next reboot. Versions are limited to `[A-Za-z0-9._-]`, because they become unit names.
@@ -167,6 +167,7 @@ It runs as `tarn` and gets only the server certificate, not its key. The kernel 
   - the disk image;
   - the sysupdate artifacts: the `usr`, verity and signature partition images, the UKI and the ZFS feature list;
   - `SHA256SUMS` and `SHA256SUMS.gpg`.
+- Release files are named `tarn-os_<v>…`. Releases up to v0.2.0, built on Debian, named them `tarn_<v>…`, and their hosts' transfer definitions match only that, so they are never offered a StageX release: they reinstall. On a host, partitions and UKIs keep their `tarn_<v>` names.
 - systemd's download code tells curl to follow redirects, over HTTP and HTTPS only, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
 - x86_64 only: StageX builds amd64 only.
 

@@ -203,7 +203,7 @@ Pushing a `v*` tag that matches the workspace version builds:
 - `tarnctl` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows (x86_64 and arm64);
 - `tarnd`, `tarn-helper` and `tarn-health` for Linux (x86_64 and aarch64, static musl);
 - `SHA256SUMS.binaries` for all of the above;
-- the Tarn OS image (`tarn_<version>.raw.xz`) and the pieces `systemd-sysupdate` installs on running hosts: the `usr` partition, its verity hash and signature, and the UKI. Their `SHA256SUMS` is signed by the update key in `image/keys/tarn-updates.asc` (`SHA256SUMS.gpg`), which every image trusts. systemd-boot and the UKI are signed by the key in `image/keys/tarn-image.crt`.
+- the Tarn OS image (`tarn-os_<version>.raw.xz`) and the pieces `systemd-sysupdate` installs on running hosts: the `usr` partition, its verity hash and signature, and the UKI. Their `SHA256SUMS` is signed by the update key in `image/keys/tarn-updates.asc` (`SHA256SUMS.gpg`), which every image trusts. systemd-boot and the UKI are signed by the key in `image/keys/tarn-image.crt`.
 
 Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. Pin the verification to the release tag: pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code. To verify a download of `v0.1.0`:
 

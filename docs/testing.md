@@ -11,13 +11,13 @@ This walks through installing a release on a virtual machine or a spare computer
 
 ## 1. Download and check the release
 
-From the [releases page](https://github.com/kashalls/tarn/releases), take the newest release's `tarn_<version>.raw.xz`, `SHA256SUMS`, `SHA256SUMS.gpg`, and the `tarnctl` archive for your workstation.
+From the [releases page](https://github.com/kashalls/tarn/releases), take the newest release's `tarn-os_<version>.raw.xz`, `SHA256SUMS`, `SHA256SUMS.gpg`, and the `tarnctl` archive for your workstation.
 
 ```sh
 gpg --import image/keys/tarn-updates.asc        # from this repository
 gpg --verify SHA256SUMS.gpg SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-gh attestation verify tarn_<version>.raw.xz -R kashalls/tarn   # build provenance
+gh attestation verify tarn-os_<version>.raw.xz -R kashalls/tarn   # build provenance
 tar xzf tarnctl-<target>.tar.gz                 # .zip on Windows
 ```
 
@@ -34,8 +34,8 @@ This writes the CA, the host's server certificate, an admin client certificate, 
 ## 3. Prepare the image
 
 ```sh
-xz -d tarn_<version>.raw.xz
-tarnctl image prepare tarn_<version>.raw --pki ./pki
+xz -d tarn-os_<version>.raw.xz
+tarnctl image prepare tarn-os_<version>.raw --pki ./pki
 ```
 
 `prepare` puts the server certificate, its key and the CA on the image's EFI partition. On first boot the host seals them with its TPM, or with a host key when there is no TPM, and destroys the plain copies. It never copies `ca-key.pem`.
@@ -45,14 +45,14 @@ tarnctl image prepare tarn_<version>.raw --pki ./pki
 The root partition is created on first boot in the free space after the image, so give the boot disk room:
 
 ```sh
-truncate -s 16G tarn_<version>.raw
+truncate -s 16G tarn-os_<version>.raw
 for i in 0 1; do truncate -s 8G data$i.img; done
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 qemu-system-x86_64 \
     -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
-    -drive if=virtio,format=raw,file=tarn_<version>.raw \
+    -drive if=virtio,format=raw,file=tarn-os_<version>.raw \
     -device virtio-scsi-pci,id=scsi \
     -drive if=none,id=d0,format=raw,file=data0.img \
     -device scsi-hd,drive=d0,serial=DATA0,wwn=0x5000c50000000001 \
@@ -71,7 +71,7 @@ The console shows a status screen: version, addresses, pool health and the serve
 Write the prepared image to the boot disk from another machine, with `dd` or an image writer such as balenaEtcher or Rufus in DD mode:
 
 ```sh
-sudo dd if=tarn_<version>.raw of=/dev/<boot disk> bs=4M conv=fsync status=progress
+sudo dd if=tarn-os_<version>.raw of=/dev/<boot disk> bs=4M conv=fsync status=progress
 ```
 
 Boot it with UEFI and Secure Boot off. The root partition grows into the rest of the boot disk. Every wired interface takes an address by DHCP until a config says otherwise; the console shows them.

@@ -4,7 +4,7 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn_@v.zfs-features
+MatchPattern=tarn-os_@v.zfs-features
 
 [Target]
 Type=regular-file

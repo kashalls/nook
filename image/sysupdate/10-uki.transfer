@@ -4,7 +4,7 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn_@v.efi tarn_@v.efi.xz
+MatchPattern=tarn-os_@v.efi tarn-os_@v.efi.xz
 
 [Target]
 Type=regular-file

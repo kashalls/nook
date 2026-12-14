@@ -34,7 +34,7 @@ done
 # the ESP, which holds the UKI, is filled in afterwards.
 systemd-repart --offline=yes --empty=create --size=auto --root="$root" \
     --definitions=/defs --private-key="$key" --certificate="$cert" \
-    --defer-partitions=esp --split=yes --json=short "/out/tarn_$v.raw" >/work/repart.json
+    --defer-partitions=esp --split=yes --json=short "/out/tarn-os_$v.raw" >/work/repart.json
 usrhash=$(python3 -c 'import json,sys
 print(next(p["roothash"] for p in json.load(open(sys.argv[1])) if p.get("roothash")))' /work/repart.json)
 
@@ -49,11 +49,11 @@ PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
     --secureboot-private-key="$key" --secureboot-certificate="$cert" \
     --pcr-private-key="$key" --pcr-certificate="$cert" --pcr-banks=sha256 --sign-initrd-pcrs \
     --output="$root/efi/EFI/Linux/tarn_$v.efi"
-cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn_$v.efi"
-cp "$root/usr/share/tarn/zfs-features" "/out/tarn_$v.zfs-features"
+cp "$root/efi/EFI/Linux/tarn_$v.efi" "/out/tarn-os_$v.efi"
+cp "$root/usr/share/tarn/zfs-features" "/out/tarn-os_$v.zfs-features"
 
 systemd-repart --offline=yes --dry-run=no --root="$root" --definitions=/defs \
-    --private-key="$key" --certificate="$cert" "/out/tarn_$v.raw"
+    --private-key="$key" --certificate="$cert" "/out/tarn-os_$v.raw"
 
 xz -T0 /out/*.raw
 ls -l /out

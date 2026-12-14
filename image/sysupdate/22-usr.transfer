@@ -4,7 +4,7 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn_@v.usr-%a.@u.raw tarn_@v.usr-%a.@u.raw.xz
+MatchPattern=tarn-os_@v.usr-%a.@u.raw tarn-os_@v.usr-%a.@u.raw.xz
 
 [Target]
 Type=partition
