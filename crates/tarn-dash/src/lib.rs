@@ -663,6 +663,7 @@ fn disks_table(snap: &Snapshot) -> Table<'static> {
             } else {
                 d.member_of.clone()
             },
+            tarn_api::events::health(d.smart.as_ref()),
         ])
     });
     Table::new(
@@ -673,9 +674,10 @@ fn disks_table(snap: &Snapshot) -> Table<'static> {
             Constraint::Fill(2),
             Constraint::Fill(2),
             Constraint::Fill(1),
+            Constraint::Length(12),
         ],
     )
-    .header(Row::new(["DISK", "SIZE", "MODEL", "SERIAL", "POOL"]).bold())
+    .header(Row::new(["DISK", "SIZE", "MODEL", "SERIAL", "POOL", "HEALTH"]).bold())
     .block(Block::bordered().title(format!(" Disks ({}) ", snap.disks.len())))
 }
 
@@ -690,6 +692,11 @@ fn log_list(state: &Dashboard) -> List<'static> {
             "removed",
             "lost",
             "no longer",
+            "failed",
+            "unreadable",
+            "media errors",
+            "critical warning",
+            " is at ",
         ]
         .iter()
         .any(|w| msg.contains(w));

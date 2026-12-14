@@ -143,6 +143,22 @@ message Disk {
   bool removable = 9;
   // Imported pool the disk belongs to, empty if none.
   string member_of = 10;
+  // The latest SMART reading; unset until the disk has been read.
+  SmartHealth smart = 11;
+}
+
+message SmartHealth {
+  // The drive's overall self-assessment; unset if it gave none.
+  optional bool passed = 1;
+  optional int64 temperature_celsius = 2;
+  optional uint64 power_on_hours = 3;
+  // ATA attribute 5, raw.
+  uint64 reallocated_sectors = 4;
+  // ATA attributes 197 and 198, raw, added.
+  uint64 unreadable_sectors = 5;
+  bool nvme = 6;
+  uint64 nvme_critical_warning = 7;
+  uint64 nvme_media_errors = 8;
 }
 
 message DisksResponse {

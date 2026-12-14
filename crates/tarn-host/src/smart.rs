@@ -38,6 +38,35 @@ pub struct Nvme {
 }
 
 /// Parse `smartctl --json -a` output.
+/// What the API shows of a reading.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Health {
+    pub passed: Option<bool>,
+    pub temperature_celsius: Option<i64>,
+    pub power_on_hours: Option<u64>,
+    pub reallocated_sectors: u64,
+    pub unreadable_sectors: u64,
+    /// NVMe critical warning bits and media errors.
+    pub nvme: Option<(u64, u64)>,
+}
+
+impl From<&Reading> for Health {
+    fn from(r: &Reading) -> Self {
+        let raw = |id| r.ata.get(&id).map_or(0, |(_, v)| *v);
+        Health {
+            passed: r.passed,
+            temperature_celsius: r.temperature_celsius,
+            power_on_hours: r.power_on_hours,
+            reallocated_sectors: raw(5),
+            unreadable_sectors: raw(197) + raw(198),
+            nvme: r
+                .nvme
+                .as_ref()
+                .map(|n| (n.critical_warning, n.media_errors)),
+        }
+    }
+}
+
 pub fn parse(out: &str) -> Result<Reading, String> {
     let v: Value = serde_json::from_str(out).map_err(|e| e.to_string())?;
     let u = |p: &str| v.pointer(p).and_then(Value::as_u64);

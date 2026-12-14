@@ -198,7 +198,7 @@ impl tarn_api::Tarn for Service {
             .blocking(|h| h.disks())
             .await?
             .iter()
-            .map(|d| tarn_api::disk(&d.disk, d.member_of.as_deref()))
+            .map(crate::disk)
             .collect();
         Ok(Response::new(DisksResponse { disks }))
     }

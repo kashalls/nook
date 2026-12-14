@@ -86,10 +86,7 @@ fn look(host: &dyn Host) -> Result<(Vec<Pool>, Vec<Disk>), String> {
     let pools = host.pools().map_err(|e| e.message)?;
     Ok((
         pools.pools.iter().map(tarn_api::pool).collect(),
-        disks
-            .iter()
-            .map(|d| tarn_api::disk(&d.disk, d.member_of.as_deref()))
-            .collect(),
+        disks.iter().map(crate::disk).collect(),
     ))
 }
 

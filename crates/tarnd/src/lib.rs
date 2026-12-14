@@ -16,7 +16,7 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tarn_api::pki::Role;
 
-use tarn_host::{ErrorKind, Host, HostError};
+use tarn_host::{DiskInfo, ErrorKind, Host, HostError};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Server, ServerTlsConfig};
@@ -146,5 +146,22 @@ pub async fn serve_metrics(
                 tracing::debug!(%peer, error = %e, "metrics: connection ended");
             }
         });
+    }
+}
+
+/// The API's view of a disk.
+pub fn disk(d: &DiskInfo) -> tarn_api::v1alpha1::Disk {
+    tarn_api::v1alpha1::Disk {
+        smart: d.smart.as_ref().map(|h| tarn_api::v1alpha1::SmartHealth {
+            passed: h.passed,
+            temperature_celsius: h.temperature_celsius,
+            power_on_hours: h.power_on_hours,
+            reallocated_sectors: h.reallocated_sectors,
+            unreadable_sectors: h.unreadable_sectors,
+            nvme: h.nvme.is_some(),
+            nvme_critical_warning: h.nvme.map_or(0, |n| n.0),
+            nvme_media_errors: h.nvme.map_or(0, |n| n.1),
+        }),
+        ..tarn_api::disk(&d.disk, d.member_of.as_deref())
     }
 }
