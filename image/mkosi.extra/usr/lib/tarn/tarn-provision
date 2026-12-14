@@ -28,6 +28,9 @@ for f in "$src"/tarn.*; do
     mv "$store/$name.new" "$store/$name"
     echo "sealed $name with $key"
 done
+# The sealed copies, and the host key systemd-creds made for them, must be on
+# disk before the plain ones go, or a power cut now would leave neither.
+sync
 # FAT overwrites file data in place, so this leaves no readable copy on the ESP.
 shred --remove "$src"/*
 rmdir "$src" "$(dirname "$src")"
