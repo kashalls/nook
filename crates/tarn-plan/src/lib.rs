@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tarn_config::Keep;
+use tarn_config::{Keep, LogDestination};
 use tarn_disks::Signature;
 
 pub use apply::{ApplyError, apply};
@@ -97,6 +97,11 @@ pub enum Step {
     SetSnapshotRetention {
         from: BTreeMap<String, Keep>,
         to: BTreeMap<String, Keep>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetLogDestinations {
+        from: Vec<LogDestination>,
+        to: Vec<LogDestination>,
     },
 }
 
@@ -214,6 +219,23 @@ impl fmt::Display for Step {
                     changes.push(format!("{ds} is no longer snapshotted; its snapshots stay"));
                 }
                 write!(f, "snapshots: {}", changes.join("; "))
+            }
+            Step::SetLogDestinations { from, to } => {
+                let mut changes = Vec::new();
+                for d in to.iter().filter(|d| !from.contains(d)) {
+                    let format = match d.format {
+                        tarn_config::LogFormat::Rfc5424 => "rfc5424",
+                        tarn_config::LogFormat::JsonLines => "json_lines",
+                    };
+                    changes.push(format!("send to {} as {format}", d.endpoint));
+                }
+                for d in from
+                    .iter()
+                    .filter(|d| !to.iter().any(|t| t.endpoint == d.endpoint))
+                {
+                    changes.push(format!("stop sending to {}", d.endpoint));
+                }
+                write!(f, "logs: {}", changes.join("; "))
             }
         }
     }

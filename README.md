@@ -131,6 +131,13 @@ host:
         gateways: [10.0.10.1]
         dns: [10.0.10.1]
       - name: enp2s0              # no addresses: DHCP
+  logging:
+    destinations:
+      - endpoint: "tls://siem.lan:6514"   # or tcp://
+        format: rfc5424                   # or json_lines
+        ca: |                             # the CA that signed the server's certificate
+          -----BEGIN CERTIFICATE-----
+          ...
 identity:
   groups: [ { name: media, gid: 2000 } ]
   users: [ { name: media, uid: 2000, groups: [media] } ]
@@ -153,6 +160,8 @@ storage:
 ```
 
 `identity` is validated but not acted on yet.
+
+Log destinations go to `/etc/tarn/logging.json`, and `tarn-logship` restarts to use them. It follows the journal (system logs, kernel messages and audit records) and sends each entry as RFC 5424 syslog, framed by octet counting, or as a line of JSON. Each destination keeps its own position in the journal, so one that is down gets what it missed when it comes back; the first time, it gets everything since boot. The position is saved every second, so after a crash the last second can be sent twice. `tls://` checks the server's certificate against `ca`; client certificates aren't supported yet. There is no UDP.
 
 Snapshot policies go to `/etc/tarn/snapshots.json`, which `tarn-helper` checks every minute. It takes each kind it keeps once a period, in UTC, as `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`, and destroys the oldest of that kind past the count. It never destroys any other snapshot. Keeping fewer of a kind needs approval, since it destroys the oldest. A kind left out, or a dataset dropped from every policy, stops being snapshotted, and the snapshots it already has stay. Snapshots are per dataset, not recursive.
 

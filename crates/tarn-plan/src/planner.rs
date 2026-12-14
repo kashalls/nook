@@ -122,6 +122,12 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: keep,
         });
     }
+    if obs.log_destinations != cfg.host.logging.destinations {
+        steps.push(Step::SetLogDestinations {
+            from: obs.log_destinations.clone(),
+            to: cfg.host.logging.destinations.clone(),
+        });
+    }
     steps
 }
 

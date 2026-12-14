@@ -30,6 +30,63 @@ pub struct Host {
     pub hostname: Option<String>,
     #[serde(default)]
     pub network: Network,
+    #[serde(default)]
+    pub logging: Logging,
+}
+
+/// Where to send the host's journal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Logging {
+    #[serde(default)]
+    pub destinations: Vec<LogDestination>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LogDestination {
+    /// `tcp://host:port`, or `tls://host:port` to encrypt.
+    pub endpoint: String,
+    pub format: LogFormat,
+    /// PEM certificates of the CAs a `tls` server's certificate must chain to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogFormat {
+    /// Syslog (RFC 5424), framed by octet counting (RFC 6587).
+    #[serde(rename = "rfc5424")]
+    Rfc5424,
+    /// One JSON object per line.
+    #[serde(rename = "json_lines")]
+    JsonLines,
+}
+
+impl LogDestination {
+    /// Whether to use TLS, the host and the port, from `endpoint`.
+    pub fn parts(&self) -> Result<(bool, &str, u16), String> {
+        let (tls, rest) = if let Some(r) = self.endpoint.strip_prefix("tls://") {
+            (true, r)
+        } else if let Some(r) = self.endpoint.strip_prefix("tcp://") {
+            (false, r)
+        } else {
+            return Err("endpoint must start with tcp:// or tls://".into());
+        };
+        let (host, port) = rest
+            .rsplit_once(':')
+            .ok_or("endpoint needs a port, as in tls://siem.lan:6514")?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or_else(|| format!("{port:?} is not a port"))?;
+        if host.is_empty() || host.contains(['/', '@', ' ']) {
+            return Err(format!("{host:?} is not a host name or address"));
+        }
+        Ok((tls, host, port))
+    }
 }
 
 /// Network settings for interfaces the config names. Others use DHCP.

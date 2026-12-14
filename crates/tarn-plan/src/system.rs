@@ -1,5 +1,5 @@
-//! The host's name, network settings and snapshot policies, as files Tarn owns
-//! under /etc.
+//! The host's name, network settings, snapshot policies and log destinations,
+//! as files Tarn owns under /etc.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tarn_config::{Interface, Keep, Network};
+use tarn_config::{Interface, Keep, LogDestination, Network};
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
 /// DHCP-everything default, so they win for the interfaces they match.
@@ -26,6 +26,10 @@ pub trait System: Send + Sync {
     /// How many snapshots of each kind to keep, by dataset; empty when unset.
     fn snapshot_retention(&self) -> io::Result<BTreeMap<String, Keep>>;
     fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()>;
+    /// Where the journal is sent; empty when unset.
+    fn log_destinations(&self) -> io::Result<Vec<LogDestination>>;
+    /// Replace the destinations and restart the shipper to use them.
+    fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()>;
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.
@@ -101,6 +105,10 @@ impl LocalSystem {
 
     fn snapshot_file(&self) -> PathBuf {
         self.root.join("etc/tarn/snapshots.json")
+    }
+
+    fn logging_file(&self) -> PathBuf {
+        self.root.join("etc/tarn/logging.json")
     }
 
     fn file(&self, name: &str) -> io::Result<PathBuf> {
@@ -219,6 +227,33 @@ impl System for LocalSystem {
         let json = serde_json::to_string_pretty(keep).map_err(io::Error::other)?;
         write_atomic(&self.snapshot_file(), &format!("{json}\n"))
     }
+
+    fn log_destinations(&self) -> io::Result<Vec<LogDestination>> {
+        match fs::read_to_string(self.logging_file()) {
+            Ok(s) => {
+                serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/tarn"))?;
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_atomic(&self.logging_file(), &format!("{json}\n"))?;
+        let out = std::process::Command::new("systemctl")
+            .args(["restart", "tarn-logship.service"])
+            .output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "systemctl restart tarn-logship: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
 }
 
 /// An in-memory host, which counts network restarts.
@@ -233,6 +268,7 @@ struct FakeState {
     network: BTreeMap<String, String>,
     restarts: usize,
     snapshots: BTreeMap<String, Keep>,
+    logging: Vec<LogDestination>,
 }
 
 impl FakeSystem {
@@ -291,6 +327,15 @@ impl System for FakeSystem {
 
     fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()> {
         self.lock().snapshots = keep.clone();
+        Ok(())
+    }
+
+    fn log_destinations(&self) -> io::Result<Vec<LogDestination>> {
+        Ok(self.lock().logging.clone())
+    }
+
+    fn set_log_destinations(&self, to: &[LogDestination]) -> io::Result<()> {
+        self.lock().logging = to.to_vec();
         Ok(())
     }
 }

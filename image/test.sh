@@ -35,6 +35,36 @@ if [ -n "${TARN_SCREENSHOT:-}" ]; then
     monitor "screendump $TARN_SCREENSHOT -f png"
 fi
 
+# Ship the journal over TLS to a receiver on the runner, which the VM reaches
+# as QEMU's host address, 10.0.2.2.
+(
+    cd "$work"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+        -subj /CN=tarn-test-ca -keyout ca.key -out ca.pem \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=10.0.2.2 \
+        -keyout syslog.key -out syslog.csr 2>/dev/null
+    printf 'subjectAltName=IP:10.0.2.2\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' >syslog.ext
+    openssl x509 -req -in syslog.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
+        -extfile syslog.ext -out syslog.pem 2>/dev/null
+)
+python3 image/syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/syslog.out" 6514 &
+{
+    sed -n '1,/^  hostname:/p' "$work/tarn.yaml"
+    printf '  logging:\n    destinations:\n      - endpoint: "tls://10.0.2.2:6514"\n        format: rfc5424\n        ca: |\n'
+    sed 's/^/          /' "$work/ca.pem"
+    sed '1,/^  hostname:/d' "$work/tarn.yaml"
+} >"$work/logging.yaml"
+mv "$work/logging.yaml" "$work/tarn.yaml"
+hash=$(c plan -f "$work/tarn.yaml" | tee /dev/stderr | grep -o 'approve [0-9a-f]*' | awk '{print $2}')
+c apply -f "$work/tarn.yaml" --approve "$hash"
+for _ in $(seq 30); do
+    grep -qa 'tarnd' "$work/syslog.out" 2>/dev/null && break
+    sleep 2
+done
+grep -qa 'tarnd' "$work/syslog.out" || { echo "no logs reached the syslog receiver" >&2; exit 1; }
+echo "syslog messages received: $(python3 image/syslog-receiver.py check "$work/syslog.out")"
+
 monitor system_reset
 sleep 5
 up
