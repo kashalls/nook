@@ -201,7 +201,7 @@ fn create_refuses_to_shadow_an_exported_pool() {
         .add_exported_pool("tank", 77, vec!["/dev/sdd1".into()]);
     let p = h.plan(CREATE);
     assert!(
-        has(&p.blockers, "exported pool named tank (guid 77)"),
+        has(&p.blockers, "set mode: import and guid: \"77\""),
         "{:?}",
         p.blockers
     );

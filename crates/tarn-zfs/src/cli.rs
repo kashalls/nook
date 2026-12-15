@@ -249,8 +249,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
     }
 
     fn import(&self, guid: u64, read_only: bool) -> Result<()> {
-        // -N: datasets of a pool from elsewhere could mount over host paths, and
-        // Tarn does not manage mounts yet.
+        // -N: datasets of a pool from elsewhere could mount over host paths.
         let mut args = vec![s("import"), s("-N")];
         args.extend(self.search_args());
         if read_only {
@@ -258,6 +257,45 @@ impl<R: Runner> Zfs for CliZfs<R> {
         }
         args.push(guid.to_string());
         self.zpool(Kind::Change, args).map(drop)
+    }
+
+    fn mount(&self, pool: &str) -> Result<()> {
+        // Sorted by mountpoint, so parents mount before their children.
+        let out = self.zfs(
+            Kind::Query,
+            [
+                "list",
+                "-H",
+                "-o",
+                "name,mountpoint,canmount,mounted,keystatus",
+                "-t",
+                "filesystem",
+                "-s",
+                "mountpoint",
+                "-r",
+                pool,
+            ]
+            .map(s)
+            .into(),
+        )?;
+        let root = Path::new("/").join(pool);
+        let mut result = Ok(());
+        for line in out.lines() {
+            let [name, mountpoint, canmount, mounted, keystatus] =
+                line.split('\t').collect::<Vec<_>>()[..]
+            else {
+                return Err(parse_err("zfs list", line));
+            };
+            if canmount == "on"
+                && mounted == "no"
+                && keystatus != "unavailable"
+                && Path::new(mountpoint).starts_with(&root)
+            {
+                let mounted = self.zfs(Kind::Change, vec![s("mount"), s(name)]);
+                result = result.and(mounted.map(drop));
+            }
+        }
+        result
     }
 
     fn create_pool(&self, req: &CreatePool) -> Result<()> {
@@ -523,6 +561,31 @@ errors: No known data errors
         let call = script.calls.lock().unwrap()[0].clone();
         assert_eq!(call, "zpool import -N -d /tmp/vdevs -o readonly=on 42");
         assert!(!call.contains("-f"));
+    }
+
+    #[test]
+    fn mounts_only_what_belongs_under_the_pool() {
+        let script = Script::new(vec![
+            (
+                0,
+                "tank/etc\t/etc\ton\tno\t-\n\
+                 tank\t/tank\ton\tno\t-\n\
+                 tank/media\t/tank/media\ton\tno\t-\n\
+                 tank/off\t/tank/off\tnoauto\tno\t-\n\
+                 tank/open\t/tank/open\ton\tyes\tavailable\n\
+                 tank/locked\t/tank/locked\ton\tno\tunavailable\n\
+                 tank/none\tnone\ton\tno\t-\n\
+                 tank/other\t/tanker\ton\tno\t-\n",
+                "",
+            ),
+            (1, "", "cannot mount"),
+            (0, "", ""),
+        ]);
+        CliZfs::new(&script).mount("tank").unwrap_err();
+        assert_eq!(
+            script.calls.lock().unwrap()[1..],
+            ["zfs mount tank", "zfs mount tank/media"]
+        );
     }
 
     #[test]

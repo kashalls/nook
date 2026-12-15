@@ -164,6 +164,10 @@ pub trait Zfs: Send + Sync {
     fn importable(&self) -> Result<Vec<Importable>>;
     /// Import by GUID, never by name, never forced, and without mounting datasets.
     fn import(&self, guid: u64, read_only: bool) -> Result<()>;
+    /// Mount a pool's filesystems that mount under `/<pool>`. Ones that mount
+    /// elsewhere, where they could cover host paths, or are locked stay
+    /// unmounted. One that fails doesn't stop the others.
+    fn mount(&self, pool: &str) -> Result<()>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
     /// Filesystems and volumes in a pool, the root dataset included.
