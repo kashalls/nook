@@ -269,6 +269,14 @@ Pushing a `v*` tag that matches the workspace version builds:
 
 Pre-releases are tagged `vX.Y.0-alpha.N`, `-beta.N` or `-rc.N`, and published as GitHub pre-releases. Hosts update from the latest release, which is never a pre-release, so a pre-release reaches only hosts installed from its disk image, and those are offered the final release when it is out. Their image version is spelled `X.Y.rc.N` (see [docs/image.md](docs/image.md)).
 
+On macOS and Linux, Homebrew installs the latest release's `tarnctl`, though not a pre-release's:
+
+```sh
+brew install kashalls/tap/tarnctl
+```
+
+The release workflow writes that formula, with the checksums of the builds it just signed, to [kashalls/homebrew-tap](https://github.com/kashalls/homebrew-tap).
+
 Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation. Pin the verification to the release tag: pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code. To verify a download of `v0.1.0`:
 
 ```sh
