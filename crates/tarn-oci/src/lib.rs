@@ -13,6 +13,7 @@ mod http;
 mod pack;
 mod reference;
 mod registry;
+mod spec;
 mod tree;
 mod user;
 mod verity;
@@ -23,6 +24,7 @@ pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
 pub use reference::Reference;
 pub use registry::{Client, Config, Descriptor, Image};
+pub use spec::{Capability, Container, Mount};
 pub use user::{Accounts, User};
 
 #[derive(Debug, thiserror::Error)]

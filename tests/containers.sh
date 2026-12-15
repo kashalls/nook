@@ -2,9 +2,11 @@
 # Run containers with crun the way docs/design.md describes: systemd starts it
 # inside a user namespace made beforehand, so it never has root on the host.
 # Needs root, systemd 259 or later, crun, busybox-static, erofs-utils and jq.
+# Usage: containers.sh SPEC, the built example of that name in crates/tarn-oci.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 
+spec=$(realpath "$1")
 base=1000000 # the host's ID for the container's root
 work=/var/lib/tarn-container-test
 host_ns=$(readlink /proc/self/ns/user)
@@ -64,23 +66,8 @@ $script"
   chmod 750 "$bundle/dataset"
   mount --bind -o "X-mount.idmap=b:3000:$((base + 1000)):1" "$bundle/dataset" "$bundle/data"
 
-  jq -n --argjson uid "$uid" --argjson caps "$caps" --arg script "$script" '{
-    ociVersion: "1.0.2",
-    process: {
-      user: {uid: $uid, gid: $uid}, cwd: "/", env: ["PATH=/bin"],
-      args: ["sh", "-euc", $script], noNewPrivileges: true,
-      capabilities: {bounding: $caps, effective: $caps, permitted: $caps}
-    },
-    root: {path: "rootfs", readonly: true},
-    hostname: "container",
-    mounts: [
-      {destination: "/proc", type: "proc", source: "proc"},
-      {destination: "/dev", type: "tmpfs", source: "tmpfs", options: ["nosuid", "mode=755", "size=64k"]},
-      {destination: "/tmp", type: "tmpfs", source: "tmpfs", options: ["nosuid", "nodev", "size=1m"]},
-      {destination: "/data", source: "data", options: ["rbind", "nosuid", "nodev"]}
-    ],
-    linux: {namespaces: [{type: "pid"}, {type: "mount"}, {type: "ipc"}, {type: "uts"}, {type: "network"}]}
-  }' >"$bundle/config.json"
+  "$spec" "$uid" "$script" |
+    jq --argjson caps "$caps" '.process.capabilities |= map_values($caps)' >"$bundle/config.json"
 
   # systemd sets the group before it joins the namespace and the user after,
   # so one is the host's ID and the other the container's. Version 259 ignores
@@ -141,6 +128,8 @@ container app 1000 '[]' '
 0:0" ]
   echo written >/data/file
   echo x >/dev/null
+  echo scratch >/tmp/file
+  case $(cat /proc/self/status) in *"CapBnd:	0000000000000000"*"Seccomp:	2"*) ;; *) exit 1 ;; esac
   touch /data/ready
   while [ ! -e /data/stop ]; do sleep 1; done
   touch /data/done

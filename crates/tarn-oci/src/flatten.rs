@@ -284,7 +284,7 @@ fn merge(layers: &[Layer], mounts: &[&str], limits: &Limits) -> Result<Finished>
     for dir in KERNEL_DIRS {
         tree.empty_dir(dir, layers.len())?;
     }
-    for path in mounts {
+    for path in mounts.iter().chain(&["/tmp"]) {
         tree.mount_point(path, layers.len())?;
     }
     Ok(tree.finish())
@@ -325,7 +325,7 @@ impl<W: Write> Output<W> {
 }
 
 /// Merge `layers`, lowest first, into one tar archive without whiteouts, with a
-/// directory at each of `mounts`. The same input always gives the same bytes.
+/// directory at `/tmp` and each of `mounts`. The same input always gives the same bytes.
 /// Nothing is written to `out` until every layer has been read once and matches
 /// its digest.
 pub fn flatten(
@@ -489,7 +489,7 @@ mod tests {
     /// Without the empty directories every image gets.
     fn own(tar: &[u8]) -> Vec<String> {
         let mut all = list(tar);
-        all.retain(|e| !["dev/", "proc/", "sys/"].contains(&&e[..]));
+        all.retain(|e| !["dev/", "proc/", "sys/", "tmp/"].contains(&&e[..]));
         all
     }
 
@@ -640,6 +640,7 @@ mod tests {
                 "run -> /host",
                 "srv/",
                 "sys/",
+                "tmp/",
                 "srv/kept: x"
             ]
         );
