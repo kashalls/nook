@@ -37,23 +37,28 @@ disk() {
     "$tarnctl" image prepare "$work/boot.raw" --pki "$work/pki"
 }
 
-# vm [QEMU-ARG...]: boot $work/boot.raw with an emulated TPM and two blank 2G data disks.
+# vm [QEMU-ARG...]: boot $work/boot.raw with an emulated TPM and 2G data disks,
+# which keep their contents between boots. $data_disks lists them: disk N has
+# the QEMU id diskN and the serial TARNN.
+data_disks="0 1"
 vm() {
+    local i disks=()
     mkdir -p "$work/tpm"
     swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm.sock" \
         --daemon --pid file="$work/swtpm.pid"
     cp /usr/share/OVMF/OVMF_VARS_4M.fd "$work/vars.fd"
-    for i in 0 1; do truncate -s 2G "$work/d$i.img"; done
+    for i in $data_disks; do
+        truncate -s 2G "$work/d$i.img"
+        disks+=(-drive "if=none,id=d$i,format=raw,file=$work/d$i.img"
+            -device "scsi-hd,id=disk$i,drive=d$i,serial=TARN$i,wwn=0x5000c5000000000$((i + 1))")
+    done
     qemu-system-x86_64 \
         -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$work/vars.fd" \
         -drive if=virtio,format=raw,file="$work/boot.raw" \
         -device virtio-scsi-pci,id=scsi \
-        -drive if=none,id=d0,format=raw,file="$work/d0.img" \
-        -device scsi-hd,drive=d0,serial=TARN0,wwn=0x5000c50000000001 \
-        -drive if=none,id=d1,format=raw,file="$work/d1.img" \
-        -device scsi-hd,id=disk1,drive=d1,serial=TARN1,wwn=0x5000c50000000002 \
+        "${disks[@]}" \
         -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:51000-:51000,hostfwd=tcp:127.0.0.1:2049-:2049 \
         -chardev socket,id=tpm,path="$work/tpm.sock" \
         -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
@@ -71,6 +76,13 @@ poweroff() {
     return 1
 }
 
+# Stop the VM with no warning, as a power cut does.
+cut_power() {
+    kill -9 "$(cat "$work/qemu.pid")"
+    stop_all
+    sleep 2
+}
+
 c() { "$tarnctl" -e localhost:51000 "$@"; }
 
 # up: until tarnd answers, for at most three minutes however long each try takes.
@@ -82,6 +94,26 @@ up() {
     done
     echo "tarnd never answered" >&2
     return 1
+}
+
+# wait_pool PATTERN [SECONDS]: until `tarnctl pools` shows PATTERN.
+wait_pool() {
+    local deadline=$((SECONDS + ${2:-120}))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        c pools >"$work/pools" && grep -q "$1" "$work/pools" && return 0
+        sleep 2
+    done
+    echo "the pool never showed: $1" >&2
+    cat "$work/pools" >&2
+    return 1
+}
+
+# swap_disk OLD NEW: put the disk with serial NEW in OLD's place in the config
+# and apply that with approval. The plan stays in $work/plan.
+swap_disk() {
+    sed -i "s/serial: $1/serial: $2/" "$work/tarn.yaml"
+    c plan -f "$work/tarn.yaml" | tee "$work/plan"
+    c apply -f "$work/tarn.yaml" --approve "$(grep -o 'approve [0-9a-f]*' "$work/plan" | awk '{print $2}')"
 }
 
 # wait_for PATTERN [SECONDS]: until the console shows PATTERN.
