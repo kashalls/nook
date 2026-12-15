@@ -73,6 +73,11 @@ ver=$(ls /usr/share/zfs/compatibility.d | sed -n 's/^openzfs-\([0-9]*\.[0-9]*\)$
 mkdir -p /usr/share/tarn
 cp "/usr/share/zfs/compatibility.d/openzfs-$ver" /usr/share/tarn/zfs-features
 
+# zed's scripts. Its own agents, which fault disks and activate spares, are
+# built in. /etc/zfs/zed.d links to this directory, which zed must find.
+rm -r /usr/libexec/zfs/zed.d /usr/libexec/zfs/zpool.d /etc/zfs/zed.d
+mkdir /etc/zfs/zed.d
+
 # The image ships only /usr; tmpfiles links what the host needs from here.
 mkdir -p /usr/share/factory
 rm -rf /usr/share/factory/etc

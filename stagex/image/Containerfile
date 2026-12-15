@@ -67,7 +67,7 @@ RUN cd /opt && tar -xzf systemd-262.2.tar.gz systemd-262.2/src/ukify/ukify.py \
     && unzip -q pefile-2024.8.26-py3-none-any.whl -d /opt/python
 COPY --from=repart . /defs/
 COPY --from=root / /work/root/
-COPY assemble.sh initrd.py /opt/
+COPY assemble.sh initrd.py noshell.py /opt/
 ARG IMAGE_VERSION
 RUN --network=none \
     --mount=type=secret,id=image_key,required=true \

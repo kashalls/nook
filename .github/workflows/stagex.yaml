@@ -160,8 +160,9 @@ jobs:
           mkdir -p "$broken"
           cp "$RUNNER_TEMP"/bin/tarn-helper "$RUNNER_TEMP"/bin/tarn-health "$RUNNER_TEMP"/bin/tarn-console \
             "$RUNNER_TEMP"/bin/tarn-logship "$broken/"
-          printf '#!/bin/sh\nexit 1\n' > "$broken/tarnd"
-          chmod +x "$broken/tarnd"
+          # A real program, because the image drops scripts. It exits on
+          # tarnd's arguments.
+          cp "$RUNNER_TEMP"/bin/tarn-health "$broken/tarnd"
       - name: Stage 0.3.0's files
         env:
           TARN_BIN_DIR: ${{ runner.temp }}/broken
@@ -220,6 +221,11 @@ jobs:
           TARN_SCREENSHOT: ${{ runner.temp }}/console.png
           TARN_LOG_DIR: ${{ runner.temp }}/console
         run: image/test.sh "$PWD/image/output/0.2.rc.1"
+      - name: Check that emergency mode offers no shell
+        env:
+          TARNCTL: ${{ runner.temp }}/bin/tarnctl
+          TARN_LOG_DIR: ${{ runner.temp }}/console
+        run: image/emergency-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Keep the console screenshot and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

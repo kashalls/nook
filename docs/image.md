@@ -93,6 +93,8 @@ If the check passes, `systemd-bless-boot` renames the UKI to `tarn_<v>.efi` and 
 
 Boot counting still covers a version that never reaches userspace at all.
 
+There is no shell in the image or the initrd, so emergency and rescue mode can't offer one, even with `SYSTEMD_SULOGIN_FORCE=1` on the kernel command line. They show the boot's warnings and errors for two minutes and reboot. A new version that keeps failing this way runs out of tries, and systemd-boot starts the previous one; a trusted version keeps rebooting.
+
 Nothing updates by itself: an admin asks for it through the API (below).
 
 The design doc also calls for a ZFS feature check: refuse an update whose ZFS can't read every enabled pool feature. That runs in the helper before it calls sysupdate. The new image publishes its supported feature list alongside its artifacts.
@@ -102,7 +104,7 @@ The design doc also calls for a ZFS feature check: refuse an update whose ZFS ca
 A fresh image has no PKI, and `tarnd` won't start without one. Options:
 
 1. **Install-time injection (chosen, built in step 3).** `tarnctl image prepare <image or disk> --pki ./pki` checks that the server certificate comes from the CA and matches its key, then writes the certificate, key and CA onto the image's ESP under `/tarn/provision/`. It never copies `ca-key.pem`. The ESP is the only partition that exists before first boot, because the root partition is created then. It is FAT, which `tarnctl` writes itself, so preparing works the same on macOS, Windows and Linux.
-   - On first boot, `tarn-provision.service` seals each file into `/etc/credstore.encrypted/` with `systemd-creds encrypt`. It uses `--with-key=host+tpm2` when `systemd-analyze has-tpm2` says the TPM is fully usable, and `host` otherwise. It then shreds the plain copies; FAT overwrites file data in place, so nothing readable is left. `tarnd` and `tarn-helper` pick the credentials up with `ImportCredential=tarn.*`.
+   - On first boot, `tarn-provision.service` runs `tarn-helper seal-keys`, which seals each file into `/etc/credstore.encrypted/` with `systemd-creds encrypt`. It uses `--with-key=host+tpm2` when `systemd-analyze has-tpm2` says the TPM is fully usable, and `host` otherwise. It then overwrites and removes the plain copies; FAT overwrites file data in place, so nothing readable is left. `tarnd` and `tarn-helper` pick the credentials up with `ImportCredential=tarn.*`.
    - The plain server key sits on the ESP from `prepare` until first boot. Anyone holding the disk in that window can read it.
    - Until the root partition is encrypted, a `host`-only credential protects nothing against someone holding the disk, because the host key sits next to it. With a TPM, the disk alone is not enough.
    - **Spike finding: ESP credentials don't fit.** systemd-stub does load `*.cred` files from `/loader/credentials/` and `<uki>.efi.extra.d/` on the ESP. But they are meant to be encrypted, and a machine preparing the install can't encrypt them for the target: the target's host key doesn't exist yet, and its TPM isn't reachable. The only alternative is the null key. Under the default `systemd.credentials_boot_policy=relaxed`, null-key credentials are refused once Secure Boot is on and a TPM is present, which is exactly the setup we want.
