@@ -5,7 +5,7 @@ Before=tarnd.service tarn-helper.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/tarn/tarn-provision
+ExecStart=/usr/local/bin/tarn-helper seal-keys
 
 [Install]
 WantedBy=multi-user.target
