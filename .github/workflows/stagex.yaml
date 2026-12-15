@@ -113,49 +113,19 @@ jobs:
           TARN_UPDATE_URL: http://10.0.2.2:8080
         run: image/stage.sh
       - name: Build 0.2.rc.1
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           IMAGE_VERSION: 0.2.rc.1
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        with:
-          source: .
-          files: |
-            stagex/docker-bake.hcl
-            stagex/pins.hcl
-          targets: image
-          set: |
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:smartmontools
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
       - name: Build 0.2.0
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           IMAGE_VERSION: 0.2.0
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        with:
-          source: .
-          files: |
-            stagex/docker-bake.hcl
-            stagex/pins.hcl
-          targets: image
-          set: |
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:smartmontools
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
       - name: Stage a tarnd that never starts
         run: |
           broken=$RUNNER_TEMP/broken
@@ -172,27 +142,12 @@ jobs:
           TARN_UPDATE_URL: http://10.0.2.2:8080
         run: image/stage.sh
       - name: Build 0.3.0
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           IMAGE_VERSION: 0.3.0
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        with:
-          source: .
-          files: |
-            stagex/docker-bake.hcl
-            stagex/pins.hcl
-          targets: image
-          set: |
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:zfs
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:smartmontools
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
       - run: ls -lhR image/output
       - name: Check the boot chain is signed
         run: |

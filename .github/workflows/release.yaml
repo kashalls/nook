@@ -116,18 +116,11 @@ jobs:
       # Without the cache: BuildKit doesn't key it on secrets, so a cached
       # kernel would trust whichever throwaway module key CI built it with.
       - name: Build the image
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           TARN_MODULE_KEY: ${{ runner.temp }}/keys/module.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/keys/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/keys/image.crt
-        with:
-          source: .
-          files: |
-            stagex/docker-bake.hcl
-            stagex/pins.hcl
-          targets: image
-          no-cache: true
+        run: stagex/bake-image.sh
       - name: Remove the keys
         if: ${{ always() }}
         run: rm -rf "$RUNNER_TEMP/keys"
