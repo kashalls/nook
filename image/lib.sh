@@ -37,7 +37,7 @@ disk() {
     "$tarnctl" image prepare "$work/boot.raw" --pki "$work/pki"
 }
 
-# vm: boot $work/boot.raw with an emulated TPM and two blank 2G data disks.
+# vm [QEMU-ARG...]: boot $work/boot.raw with an emulated TPM and two blank 2G data disks.
 vm() {
     mkdir -p "$work/tpm"
     swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm.sock" \
@@ -59,7 +59,7 @@ vm() {
         -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -monitor unix:"$work/monitor.sock",server,nowait \
         -serial file:"$work/console.log" -display none \
-        -daemonize -pidfile "$work/qemu.pid"
+        -daemonize -pidfile "$work/qemu.pid" "$@"
 }
 
 monitor() { echo "$1" | socat - unix-connect:"$work/monitor.sock" >/dev/null; }

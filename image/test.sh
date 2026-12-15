@@ -1,24 +1,32 @@
 #!/bin/bash
 # Boot an image in QEMU with two blank disks, then drive it from outside with
-# tarnctl: create a mirror and a dataset, hard-reset the VM, and check the pool
-# comes back. The host gets its keys from `tarnctl image prepare` and seals
+# tarnctl: check the latest release on GitHub for an update, create a mirror and
+# a dataset, hard-reset the VM, and check the pool comes back. The host gets its keys from `tarnctl image prepare` and seals
 # them to an emulated TPM on first boot, and shows its status on the console.
 # Then power off and check the boot disk: a verity /usr in slot A, an empty
 # slot B and a root partition, all created on first boot, and no plain copy of
 # the server key anywhere.
 # Usage: test.sh BUILD-OUTPUT-DIR
 # With TARN_SCREENSHOT set, a PNG of the screen is saved there once a pool exists.
+# The image must trust the release key in keys/tarn-updates.asc.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./lib.sh
 
 disk "$(image_in "$1")"
-vm
+# Test images update from a server on the runner, over plain HTTP. Point this one
+# at GitHub, as releases are, with a systemd credential.
+for t in sysupdate/*.transfer; do
+    printf 'f~ /etc/sysupdate.d/%s 0644 - - - %s\n' "$(basename "$t")" \
+        "$(sed 's|@URL@|https://github.com/kashalls/tarn/releases/latest/download|' "$t" | base64 -w 0)"
+done >"$work/tmpfiles.extra"
+vm -smbios "type=11,value=io.systemd.credential.binary:tmpfiles.extra=$(base64 -w 0 "$work/tmpfiles.extra")"
 up
 # Without seccomp, systemd ignores every unit's SystemCallFilter=.
 grep -q 'systemd .* running in system mode (.*+SECCOMP' "$work/console.log"
 c version
 c disks
+c updates
 mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
