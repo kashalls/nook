@@ -1,13 +1,17 @@
 //! Tarn host configuration: the single declarative document applied to a host.
 
+mod image;
 pub mod props;
 mod validate;
+mod workload;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use image::{Digest, ImageError, Reference};
 pub use validate::{ValidationError, validate};
+pub use workload::{Binding, Capability, Port, Protocol, Workload, WorkloadNetwork};
 
 pub const VERSION: &str = "v1alpha1";
 
@@ -23,6 +27,8 @@ pub struct Config {
     pub storage: Storage,
     #[serde(default)]
     pub shares: Shares,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workloads: Vec<Workload>,
 }
 
 /// File shares the host serves itself.
@@ -501,7 +507,7 @@ storage:
 
     #[test]
     fn rejects_unknown_fields() {
-        let err = Config::from_yaml("version: v1alpha1\nworkloads: []\n").unwrap_err();
+        let err = Config::from_yaml("version: v1alpha1\ncontainers: []\n").unwrap_err();
         assert!(matches!(err, Error::Parse(_)), "{err}");
     }
 

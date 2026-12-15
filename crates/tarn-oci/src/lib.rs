@@ -11,28 +11,24 @@ mod digest;
 mod flatten;
 mod http;
 mod pack;
-mod reference;
 mod registry;
 mod spec;
 mod tree;
 mod user;
 mod verity;
 
-pub use digest::Digest;
 pub use flatten::{Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
-pub use reference::Reference;
 pub use registry::{Client, Config, Descriptor, Image};
 pub use spec::{Capability, Container, Mount};
+pub use tarn_config::{Digest, ImageError, Reference};
 pub use user::{Accounts, User};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0:?} is not an image reference: {1}")]
-    Reference(String, &'static str),
-    #[error("{0:?} is not a sha256 digest")]
-    Digest(String),
+    #[error(transparent)]
+    Image(#[from] ImageError),
     #[error("{what} is {got}, not {want}")]
     Mismatch {
         what: String,

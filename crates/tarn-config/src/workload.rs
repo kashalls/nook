@@ -1,0 +1,321 @@
+//! Containers the host runs, and what each may see and do.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::validate::{Errs, valid_dataset_name, valid_label};
+use crate::{Access, Config, Reference};
+
+/// A container that runs for as long as the host does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Workload {
+    pub name: String,
+    /// `REGISTRY/REPOSITORY` with a tag, a digest or both.
+    pub image: String,
+    /// The user in `identity.users` that owns the workload's files in its
+    /// datasets. The container sees them as its own user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Added to the image's environment, replacing variables it also sets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// The only host storage the workload can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bind: Vec<Binding>,
+    #[serde(default)]
+    pub network: WorkloadNetwork,
+    /// Ports of the host's that lead to the container.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Port>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Binding {
+    pub dataset: String,
+    /// Where the container sees it.
+    pub path: String,
+    #[serde(default)]
+    pub access: Access,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkloadNetwork {
+    /// A network of its own, reachable only on `ports`.
+    #[default]
+    Private,
+    /// The host's, with every port the workload opens.
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Port {
+    pub host: u16,
+    pub container: u16,
+    #[serde(default)]
+    pub protocol: Protocol,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+/// What a workload can be granted beyond its image, datasets and ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// Open ports below 1024 inside the container.
+    NetBindService,
+}
+
+/// Filled in by Tarn in every container.
+const OWN_PATHS: &[&str] = &["/dev", "/proc", "/sys", "/tmp"];
+
+/// Whether `path` is `dir` or below it.
+fn within(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn valid_path(p: &str) -> bool {
+    p.len() <= 1024
+        && !p.contains(|c: char| c.is_control())
+        && p.strip_prefix('/')
+            .is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")))
+}
+
+/// Ports the host answers on itself.
+fn host_ports(cfg: &Config) -> BTreeMap<(Protocol, u16), String> {
+    let mut ports = BTreeMap::from([
+        ((Protocol::Tcp, 51000), "Tarn's API".to_string()),
+        ((Protocol::Tcp, 9273), "Tarn's metrics".to_string()),
+    ]);
+    if !cfg.shares.nfs.is_empty() {
+        for protocol in [Protocol::Tcp, Protocol::Udp] {
+            for port in [111, 2049] {
+                ports.insert((protocol, port), "NFS".into());
+            }
+        }
+    }
+    ports
+}
+
+pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
+    let users: BTreeSet<&str> = cfg.identity.users.iter().map(|u| u.name.as_str()).collect();
+    let mut names = BTreeSet::new();
+    let mut ports = host_ports(cfg);
+    for (i, w) in cfg.workloads.iter().enumerate() {
+        let p = format!("workloads[{i}]");
+        if !valid_label(&w.name) {
+            e.push(
+                format!("{p}.name"),
+                format!(
+                    "{:?} must be lowercase letters, digits and hyphens, at most 63",
+                    w.name
+                ),
+            );
+        }
+        if !names.insert(w.name.as_str()) {
+            e.push(&p, format!("duplicate workload name {:?}", w.name));
+        }
+        if let Err(err) = w.image.parse::<Reference>() {
+            e.push(format!("{p}.image"), err.to_string());
+        }
+        match &w.user {
+            Some(u) if !users.contains(u.as_str()) => e.push(
+                format!("{p}.user"),
+                format!("user {u:?} is not defined in identity.users"),
+            ),
+            None if !w.bind.is_empty() => e.push(
+                format!("{p}.user"),
+                "needed to own the workload's files in the datasets it binds",
+            ),
+            _ => {}
+        }
+        for (k, v) in &w.env {
+            if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
+                e.push(format!("{p}.env"), format!("invalid variable {k:?}"));
+            }
+        }
+        validate_bindings(cfg, w, &p, e);
+        if w.network == WorkloadNetwork::Host && !w.ports.is_empty() {
+            e.push(
+                format!("{p}.ports"),
+                "with network: host the workload's ports are already the host's",
+            );
+        }
+        for (j, port) in w.ports.iter().enumerate() {
+            let pp = format!("{p}.ports[{j}]");
+            if port.host == 0 || port.container == 0 {
+                e.push(&pp, "0 is not a port");
+            } else if let Some(by) = ports.insert((port.protocol, port.host), pp.clone()) {
+                e.push(
+                    &pp,
+                    format!("host port {} is already used by {by}", port.host),
+                );
+            }
+        }
+    }
+}
+
+fn validate_bindings(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
+    for (j, b) in w.bind.iter().enumerate() {
+        let bp = format!("{p}.bind[{j}]");
+        if let Err(msg) = valid_dataset_name(&b.dataset) {
+            e.push(format!("{bp}.dataset"), msg);
+        } else {
+            let name = b.dataset.split('/').next().unwrap_or_default();
+            match cfg.storage.pools.iter().find(|pool| pool.name == name) {
+                None => e.push(
+                    format!("{bp}.dataset"),
+                    format!("{:?} is not on a pool in storage.pools", b.dataset),
+                ),
+                Some(pool) if pool.read_only && b.access == Access::Rw => e.push(
+                    format!("{bp}.access"),
+                    format!("pool {name} is imported read-only"),
+                ),
+                Some(_) => {}
+            }
+        }
+        if !valid_path(&b.path) {
+            e.push(
+                format!("{bp}.path"),
+                format!("{:?} is not an absolute path without . or ..", b.path),
+            );
+        } else if let Some(own) = OWN_PATHS.iter().find(|own| within(&b.path, own)) {
+            e.push(
+                format!("{bp}.path"),
+                format!("Tarn provides {own} in every container"),
+            );
+        }
+        // A dataset can't be mounted inside another without a folder for it
+        // there, which would mean writing to that dataset.
+        if let Some(other) = w.bind[..j]
+            .iter()
+            .find(|o| within(&b.path, &o.path) || within(&o.path, &b.path))
+        {
+            e.push(
+                format!("{bp}.path"),
+                format!("overlaps the binding at {}", other.path),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(workloads: &str) -> Config {
+        serde_yaml_ng::from_str(&format!(
+            r#"
+version: v1alpha1
+identity: {{ users: [ {{ name: media, uid: 2000 }} ] }}
+storage:
+  pools:
+    - {{ name: tank, mode: import, guid: "42" }}
+    - {{ name: old, mode: import, guid: "43", readOnly: true }}
+shares: {{ nfs: [ {{ dataset: tank/media, clients: [ {{ hosts: "*" }} ] }} ] }}
+workloads:
+{workloads}"#
+        ))
+        .unwrap()
+    }
+
+    fn errors(workloads: &str) -> Vec<String> {
+        crate::validate(&config(workloads))
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_workload_gets_little_unless_it_asks() {
+        let yaml = r#"
+  - name: jellyfin
+    image: docker.io/jellyfin/jellyfin:10.11
+    user: media
+    env: { TZ: UTC }
+    bind:
+      - { dataset: tank/apps/jellyfin, path: /config, access: rw }
+      - { dataset: tank/media, path: /media }
+      - { dataset: old, path: /media-old }
+    ports: [ { host: 8096, container: 8096 }, { host: 8096, container: 1, protocol: udp } ]
+  - name: plain
+    image: ghcr.io/a/b:1
+"#;
+        assert_eq!(errors(yaml), Vec::<String>::new());
+        let cfg = config(yaml);
+        assert_eq!(cfg.workloads[0].bind[1].access, Access::Ro);
+        let plain = &cfg.workloads[1];
+        assert_eq!(plain.network, WorkloadNetwork::Private);
+        assert!(plain.capabilities.is_empty() && plain.ports.is_empty());
+    }
+
+    #[test]
+    fn unclear_workloads_are_refused() {
+        let e = errors(
+            r#"
+  - { name: ../up, image: "alpine:3", user: nobody, env: { "A=B": x } }
+  - { name: a, image: "ghcr.io/a/b:1", network: host, ports: [ { host: 80, container: 80 } ] }
+  - { name: a, image: "ghcr.io/a/b:1", bind: [ { dataset: tank/a, path: /a } ] }
+  - name: b
+    image: ghcr.io/a/b:1
+    ports: [ { host: 80, container: 1 }, { host: 51000, container: 1 }, { host: 2049, container: 1 }, { host: 0, container: 1 } ]
+  - name: c
+    image: ghcr.io/a/b:1
+    user: media
+    bind:
+      - { dataset: other/x, path: /x }
+      - { dataset: old/x, path: /old, access: rw }
+      - { dataset: tank/x, path: /data/../etc }
+      - { dataset: tank/x, path: /proc/1 }
+      - { dataset: tank/x, path: / }
+      - { dataset: tank/x, path: /x/y }
+      - { dataset: tank/x, path: /tmpfiles }
+"#,
+        );
+        for needle in [
+            "workloads[0].name",
+            "workloads[0].image: \"alpine:3\" is not an image reference",
+            "workloads[0].user: user \"nobody\"",
+            "workloads[0].env",
+            "workloads[1].ports: with network: host",
+            "workloads[2]: duplicate workload name",
+            "workloads[2].user: needed to own",
+            "workloads[3].ports[0]: host port 80 is already used by workloads[1].ports[0]",
+            "workloads[3].ports[1]: host port 51000 is already used by Tarn's API",
+            "workloads[3].ports[2]: host port 2049 is already used by NFS",
+            "workloads[3].ports[3]: 0 is not a port",
+            "workloads[4].bind[0].dataset",
+            "workloads[4].bind[1].access: pool old is imported read-only",
+            "workloads[4].bind[2].path",
+            "workloads[4].bind[3].path: Tarn provides /proc",
+            "workloads[4].bind[4].path",
+            "workloads[4].bind[5].path: overlaps the binding at /x",
+        ] {
+            assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
+        }
+        assert!(!e.iter().any(|m| m.contains("bind[6]")), "{e:#?}");
+    }
+
+    #[test]
+    fn there_is_no_privileged_mode() {
+        for extra in ["privileged: true", "capabilities: [sys_admin]"] {
+            let yaml = format!(
+                "version: v1alpha1\nworkloads: [ {{ name: a, image: \"ghcr.io/a/b:1\", {extra} }} ]"
+            );
+            assert!(Config::from_yaml(&yaml).is_err(), "{extra}");
+        }
+    }
+}

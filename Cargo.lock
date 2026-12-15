@@ -2573,8 +2573,10 @@ dependencies = [
 name = "tarn-config"
 version = "0.3.0-rc.2"
 dependencies = [
+ "hex",
  "serde",
  "serde_yaml_ng",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
 
@@ -2641,6 +2643,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tar",
+ "tarn-config",
  "tempfile",
  "thiserror 2.0.21",
  "ureq",

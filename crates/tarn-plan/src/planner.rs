@@ -64,6 +64,10 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         }
     }
     p.datasets(cfg, obs);
+    if !cfg.workloads.is_empty() {
+        p.blockers
+            .push("this version of Tarn can't run workloads yet".into());
+    }
     for w in &cfg.storage.wipe {
         if !p.wipe_used.contains(&w.serial) {
             p.warnings.push(format!(

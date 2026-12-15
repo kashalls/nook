@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{Digest, Error};
+use super::{Digest, ImageError as Error};
 
 /// `REGISTRY/REPOSITORY[:TAG][@DIGEST]`, with at least one of tag and digest.
 /// The registry is always spelled out, so nothing silently means Docker Hub.

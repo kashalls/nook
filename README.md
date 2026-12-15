@@ -164,6 +164,15 @@ shares:
       clients:
         - { hosts: 10.0.10.0/24, access: rw }   # squash: root (default), none or all
         - { hosts: "*", access: ro }
+workloads:                        # checked, but this version can't run them yet
+  - name: jellyfin
+    image: docker.io/jellyfin/jellyfin:10.11   # the registry is always spelled out
+    user: media                   # owns the files it writes to its datasets
+    env: { TZ: Etc/UTC }
+    bind:                         # the only host storage it can see
+      - { dataset: tank/apps/jellyfin, path: /config, access: rw }
+      - { dataset: tank/media, path: /media }   # read-only unless access is rw
+    ports: [ { host: 8096, container: 8096 } ]  # tcp, or protocol: udp
 ```
 
 `identity` is validated but not acted on yet.
