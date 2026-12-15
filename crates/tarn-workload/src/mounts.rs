@@ -20,6 +20,7 @@ use tarn_oci::{Container, Mount, User};
 use crate::accounts;
 use crate::image::{Packed, packed, read};
 use crate::linux::Paths;
+use crate::network;
 use crate::run::IDS;
 
 /// Where the helper keeps every user's password.
@@ -309,24 +310,24 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             });
         }
     }
+    let mut files = vec![("hosts", network::hosts(&workload.name, base)?)];
     if !users.is_empty() {
-        for (name, text) in [
-            ("passwd", accounts::passwd(&users, &passwd)),
-            ("group", accounts::group(&users, &group)),
-        ] {
-            let source = dir(name);
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o444)
-                .open(&source)?
-                .write_all(text.as_bytes())?;
-            shown.push(Mount {
-                source,
-                target: format!("/etc/{name}"),
-                read_only: true,
-            });
-        }
+        files.push(("passwd", accounts::passwd(&users, &passwd)));
+        files.push(("group", accounts::group(&users, &group)));
+    }
+    for (name, text) in files {
+        let source = dir(name);
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o444)
+            .open(&source)?
+            .write_all(text.as_bytes())?;
+        shown.push(Mount {
+            source,
+            target: format!("/etc/{name}"),
+            read_only: true,
+        });
     }
     if workload.reads_passwords() {
         fs::create_dir(dir("passwords"))?;
@@ -451,7 +452,7 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
         }
     }
     // Never recursively: a dataset that is still mounted would be emptied.
-    for name in ["config.json", "ids", "passwd", "group"] {
+    for name in ["config.json", "ids", "hosts", "passwd", "group"] {
         remove(fs::remove_file(paths.bundle.join(name)))?;
     }
     let passwords = paths.bundle.join("passwords");

@@ -51,6 +51,15 @@ impl Link {
     }
 }
 
+/// The container's `/etc/hosts`. Many programs look their own name up, and
+/// without it here wait for a DNS server that doesn't know it.
+pub fn hosts(name: &str, id_base: u32) -> anyhow::Result<String> {
+    let address = Link::new(id_base)?.address;
+    Ok(format!(
+        "127.0.0.1 localhost\n::1 localhost\n{address} {name}\n"
+    ))
+}
+
 /// What holds for all workloads: the host routes for them and nobody else, and
 /// they reach nothing of the host's but its DNS resolver.
 fn shared_rules() -> String {
@@ -232,6 +241,14 @@ mod tests {
         let last = link((u32::MAX - ID_BASE) / IDS);
         assert!(last.address < GATEWAY && last.name.len() < 16, "{last:?}");
         assert!(Link::new(0).is_err() && Link::new(ID_BASE + 1).is_err());
+    }
+
+    #[test]
+    fn a_container_knows_its_own_name() {
+        assert_eq!(
+            hosts("files", ID_BASE + IDS).unwrap(),
+            "127.0.0.1 localhost\n::1 localhost\n198.18.0.2 files\n"
+        );
     }
 
     #[test]
