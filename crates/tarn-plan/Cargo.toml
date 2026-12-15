@@ -10,9 +10,9 @@ hex = "0.4.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.0"
-tarn-config = { version = "0.3.0-rc.1", path = "../tarn-config" }
-tarn-disks = { version = "0.3.0-rc.1", path = "../tarn-disks" }
-tarn-zfs = { version = "0.3.0-rc.1", path = "../tarn-zfs" }
+tarn-config = { version = "0.3.0-rc.2", path = "../tarn-config" }
+tarn-disks = { version = "0.3.0-rc.2", path = "../tarn-disks" }
+tarn-zfs = { version = "0.3.0-rc.2", path = "../tarn-zfs" }
 thiserror = "2.0.21"
 
 [lints]
