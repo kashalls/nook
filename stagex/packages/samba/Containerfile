@@ -1,0 +1,54 @@
+# Samba's file server. Left out: joining or being a domain, SMB1, printing and
+# every loadable module. Kerberos is always compiled in, from the Heimdal that
+# comes with it. Samba can't install only some of its programs, so this has its
+# tools too; stagex/workloads/samba takes what the server needs.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-acl . /
+COPY --from=stagex/core-attr . /
+COPY --from=stagex/core-bison . /
+COPY --from=stagex/core-flex . /
+COPY --from=stagex/core-gmp . /
+COPY --from=stagex/core-libffi . /
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-m4 . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-perl . /
+COPY --from=stagex/core-pkgconf . /
+COPY --from=stagex/core-python . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-libcap . /
+COPY --from=stagex/user-libtasn1 . /
+COPY --from=stagex/user-nettle . /
+COPY --from=tarn/gnutls . /
+# Samba's interface compiler loads this Perl module.
+ADD --checksum=sha256:3810e998308fba2e0f4f26043035032b027ce51ce5c8a52a8b8e340ca65f13e5 \
+    https://cpan.metacpan.org/authors/id/W/WB/WBRASWELL/Parse-Yapp-1.21.tar.gz /src/
+ADD --checksum=sha256:c16093f019b82c36b18e261d7719e6ccb3a9cbe4c86da3c94f2474f7629f0f34 \
+    https://download.samba.org/pub/samba/stable/samba-4.25.3.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf Parse-Yapp-1.21.tar.gz && tar -xzf samba-4.25.3.tar.gz
+WORKDIR /src/samba-4.25.3
+ENV PERL5LIB=/src/Parse-Yapp-1.21/lib \
+    PYTHONHASHSEED=1
+RUN --network=none <<-EOF
+	set -eux
+	install -m 0755 ../Parse-Yapp-1.21/yapp /usr/bin/yapp
+	./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libexecdir=/usr/lib --enable-fhs \
+		--disable-python --without-ad-dc --without-ads --without-ldap --without-winbind \
+		--without-smb1-server --with-acl-support \
+		--without-pam --without-json --without-ldb-lmdb --without-libarchive --without-libunwind \
+		--without-systemd --without-gettext --without-utmp --without-quotas --without-automount \
+		--without-regedit --without-winexe --without-dmapi --without-fam \
+		--disable-cups --disable-iprint --disable-avahi --disable-glusterfs --disable-cephfs \
+		--disable-cephrgw --disable-spotlight --disable-wsp \
+		--with-shared-modules='!DEFAULT,!FORCED'
+	python3 ./buildtools/bin/waf build -j "$(nproc)"
+	python3 ./buildtools/bin/waf install -j "$(nproc)" --destdir=/rootfs
+	for f in /usr/sbin/smbd /usr/lib/samba/samba-dcerpcd /usr/lib/samba/rpcd_classic /usr/lib/samba/rpcd_lsad /usr/lib/samba/rpcd_winreg; do
+		test -x "/rootfs$f"
+	done
+	# The build cache would keep several GB of objects.
+	rm -r bin
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/usr/ /usr/

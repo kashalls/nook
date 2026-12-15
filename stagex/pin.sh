@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 release=${1:-}
 [[ -z $release && -f pins.hcl ]] && release=$(sed -n 's/^# StageX release: //p' pins.hcl)
 release=${release:-sx2026.11.1}
-mapfile -t images < <(grep -rhoE '(FROM +|--from=)stagex/[a-z0-9-]+' packages image 2>/dev/null \
+mapfile -t images < <(grep -rhoE '(FROM +|--from=)stagex/[a-z0-9-]+' packages image workloads 2>/dev/null \
     | sed 's/.*stagex\///' | sort -u)
 digest() {
     local token

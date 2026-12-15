@@ -1,0 +1,27 @@
+# The cryptography library Samba needs; nothing else uses it. Left out: the
+# tools, C++ and DANE libraries, PKCS #11, TPMs and internationalized names.
+# libunistring is the copy that comes with it, since StageX has none.
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-gmp . /
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-pkgconf . /
+COPY --from=stagex/user-libtasn1 . /
+COPY --from=stagex/user-nettle . /
+ADD --checksum=sha256:7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a \
+    https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz /src/
+WORKDIR /src
+RUN tar -xJf gnutls-3.8.14.tar.xz
+WORKDIR /src/gnutls-3.8.14
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --disable-static \
+		--disable-cxx --disable-doc --disable-libdane --disable-nls --disable-tests --disable-tools \
+		--with-included-unistring \
+		--without-brotli --without-idn --without-p11-kit --without-tpm --without-tpm2 \
+		--without-zlib --without-zstd \
+		--with-default-trust-store-file=/etc/ssl/certs/ca-certificates.crt
+	make -j "$(nproc)"
+	make DESTDIR=/rootfs install
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /
