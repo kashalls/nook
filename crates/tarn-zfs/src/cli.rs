@@ -320,6 +320,29 @@ impl<R: Runner> Zfs for CliZfs<R> {
         .map(drop)
     }
 
+    fn replace(&self, pool: &str, old: &str, device: &Path) -> Result<()> {
+        // `zpool replace` doesn't accept the partition paths `status -P` prints
+        // for whole disks, so look up the device's GUID: the same tree, named by GUID.
+        let status = |flag: &str| {
+            let out = self.zpool(Kind::Query, vec![s("status"), s(flag), s("-p"), s(pool)])?;
+            parse_status(&out).map_err(|e| parse_err("zpool status", e))
+        };
+        let (by_path, by_guid) = (status("-P")?, status("-g")?);
+        let (paths, guids) = (by_path.device_paths(), by_guid.device_paths());
+        let guid = paths
+            .iter()
+            .position(|p| *p == old)
+            .filter(|_| paths.len() == guids.len())
+            .map(|i| guids[i])
+            .filter(|g| g.parse::<u64>().is_ok())
+            .ok_or_else(|| Error::NotFound(format!("{old} is not in pool {pool}")))?;
+        self.zpool(
+            Kind::Change,
+            vec![s("replace"), s(pool), s(guid), device.display().to_string()],
+        )
+        .map(drop)
+    }
+
     fn datasets(&self, pool: &str) -> Result<Vec<String>> {
         let out = self.zfs(
             Kind::Query,
@@ -586,6 +609,37 @@ errors: No known data errors
             script.calls.lock().unwrap()[1..],
             ["zfs mount tank", "zfs mount tank/media"]
         );
+    }
+
+    #[test]
+    fn replaces_by_guid() {
+        const BY_GUID: &str = "  pool: tank
+ state: ONLINE
+config:
+
+\tNAME          STATE     READ WRITE CKSUM
+\ttank          ONLINE       0     0     0
+\t  77          ONLINE       0     0     0
+
+errors: No known data errors
+";
+        let script = Script::new(vec![(0, STATUS, ""), (0, BY_GUID, ""), (0, "", "")]);
+        CliZfs::new(&script)
+            .replace("tank", "/dev/sdb", Path::new("/dev/disk/by-id/wwn-0x1"))
+            .unwrap();
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            [
+                "zpool status -P -p tank",
+                "zpool status -g -p tank",
+                "zpool replace tank 77 /dev/disk/by-id/wwn-0x1"
+            ]
+        );
+
+        let script = Script::new(vec![(0, STATUS, ""), (0, BY_GUID, "")]);
+        CliZfs::new(&script)
+            .replace("tank", "/dev/sdz", Path::new("/dev/disk/by-id/wwn-0x1"))
+            .unwrap_err();
     }
 
     #[test]

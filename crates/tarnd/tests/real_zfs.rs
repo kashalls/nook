@@ -307,3 +307,38 @@ fn whole_disk_member_is_detected_refused_while_busy_and_wiped() {
         "wiped disk must no longer show up as an importable pool"
     );
 }
+
+#[test]
+fn replaces_a_failed_disk() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("tarnrepl{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    let create = format!(
+        "version: v1alpha1\nstorage:\n  pools:\n    - {{ name: {pool}, mode: create, layout: mirror, disks: [ {{ serial: FILE0 }}, {{ serial: FILE1 }} ] }}\n"
+    );
+    h.apply(&create);
+    zpool(&["offline", &pool, h.vdev(1).to_str().unwrap()]);
+
+    let swapped = create.replace("FILE1", "FILE2");
+    let p = h.apply(&swapped);
+    assert!(
+        matches!(&p.steps[..], [Step::ReplaceDisk { old_disk: Some(d), .. }] if d == "vdev1"),
+        "{:?}",
+        p.steps
+    );
+    zpool(&["wait", "-t", "replace", &pool]);
+
+    let pools = h.zfs.pools().unwrap();
+    let live = pools.iter().find(|x| x.name == pool).unwrap();
+    assert_eq!(live.health, "ONLINE");
+    let mut paths = live.status.device_paths();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [h.vdev(0).to_str().unwrap(), h.vdev(2).to_str().unwrap()]
+    );
+    assert!(h.plan(&swapped).steps.is_empty());
+}

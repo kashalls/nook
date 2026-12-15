@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use tarn_config::{Config, DiskRef, Pool as PoolCfg, PoolMode, props};
+use tarn_zfs::{Pool, Vdev};
 
 use crate::observe::{ObservedDisk, matches};
 use crate::{Observed, Plan, Step};
@@ -13,6 +14,7 @@ struct Planner<'a> {
     wipes: Vec<Step>,
     creates: Vec<Step>,
     imports: Vec<Step>,
+    replaces: Vec<Step>,
     spares: Vec<Step>,
     datasets: Vec<Step>,
     blockers: Vec<String>,
@@ -75,6 +77,7 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         p.wipes,
         p.creates,
         p.imports,
+        p.replaces,
         p.spares,
         p.datasets,
         system_steps(cfg, obs),
@@ -244,7 +247,7 @@ impl<'a> Planner<'a> {
                     if live.read_only { "read-only" } else { "read-write" }
                 ));
             }
-            self.check_members(pool, obs);
+            self.members(pool, live, obs);
             self.add_spares(pool, obs);
             self.live.insert(pool.name.clone());
         } else if let Some(other) = obs.pools.iter().find(|p| p.name == pool.name) {
@@ -290,6 +293,7 @@ impl<'a> Planner<'a> {
                 "pool {} already exists; set mode: import and guid: \"{}\" so it can never be created again",
                 pool.name, live.guid
             ));
+            self.members(pool, live, obs);
             self.add_spares(pool, obs);
             self.live.insert(pool.name.clone());
             return;
@@ -335,19 +339,76 @@ impl<'a> Planner<'a> {
         self.created.insert(pool.name.clone());
     }
 
-    /// Warn about configured disks that aren't in the pool.
-    fn check_members(&mut self, pool: &PoolCfg, obs: &Observed) {
+    /// Replace the pool's devices the config no longer names with configured
+    /// disks that aren't in the pool, when there are as many of each. They pair
+    /// up in order. Anything else is ambiguous and only warned about.
+    fn members(&mut self, pool: &PoolCfg, live: &Pool, obs: &Observed) {
+        let mut new = Vec::new();
+        let mut missing = false;
         for r in &pool.disks {
             match obs.disks.iter().find(|d| matches(&d.disk, r)) {
                 Some(d) if d.member_of.as_deref() == Some(pool.name.as_str()) => {}
-                Some(d) => self.warnings.push(format!(
-                    "pool {}: configured disk {r} ({}) is not part of the pool",
-                    pool.name, d.disk.name
-                )),
-                None => self.warnings.push(format!(
-                    "pool {}: configured disk {r} is not attached",
+                Some(d) => new.push((r, d.disk.name.as_str())),
+                None => {
+                    missing = true;
+                    self.warnings.push(format!(
+                        "pool {}: configured disk {r} is not attached",
+                        pool.name
+                    ));
+                }
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let named: BTreeSet<&str> = obs
+            .disks
+            .iter()
+            .filter(|d| {
+                pool.disks
+                    .iter()
+                    .chain(&pool.spares)
+                    .any(|r| matches(&d.disk, r))
+            })
+            .flat_map(|d| &d.member_devices)
+            .map(String::as_str)
+            .collect();
+        let old: Vec<&str> = live
+            .status
+            .vdevs
+            .iter()
+            .flat_map(settled_leaves)
+            .filter(|name| !named.contains(name))
+            .collect();
+        if missing || old.len() != new.len() {
+            for (r, name) in new {
+                self.warnings.push(format!(
+                    "pool {}: configured disk {r} ({name}) is not part of the pool",
                     pool.name
-                )),
+                ));
+            }
+            if !old.is_empty() {
+                self.warnings.push(format!(
+                    "pool {}: to replace a disk, put the new one in its place in the config; not named there now: {}",
+                    pool.name,
+                    old.join(", ")
+                ));
+            }
+            return;
+        }
+        for (old, (r, _)) in old.into_iter().zip(new) {
+            if let Some((device, disk)) = self.claim(&pool.name, r, obs) {
+                self.replaces.push(Step::ReplaceDisk {
+                    pool: pool.name.clone(),
+                    old: old.to_string(),
+                    old_disk: obs
+                        .disks
+                        .iter()
+                        .find(|d| d.member_devices.iter().any(|m| m == old))
+                        .map(|d| d.disk.name.clone()),
+                    device,
+                    disk,
+                });
             }
         }
     }
@@ -468,6 +529,17 @@ impl<'a> Planner<'a> {
 }
 
 /// Property values in the form `zfs get -p` reports, so a later plan sees them as converged.
+/// The names of a vdev's devices, leaving out any that are being replaced.
+fn settled_leaves(v: &Vdev) -> Vec<&str> {
+    if v.name.starts_with("replacing-") {
+        vec![]
+    } else if v.children.is_empty() {
+        vec![&v.name]
+    } else {
+        v.children.iter().flat_map(settled_leaves).collect()
+    }
+}
+
 fn normalized(p: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     p.iter()
         .map(|(k, v)| (k.clone(), props::normalize(k, v).expect("validated")))

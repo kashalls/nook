@@ -15,6 +15,9 @@ pub struct ObservedDisk {
     pub signatures: Option<Result<Vec<Signature>, String>>,
     /// The imported pool this disk is part of, if any.
     pub member_of: Option<String>,
+    /// What that pool calls this disk's devices.
+    #[serde(default)]
+    pub member_devices: Vec<String>,
     /// The exported pool (name, guid) this disk is listed in, if any.
     #[serde(default)]
     pub exported_member_of: Option<(String, u64)>,
@@ -85,9 +88,11 @@ pub fn observe(
     let importable = zfs.importable()?;
 
     let mut member: BTreeMap<String, String> = BTreeMap::new();
+    let mut devices: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for p in &pools {
         for path in p.status.device_paths() {
             if let Some(d) = inv.disk_for_path(Path::new(path)) {
+                devices.entry(d.clone()).or_default().push(path.into());
                 member.insert(d, p.name.clone());
             }
         }
@@ -127,6 +132,7 @@ pub fn observe(
             let signatures = claimed.then(|| inv.signatures(&disk).map_err(|e| e.to_string()));
             ObservedDisk {
                 member_of: member.get(&disk.name).cloned(),
+                member_devices: devices.remove(&disk.name).unwrap_or_default(),
                 exported_member_of: exported.get(&disk.name).cloned(),
                 disk,
                 signatures,

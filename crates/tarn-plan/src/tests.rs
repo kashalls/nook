@@ -703,3 +703,81 @@ fn dataset_owner_is_set_on_create_and_kept() {
     );
     assert!(!p.needs_approval());
 }
+
+#[test]
+fn a_disk_swapped_in_the_config_is_replaced() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let swapped = CREATE.replace("serial: B", "serial: D");
+
+    let p = h.plan(&swapped);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    let old = "/dev/disk/by-id/wwn-0x500000000000000b";
+    let new = "/dev/disk/by-id/wwn-0x500000000000000d";
+    assert_eq!(
+        p.steps,
+        [Step::ReplaceDisk {
+            pool: "tank".into(),
+            old: old.into(),
+            old_disk: Some("sdb".into()),
+            device: new.into(),
+            disk: "sdd".into(),
+        }]
+    );
+    assert!(matches!(
+        h.apply(&swapped, None),
+        Err(ApplyError::NeedsApproval { .. })
+    ));
+
+    h.inv.remove("sdb");
+    let p = h.plan(&swapped);
+    assert!(
+        matches!(&p.steps[..], [Step::ReplaceDisk { old_disk: None, .. }]),
+        "{:?}",
+        p.steps
+    );
+    h.apply_approved(&swapped);
+    assert!(h.zfs.calls().contains(&format!("replace tank {old} {new}")));
+    assert!(h.plan(&swapped).is_noop());
+}
+
+#[test]
+fn a_replacement_with_data_needs_a_wipe() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    h.inv.set_signatures("sdd", vec![Signature::Ext]);
+    let swapped = CREATE.replace("serial: B", "serial: D");
+    assert!(has(&h.plan(&swapped).blockers, "to storage.wipe"));
+    let p = h.plan(&format!("{swapped}  wipe: [ {{ serial: D }} ]\n"));
+    assert!(
+        matches!(
+            &p.steps[..],
+            [Step::WipeDisk { .. }, Step::ReplaceDisk { .. }]
+        ),
+        "{:?}",
+        p.steps
+    );
+}
+
+#[test]
+fn unclear_replacements_are_only_warned_about() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    // One more disk than the pool has, then one fewer than it should.
+    for (from, to) in [
+        ("{ serial: B }", "{ serial: B }, { serial: D }"),
+        (
+            "{ wwn: \"0x500000000000000a\" }, { serial: B }",
+            "{ serial: D }",
+        ),
+    ] {
+        let p = h.plan(&CREATE.replace(from, to).replace("raidz1", "stripe"));
+        assert!(p.is_noop(), "{:?}", p.steps);
+        assert!(has(&p.warnings, "serial D (sdd) is not part of the pool"));
+    }
+    // The failed disk is still in the config beside the new one.
+    h.inv.remove("sdb");
+    let p = h.plan(&CREATE.replace("{ serial: B }", "{ serial: B }, { serial: D }"));
+    assert!(p.is_noop(), "{:?}", p.steps);
+    assert!(has(&p.warnings, "not named there now"), "{:?}", p.warnings);
+}

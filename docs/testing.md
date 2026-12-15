@@ -133,7 +133,9 @@ Creating a pool destroys what is on its disks, so it needs approval. If a disk h
 
 **Events.** `tarnctl events -f` follows what happens. Applying the config shows `config generation 1 applied`, then the new pool and its disks within about 10 seconds.
 
-**A pulled disk.** In QEMU's monitor, `device_del` one data disk; in Proxmox, detach it; on hardware, pull it. Within about 10 seconds `tarnctl events -f` shows the disk removed from the pool and the device REMOVED, both critical, and the pool going DEGRADED. The dashboard shows it too. Put the disk back and use `tarnctl pools` to watch the pool. Replacing a disk through the API isn't built yet.
+**A pulled disk.** In QEMU's monitor, `device_del` one data disk; in Proxmox, detach it; on hardware, pull it. Within about 10 seconds `tarnctl events -f` shows the disk removed from the pool and the device REMOVED, both critical, and the pool going DEGRADED. The dashboard shows it too. Put the disk back and use `tarnctl pools` to watch the pool.
+
+**Replacing a disk.** Attach the new disk, find its serial with `tarnctl disks`, and put it in the old one's place in the pool's `disks` list. `tarnctl plan -f tarn.yaml` shows which device it replaces, and applying that needs approval. A new disk that already holds data also has to be named in `storage.wipe`. `tarnctl pools` shows the resilver, and the old disk leaves the pool when it finishes. With several disks swapped at once, they pair up in order.
 
 **NFS.** Mount the share and write to it as yourself:
 
@@ -169,7 +171,7 @@ curl needs OpenSSL 3.5 or later for the host's ML-DSA certificate. On hardware, 
 ## Not built yet
 
 - SMB, workloads and dataset bindings; `identity` in the config is checked but not applied, so owners are raw uids and gids.
-- Replacing a disk or adding one to a pool through the API.
+- Adding a disk to a pool through the API.
 - Listing snapshots, and snapshot events.
 - Kerberos for NFS.
 - Client certificates for log shipping, and UDP syslog.
