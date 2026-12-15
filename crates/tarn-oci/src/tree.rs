@@ -271,6 +271,35 @@ impl Tree {
         Ok(())
     }
 
+    /// Add an empty directory for something to be mounted on. `layer` is a
+    /// number above the image's own.
+    pub fn mount_point(&mut self, path: &str, layer: usize) -> Result<()> {
+        let path = clean(path.as_bytes())?;
+        let mut at = &path[..];
+        while !at.is_empty() {
+            let what = match self.get(at).map(|(_, inode)| &inode.kind) {
+                None | Some(Kind::Dir) => {
+                    at = parent(at);
+                    continue;
+                }
+                Some(Kind::Symlink(to)) => format!("a link to {}", to.escape_ascii()),
+                Some(_) => "a file".into(),
+            };
+            return Err(Error::Invalid(format!(
+                "can't mount at {}: {} is {what} in the image",
+                show(&path),
+                show(at)
+            )));
+        }
+        self.make_dirs(&path, layer)
+    }
+
+    /// Replace whatever is at `path` with an empty directory.
+    pub fn empty_dir(&mut self, path: &str, layer: usize) -> Result<()> {
+        self.remove(path.as_bytes())?;
+        self.put_new(path.into(), layer, Inode::implied_dir())
+    }
+
     /// Every path once, parents first: those that define a file, and those that
     /// are further names for one.
     pub fn finish(self) -> Finished {

@@ -14,11 +14,15 @@ use tar::{Archive, Builder, Entry, EntryType, Header};
 
 use crate::digest::Hashing;
 use crate::tree::{Change, Finished, Inode, Kind, Tree, clean};
-use crate::{Digest, Error, Result};
+use crate::{Accounts, Digest, Error, Result};
 
 /// The tar crate reads names and extended attributes into memory whole, with no
 /// limit of its own. This is how much it may read to get to the next entry.
 const MAX_HEADERS: u64 = 1 << 20;
+/// How much of an image's `/etc/passwd` and `/etc/group` is read.
+const MAX_ACCOUNTS: u64 = 1 << 20;
+/// The kernel's own filesystems, mounted over whatever the image has here.
+const KERNEL_DIRS: [&str; 3] = ["dev", "proc", "sys"];
 
 /// A downloaded layer, and the digest of its contents once decompressed.
 pub struct Layer {
@@ -239,7 +243,7 @@ fn change(layer: usize, n: usize, entry: &mut Entry<'_, Source>) -> Result<Optio
     )))
 }
 
-fn merge(layers: &[Layer], limits: &Limits) -> Result<Finished> {
+fn merge(layers: &[Layer], mounts: &[&str], limits: &Limits) -> Result<Finished> {
     let mut tree = Tree::new(limits.memory);
     let mut left = limits.bytes;
     for (i, layer) in layers.iter().enumerate() {
@@ -276,6 +280,12 @@ fn merge(layers: &[Layer], limits: &Limits) -> Result<Finished> {
         }
         left -= size;
         tree.apply(i, changes)?;
+    }
+    for dir in KERNEL_DIRS {
+        tree.empty_dir(dir, layers.len())?;
+    }
+    for path in mounts {
+        tree.mount_point(path, layers.len())?;
     }
     Ok(tree.finish())
 }
@@ -314,11 +324,23 @@ impl<W: Write> Output<W> {
     }
 }
 
-/// Merge `layers`, lowest first, into one tar archive without whiteouts. The
-/// same layers always give the same bytes. Nothing is written to `out` until
-/// every layer has been read once and matches its digest.
-pub fn flatten(layers: &[Layer], limits: &Limits, out: impl Write) -> Result<()> {
-    let Finished { files, links } = merge(layers, limits)?;
+/// Merge `layers`, lowest first, into one tar archive without whiteouts, with a
+/// directory at each of `mounts`. The same input always gives the same bytes.
+/// Nothing is written to `out` until every layer has been read once and matches
+/// its digest.
+pub fn flatten(
+    layers: &[Layer],
+    mounts: &[&str],
+    limits: &Limits,
+    out: impl Write,
+) -> Result<Accounts> {
+    let Finished { files, links } = merge(layers, mounts, limits)?;
+    let mut accounts = Accounts::default();
+    let stored_as = |path: &[u8]| {
+        let link = links.iter().find(|(name, _)| name == path);
+        link.map_or(path, |(_, target)| target).to_vec()
+    };
+    let (passwd, group) = (stored_as(b"etc/passwd"), stored_as(b"etc/group"));
     let err = |e| Error::Io("writing the merged image".into(), e);
     let mut out = Output(Builder::new(BufWriter::with_capacity(128 << 10, out)));
     let mut data = HashMap::new();
@@ -332,7 +354,24 @@ pub fn flatten(layers: &[Layer], limits: &Limits, out: impl Write) -> Result<()>
     }
     for (i, layer) in layers.iter().enumerate() {
         walk(layer, limits.bytes, |n, entry| match data.remove(&(i, n)) {
-            Some((path, inode)) => out.add(&path, &inode, entry).map_err(err),
+            Some((path, inode)) => {
+                let mut start = Vec::new();
+                if path == passwd || path == group {
+                    (&mut *entry)
+                        .take(MAX_ACCOUNTS)
+                        .read_to_end(&mut start)
+                        .map_err(err)?;
+                }
+                out.add(&path, &inode, (&start[..]).chain(entry))
+                    .map_err(err)?;
+                if path == passwd {
+                    accounts.passwd.clone_from(&start);
+                }
+                if path == group {
+                    accounts.group = start;
+                }
+                Ok(())
+            }
             None => Ok(()),
         })?;
     }
@@ -347,7 +386,11 @@ pub fn flatten(layers: &[Layer], limits: &Limits, out: impl Write) -> Result<()>
         let [path, target] = [&path, &target].map(|p| Path::new(OsStr::from_bytes(p)));
         out.0.append_link(&mut h, path, target).map_err(err)?;
     }
-    out.0.into_inner().and_then(|mut w| w.flush()).map_err(err)
+    out.0
+        .into_inner()
+        .and_then(|mut w| w.flush())
+        .map_err(err)?;
+    Ok(accounts)
 }
 
 #[cfg(test)]
@@ -408,7 +451,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        flatten(&layers, limits, &mut out).inspect_err(|_| assert!(out.is_empty()))?;
+        flatten(&layers, &[], limits, &mut out).inspect_err(|_| assert!(out.is_empty()))?;
         Ok(out)
     }
 
@@ -443,8 +486,26 @@ mod tests {
             .collect()
     }
 
+    /// Without the empty directories every image gets.
+    fn own(tar: &[u8]) -> Vec<String> {
+        let mut all = list(tar);
+        all.retain(|e| !["dev/", "proc/", "sys/"].contains(&&e[..]));
+        all
+    }
+
     fn merged(layers: &[Vec<u8>]) -> Vec<String> {
-        list(&flat(layers).unwrap())
+        own(&flat(layers).unwrap())
+    }
+
+    fn with_mounts(layer: &[u8], mounts: &[&str]) -> Result<(Vec<String>, Accounts)> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layer");
+        fs::write(&path, layer).unwrap();
+        let diff_id = Digest::of(layer);
+        let mut out = Vec::new();
+        let layers = [Layer { path, diff_id }];
+        let accounts = flatten(&layers, mounts, &Limits::default(), &mut out)?;
+        Ok((list(&out), accounts))
     }
 
     fn refused(layers: &[Vec<u8>], why: &str) {
@@ -556,7 +617,58 @@ mod tests {
     fn devices_are_left_out_but_still_replace() {
         let lower = tar(|t| file(t, "dev/null", "x"));
         let upper = tar(|t| raw(t, EntryType::Char, "dev/null", "", b""));
-        assert_eq!(merged(&[lower, upper]), ["./", "dev/"]);
+        assert_eq!(merged(&[lower, upper]), ["./"]);
+    }
+
+    #[test]
+    fn mount_points_are_added_but_never_through_links() {
+        let layer = tar(|t| {
+            file(t, "srv/kept", "x");
+            raw(t, EntryType::Symlink, "run", "/host", b"");
+            raw(t, EntryType::Symlink, "dev", "/host", b"");
+            file(t, "proc/fake", "x");
+        });
+        let (files, _) = with_mounts(&layer, &["/srv", "/config/a", "/config"]).unwrap();
+        assert_eq!(
+            files,
+            [
+                "./",
+                "config/",
+                "config/a/",
+                "dev/",
+                "proc/",
+                "run -> /host",
+                "srv/",
+                "sys/",
+                "srv/kept: x"
+            ]
+        );
+        for (mount, why) in [
+            ("/run/x", "can't mount at /run/x: /run is a link to /host"),
+            ("/run", "/run is a link"),
+            ("/srv/kept", "/srv/kept is a file"),
+            ("/srv/kept/x", "/srv/kept is a file"),
+            ("/srv/../x", ".."),
+        ] {
+            let err = with_mounts(&layer, &[mount]).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn accounts_come_from_the_image() {
+        let passwd = "app:x:1000:1000::/:/bin/sh\n";
+        let layer = tar(|t| {
+            file(t, "etc/group", "app:x:1000:\n");
+            file(t, "etc/passwd", passwd);
+            raw(t, EntryType::Link, "a", "etc/passwd", b"");
+        });
+        let (files, accounts) = with_mounts(&layer, &[]).unwrap();
+        assert!(files.contains(&format!("a: {passwd}")), "{files:?}");
+        assert_eq!(accounts.user("app:app").unwrap().uid, 1000);
+        let elsewhere = tar(|t| raw(t, EntryType::Symlink, "etc/passwd", "/host", b""));
+        let (_, accounts) = with_mounts(&elsewhere, &[]).unwrap();
+        assert!(accounts.user("root").is_err());
     }
 
     #[test]
@@ -629,7 +741,7 @@ mod tests {
             [skip.clone(), zstd(one), zstd(two), skip].concat(),
         ] {
             let out = flatten_stored(&[(packed, Digest::of(&plain))], &Limits::default());
-            assert_eq!(list(&out.unwrap()), ["./", "a: data"]);
+            assert_eq!(own(&out.unwrap()), ["./", "a: data"]);
         }
     }
 
