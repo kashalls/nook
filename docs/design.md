@@ -113,15 +113,15 @@ storage:
 workloads:
   - name: samba
     image: ghcr.io/tarn-os/samba:latest
-    network: host
+    users: [media]
+    capabilities: [net_bind_service, smb_passwords]
     bind:
       - dataset: tank/media
         path: /shares/media
         access: rw
-    capabilities: [net_bind_service]
-    config:
-      shares:
-        - { name: media, path: /shares/media, group: media }
+    shares:
+      - { name: media, path: /shares/media }
+    ports: [{ host: 445, container: 445 }]
   - name: jellyfin
     image: docker.io/jellyfin/jellyfin:latest
     user: media
@@ -185,6 +185,7 @@ A binding is the only way a workload sees host storage. It names:
 - **access:** `ro` (the default) or `rw`. Read-only is enforced by a read-only bind mount, not trust.
 - **identity:** the workload runs as a named Tarn user; there are no raw UIDs in workload specs. A service that acts as whoever logs in to it, such as Samba, names `users` instead: it sees them under their own IDs, may switch to any of them, and gets no right over anyone else's files.
 - **passwords:** set over the API with a signed approval and kept out of the config, which any admin can read back. Only a workload granted `smb_passwords` sees them, as hashes, and only those of its `users`.
+- **shares:** what an SMB server offers is in the config, not in the image, so the plan shows it and names and paths are checked. A share is a folder in a binding and can't be written to unless the binding can.
 - **properties and quota:** a workload may request properties (recordsize, compression) on datasets it owns, never on shared ones.
 
 Capabilities are an allow-list per workload: `net_bind_service`, `host_network`, named devices (`gpu.render`, `disk.<wwn>` for block targets), `zfs.snapshot` on bound datasets. There is no `privileged: true`. A workload that needs raw block devices, such as an NVMe-oF target exporting zvols, gets **zvol device nodes only**, never whole disks.

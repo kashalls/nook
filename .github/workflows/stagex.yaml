@@ -2,10 +2,10 @@ name: stagex
 
 on:
   pull_request:
-    paths: [stagex/**, image/**, dist/**, tests/samba.sh, .github/workflows/stagex.yaml]
+    paths: [stagex/**, image/**, dist/**, tests/samba.sh, tests/workloads.sh, .github/workflows/stagex.yaml]
   push:
     branches: [main]
-    paths: [stagex/**, image/**, dist/**, tests/samba.sh, .github/workflows/stagex.yaml]
+    paths: [stagex/**, image/**, dist/**, tests/samba.sh, tests/workloads.sh, .github/workflows/stagex.yaml]
 
 permissions:
   contents: read
@@ -89,6 +89,17 @@ jobs:
           sudo apt-get install -y smbclient
       - run: docker image ls tarn/samba
       - run: sudo tests/samba.sh tarn/samba
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p tarn-workload --locked
+      - run: sudo tests/install-workloads.sh
+      - name: Run it as a workload
+        run: |
+          mkdir "$RUNNER_TEMP/samba"
+          docker save tarn/samba | tar -x -C "$RUNNER_TEMP/samba"
+          sudo SAMBA_IMAGE="$RUNNER_TEMP/samba" tests/workloads.sh
 
   image:
     name: build, boot and update the StageX image

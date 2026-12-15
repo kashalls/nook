@@ -36,6 +36,18 @@ pub struct Workload {
     pub ports: Vec<Port>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<Capability>,
+    /// For an SMB server: what it shares, in [`SHARES_FILE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
+}
+
+/// A folder that an SMB server offers under a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Share {
+    pub name: String,
+    /// In the container: one of its bindings, or a folder below one.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +100,8 @@ pub enum Capability {
 /// Where a workload with [`Capability::SmbPasswords`] finds its users' password
 /// hashes, in the format of Samba's `smbpasswd`. Replaced when one changes.
 pub const PASSWORD_FILE: &str = "/run/tarn/smbpasswd";
+/// Where it finds its `shares`, as sections of Samba's `smb.conf`.
+pub const SHARES_FILE: &str = "/run/tarn/shares.conf";
 const PASSWORD_DIR: &str = "/run/tarn";
 
 /// Users' passwords for SMB, by user name.
@@ -136,6 +150,11 @@ pub struct Account {
 impl Workload {
     pub fn reads_passwords(&self) -> bool {
         self.capabilities.contains(&Capability::SmbPasswords)
+    }
+
+    /// The binding that a path in the container is in.
+    pub fn binding_at(&self, path: &str) -> Option<&Binding> {
+        self.bind.iter().find(|b| within(path, &b.path))
     }
 
     /// Its `users` and their groups.
@@ -284,6 +303,7 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
             }
         }
         validate_bindings(cfg, w, &p, e);
+        validate_shares(w, &p, e);
         if w.network == WorkloadNetwork::Host && !w.ports.is_empty() {
             e.push(
                 format!("{p}.ports"),
@@ -401,6 +421,60 @@ fn validate_bindings(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
             e.push(
                 format!("{bp}.path"),
                 format!("overlaps the binding at {}", other.path),
+            );
+        }
+    }
+}
+
+/// Names that mean something else to Samba.
+const NOT_SHARES: &[&str] = &["global", "homes", "printers"];
+
+fn validate_shares(w: &Workload, p: &str, e: &mut Errs) {
+    if !w.shares.is_empty() && !w.reads_passwords() {
+        e.push(
+            format!("{p}.shares"),
+            "nobody can log in to them without capabilities: [smb_passwords]",
+        );
+    }
+    for (j, s) in w.shares.iter().enumerate() {
+        let sp = format!("{p}.shares[{j}]");
+        let name = s.name.to_lowercase();
+        if name.is_empty()
+            || s.name.chars().count() > 80
+            || s.name.trim() != s.name
+            || !s
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -_.".contains(c))
+            || NOT_SHARES.contains(&&name[..])
+        {
+            e.push(
+                format!("{sp}.name"),
+                format!(
+                    "{:?} must be letters, digits, spaces and -_. , at most 80, and not {}",
+                    s.name,
+                    NOT_SHARES.join(", ")
+                ),
+            );
+        }
+        if w.shares[..j].iter().any(|o| o.name.to_lowercase() == name) {
+            e.push(
+                format!("{sp}.name"),
+                format!("duplicate share {:?}", s.name),
+            );
+        }
+        if !valid_path(&s.path) || w.binding_at(&s.path).is_none() {
+            e.push(
+                format!("{sp}.path"),
+                format!("{:?} is not in any of the workload's bindings", s.path),
+            );
+        } else if s.path.contains(['%', '\\', '"']) || s.path.trim() != s.path {
+            e.push(
+                format!("{sp}.path"),
+                format!(
+                    "Samba can't share {:?}: no %, \\, \" or space at the end",
+                    s.path
+                ),
             );
         }
     }
@@ -565,6 +639,57 @@ workloads:
         assert_eq!(e.len(), 2, "{e:#?}");
         assert!(e[0].starts_with("workloads[0].capabilities: smb_passwords"));
         assert!(e[1].starts_with("workloads[1].bind[0].path: with smb_passwords"));
+    }
+
+    #[test]
+    fn shares_are_folders_it_has() {
+        let yaml = r#"
+  - name: files
+    image: ghcr.io/a/b:1
+    users: [media]
+    capabilities: [smb_passwords]
+    bind: [ { dataset: tank/a, path: /shares/a, access: rw }, { dataset: tank/b, path: /shares/b } ]
+    shares: [ { name: Photos 2026, path: /shares/a }, { name: b, path: /shares/b/sub } ]
+"#;
+        assert_eq!(errors(yaml), Vec::<String>::new());
+        let w = &config(yaml).workloads[0];
+        let access: Vec<_> = w
+            .shares
+            .iter()
+            .map(|s| w.binding_at(&s.path).unwrap().access)
+            .collect();
+        assert_eq!(access, [Access::Rw, Access::Ro]);
+
+        let e = errors(
+            r#"
+  - name: a
+    image: ghcr.io/a/b:1
+    users: [media]
+    bind: [ { dataset: tank/a, path: /shares } ]
+    shares:
+      - { name: Global, path: /shares }
+      - { name: "a]\n[b", path: /shares }
+      - { name: Media, path: /etc }
+      - { name: media, path: /shares/../etc }
+      - { name: c, path: "/shares/%U" }
+      - { name: d, path: /sharesd }
+      - { name: "", path: /shares }
+"#,
+        );
+        for needle in [
+            "workloads[0].shares: nobody can log in",
+            "workloads[0].shares[0].name",
+            "workloads[0].shares[1].name",
+            "workloads[0].shares[2].path",
+            "workloads[0].shares[3].name: duplicate share \"media\"",
+            "workloads[0].shares[3].path",
+            "workloads[0].shares[4].path: Samba can't share",
+            "workloads[0].shares[5].path",
+            "workloads[0].shares[6].name",
+        ] {
+            assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
+        }
+        assert_eq!(e.len(), 9, "{e:#?}");
     }
 
     #[test]

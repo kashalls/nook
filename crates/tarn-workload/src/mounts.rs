@@ -1,6 +1,7 @@
 //! Showing a workload its image and datasets, and nothing else.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -11,7 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use tarn_config::{
-    Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, WantedImage,
+    Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, SHARES_FILE,
+    WantedImage, Workload,
 };
 use tarn_oci::{Container, Mount, User};
 
@@ -203,6 +205,25 @@ fn environment(image: &[String], config: &BTreeMap<String, String>) -> Vec<Strin
         .collect()
 }
 
+/// The workload's `shares` as Samba reads them. The config was checked for
+/// names and paths that would mean something else there.
+fn shares(workload: &Workload) -> String {
+    workload
+        .shares
+        .iter()
+        .map(|s| {
+            let write = workload
+                .binding_at(&s.path)
+                .is_some_and(|b| b.access == Access::Rw);
+            let read_only = if write { "no" } else { "yes" };
+            format!(
+                "[{}]\n    path = {}\n    read only = {read_only}\n",
+                s.name, s.path
+            )
+        })
+        .collect()
+}
+
 pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     release(paths)?;
     let Deployment {
@@ -310,6 +331,12 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     if workload.reads_passwords() {
         fs::create_dir(dir("passwords"))?;
         passwords(paths)?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o444)
+            .open(dir("passwords").join(file_name(SHARES_FILE)))?
+            .write_all(shares(&workload).as_bytes())?;
         shown.push(Mount {
             source: dir("passwords"),
             target: text(
@@ -391,9 +418,12 @@ pub fn passwords(paths: &Paths) -> anyhow::Result<()> {
         .open(&new)?
         .write_all(accounts::smbpasswd(&d.accounts, &all).as_bytes())?;
     std::os::unix::fs::chown(&new, Some(d.id_base), Some(d.id_base))?;
-    let name = Path::new(PASSWORD_FILE).file_name().expect("it is a file");
-    fs::rename(&new, dir.join(name))?;
+    fs::rename(&new, dir.join(file_name(PASSWORD_FILE)))?;
     Ok(())
+}
+
+fn file_name(path: &str) -> &OsStr {
+    Path::new(path).file_name().expect("it is a file")
 }
 
 fn device(paths: &Paths) -> String {
@@ -425,7 +455,7 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
         remove(fs::remove_file(paths.bundle.join(name)))?;
     }
     let passwords = paths.bundle.join("passwords");
-    for name in ["new", "smbpasswd"] {
+    for name in ["new", "smbpasswd", "shares.conf"] {
         remove(fs::remove_file(passwords.join(name)))?;
     }
     let data = paths.bundle.join("data");
@@ -510,6 +540,27 @@ mod tests {
         assert_eq!(
             accounts_map(1 << 30, &users),
             "X-mount.idmap=u:2001:1073743825:1 u:2002:1073743826:1 g:2000:1073743824:1 g:2100:1073743924:1"
+        );
+    }
+
+    #[test]
+    fn shares_can_only_be_written_where_the_binding_can() {
+        let workload: Workload = serde_json::from_value(serde_json::json!({
+            "name": "files", "image": "ghcr.io/a/b:1",
+            "bind": [
+                { "dataset": "tank/a", "path": "/shares/a", "access": "rw" },
+                { "dataset": "tank/b", "path": "/shares/b" }
+            ],
+            "shares": [
+                { "name": "Photos 2026", "path": "/shares/a/photos" },
+                { "name": "b", "path": "/shares/b" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            shares(&workload),
+            "[Photos 2026]\n    path = /shares/a/photos\n    read only = no\n\
+             [b]\n    path = /shares/b\n    read only = yes\n"
         );
     }
 

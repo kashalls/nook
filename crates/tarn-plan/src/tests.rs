@@ -783,6 +783,35 @@ fn unclear_replacements_are_only_warned_about() {
 }
 
 #[test]
+fn the_plan_names_what_is_shared() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let digest = format!("sha256:{:064}", 1);
+    let p = h.plan(&format!(
+        "{CREATE}identity:
+  groups: [ {{ name: media, gid: 2000 }} ]
+  users: [ {{ name: media, uid: 2000, groups: [media] }} ]
+workloads:
+  - name: files
+    image: ghcr.io/a/b@{digest}
+    users: [media]
+    capabilities: [smb_passwords]
+    bind: [ {{ dataset: tank/media, path: /media }} ]
+    shares: [ {{ name: Films, path: /media/films }} ]
+"
+    ));
+    assert_eq!(p.steps.len(), 1);
+    assert!(
+        p.steps[0].to_string().ends_with(
+            "; may act as media; tank/media at /media ro; /media/films shared over SMB as \"Films\"; \
+             may read their SMB password hashes"
+        ),
+        "{}",
+        p.steps[0]
+    );
+}
+
+#[test]
 fn workloads_run_by_digest_and_keep_their_ids() {
     let h = Host::new();
     let (one, two) = (format!("sha256:{:064}", 1), format!("sha256:{:064}", 2));
