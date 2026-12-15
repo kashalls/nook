@@ -2,7 +2,8 @@
 # Run workloads with tarn-workload and its systemd units, on a ZFS pool made of
 # a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
 # cryptsetup-bin, iproute2, nftables, jq, setpriv, and the units, users and binary
-# installed as on a host.
+# installed as on a host. With SAMBA_IMAGE, what `docker save` wrote of the Samba
+# image, unpacked, it runs that too, and needs smbclient and openssl.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 
@@ -99,7 +100,7 @@ wait_for() {
 
 # No process of the unit may have any ID outside the container's range.
 check_processes() {
-  local cgroup pid name ns ids id seen=0
+  local cgroup pid name ns ids id seen=0 first=$((base + ${2:-0} * 65536))
   cgroup=/sys/fs/cgroup$(systemctl show -P ControlGroup "tarn-workload@$1.service")
   for pid in $(cat "$cgroup/cgroup.procs"); do
     # The container's short-lived commands can be gone by now.
@@ -107,7 +108,7 @@ check_processes() {
       ids=$(awk '/^(Uid|Gid|Groups):/ { $1 = ""; print }' "/proc/$pid/status"); } 2>/dev/null || continue
     echo "$name: IDs" $ids
     for id in $ids; do
-      ((id >= base && id < base + 65536)) || fail "$name has ID $id on the host"
+      ((id >= first && id < first + 65536)) || fail "$name has ID $id on the host"
     done
     [ "$ns" != "$host_ns" ] || fail "$name is in the host's user namespace"
     seen=$((seen + 1))
@@ -277,6 +278,9 @@ bob:staff" ]
   case $(cat /proc/self/status) in *"CapBnd:	00000000000000c2"*) ;; *) exit 1 ;; esac
   if as alice cat /run/tarn/smbpasswd; then exit 1; fi
   cat /run/tarn/smbpasswd
+  [ "$(cat /run/tarn/shares.conf)" = "[Team files]
+    path = /team
+    read only = no" ]
   as alice touch /shared/ready
   while ! grep -q "^bob:3002:" /run/tarn/smbpasswd; do sleep 1; done
   as bob touch /shared/reloaded
@@ -284,6 +288,7 @@ bob:staff" ]
 ')
 deploy users ghcr.io/test/users:1 "$d" '{
   "users": ["alice", "bob"], "capabilities": ["smb_passwords"],
+  "shares": [ { "name": "Team files", "path": "/team" } ],
   "bind": [ { "dataset": "tarnwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "tarnwl/team", "path": "/team", "access": "rw" }, { "dataset": "tarnwl/foreign", "path": "/foreign", "access": "rw" } ]
 }'
 jq 'del(.owner) | .accounts = [
@@ -352,6 +357,69 @@ wait_for "$work/pool/rw/done" web
 if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its port"; fi
 stop web
 if lan wget -qO- http://10.99.0.1:8080/page; then fail "its port still answers"; fi
+
+if [ -n "${SAMBA_IMAGE:-}" ]; then
+  echo "--- an SMB server"
+  mkdir -p /var/lib/tarn-fetch/samba
+  cp "$SAMBA_IMAGE"/blobs/sha256/* /var/lib/tarn-fetch/samba/
+  chown -R tarn-fetch: /var/lib/tarn-fetch/samba
+  zfs create tarnwl/smb
+  zfs create tarnwl/private
+  zfs create tarnwl/archive
+  echo old >"$work/pool/archive/old"
+  chown 3001:3100 "$work"/pool/{smb,private,archive}
+  chmod 2770 "$work/pool/smb"
+  chmod 700 "$work/pool/private"
+  nt_hash() { printf %s "$1" | iconv -t UTF-16LE | openssl dgst -provider legacy -provider default -md4 -r | cut -d' ' -f1; }
+  smb_passwords() {
+    jq -n --arg alice "$(nt_hash "$1")" --arg bob "$(nt_hash "$2")" \
+      '{ alice: { ntHash: $alice, setAt: 1700000000 }, bob: { ntHash: $bob, setAt: 1700000000 } }' >"$work/passwords"
+    install -m 600 "$work/passwords" /etc/tarn/passwords.json
+  }
+  smb() { ip netns exec tarntest-lan timeout 10 smbclient -U "$1" "//10.99.0.1/$2" -c "$3" 2>&1; }
+  smb_passwords 'alices password' 'bobs password'
+  deploy samba ghcr.io/test/samba:1 "$(jq -r '.manifests[0].digest' "$SAMBA_IMAGE/index.json")" '{
+    "users": ["alice", "bob"], "capabilities": ["net_bind_service", "smb_passwords"],
+    "bind": [
+      { "dataset": "tarnwl/smb", "path": "/shares/team", "access": "rw" },
+      { "dataset": "tarnwl/private", "path": "/shares/private", "access": "rw" },
+      { "dataset": "tarnwl/archive", "path": "/shares/archive" }
+    ],
+    "shares": [
+      { "name": "Team files", "path": "/shares/team" },
+      { "name": "Private", "path": "/shares/private" },
+      { "name": "Archive", "path": "/shares/archive" }
+    ],
+    "ports": [ { "host": 445, "container": 445 } ]
+  }' 8
+  jq -s '.[0] + { accounts: .[1].accounts } | del(.owner)' "$etc/samba.json" "$work/users.json" >"$work/samba.json"
+  cp "$work/samba.json" "$etc/samba.json"
+  systemctl start tarn-workload@samba.service || { logs samba; fail "it did not start"; }
+  for _ in $(seq 30); do
+    if smb 'alice%alices password' 'Team files' ls >/dev/null; then break; fi
+    sleep 1
+  done
+  head -c 5M /dev/urandom >"$work/sent"
+  smb 'alice%alices password' 'Team files' "mkdir album; put $work/sent album/photo" ||
+    { logs samba; fail "alice can't write"; }
+  smb 'bob%bobs password' 'Team files' "get album/photo $work/received; put $work/sent album/bobs" ||
+    { logs samba; fail "bob can't write in alice's folder"; }
+  cmp "$work/sent" "$work/received"
+  owners=$(stat -c '%u:%g %a' "$work"/pool/smb/{album,album/photo,album/bobs} | tr '\n' ' ')
+  [ "$owners" = "3001:3100 2770 3001:3100 660 3002:3100 660 " ] || fail "the files have the wrong owners: $owners"
+  smb 'alice%alices password' Private "put $work/sent diary" || { logs samba; fail "alice can't write in Private"; }
+  if smb 'bob%bobs password' Private "get diary $work/received"; then fail "bob can read alice's files"; fi
+  smb 'alice%alices password' Archive "get old $work/received" || { logs samba; fail "alice can't read in Archive"; }
+  if smb 'alice%alices password' Archive "put $work/sent no"; then fail "a read-only share can be written"; fi
+  if smb 'alice%wrong' 'Team files' ls; then fail "a wrong password works"; fi
+  check_processes samba 8
+  smb_passwords 'a new password' 'bobs password'
+  systemctl reload tarn-mount@samba.service
+  smb 'alice%a new password' 'Team files' ls || { logs samba; fail "the new password doesn't work"; }
+  if smb 'alice%alices password' 'Team files' ls; then fail "the old password still works"; fi
+  logs samba | tail -30
+  stop samba
+fi
 
 echo "--- a real download"
 rm -r /etc/systemd/system/tarn-fetch@.service.d

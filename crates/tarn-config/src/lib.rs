@@ -13,7 +13,7 @@ pub use image::{Digest, ImageError, Reference};
 pub use validate::{ValidationError, valid_account_name, valid_label, validate};
 pub use workload::{
     Account, Binding, Capability, Deployment, FileOwner, ID_BASE, PASSWORD_FILE, Password,
-    Passwords, Port, Protocol, WantedImage, Workload, WorkloadNetwork,
+    Passwords, Port, Protocol, SHARES_FILE, Share, WantedImage, Workload, WorkloadNetwork,
 };
 
 pub const VERSION: &str = "v1alpha1";

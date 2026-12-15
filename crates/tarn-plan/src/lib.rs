@@ -361,6 +361,9 @@ impl fmt::Display for Step {
                     };
                     write!(f, "; host port {}/{protocol} to {}", p.host, p.container)?;
                 }
+                for s in &w.shares {
+                    write!(f, "; {} shared over SMB as {:?}", s.path, s.name)?;
+                }
                 for c in &w.capabilities {
                     match c {
                         tarn_config::Capability::NetBindService => {

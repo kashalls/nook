@@ -194,6 +194,24 @@ tarnctl users                      # who the config names, and who has a passwor
 tarnctl user password alice        # --remove to take it away
 ```
 
+An SMB server lists its `shares`. Each has a name and a folder in one of the workload's bindings, and can be written to only where the binding can. Who may read or change a file is up to the owners and permission bits of the files.
+
+```yaml
+  - name: files
+    image: ghcr.io/example/samba:1        # not published yet; built from stagex/workloads/samba
+    users: [alice, bob]
+    capabilities: [net_bind_service, smb_passwords]
+    bind:
+      - { dataset: tank/media, path: /shares/media, access: rw }
+      - { dataset: tank/archive, path: /shares/archive }
+    shares:
+      - { name: Media, path: /shares/media }
+      - { name: Archive, path: /shares/archive }
+    ports: [ { host: 445, container: 445 } ]
+```
+
+The server finds them in `/run/tarn/shares.conf`, as sections of Samba's `smb.conf`.
+
 A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 
 ```sh
