@@ -225,7 +225,7 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 | M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset |
 | M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `tarnctl dashboard`; alert rules; log shipping | A pulled disk raises an event within a minute and shows in `tarnctl dashboard`; scrub results are visible as metrics; the host's logs and events reach a syslog endpoint over TLS |
 | M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
-| M4 | Pool create/replace/spare with plan approval; replication image | Disk replacement end to end through the API on real hardware |
+| M4 | Pool create/replace/spare with plan approval; drive bays: each disk's bay number, fault lights and `tarnctl disks locate`; replication image | Disk replacement end to end through the API on real hardware, with the failed disk's bay lit |
 | M5 | CSI driver, NVMe-oF image, UI | A Kubernetes cluster runs its PVCs from Tarn |
 
 ## Open questions
