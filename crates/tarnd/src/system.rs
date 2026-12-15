@@ -111,12 +111,21 @@ fn dns(root: &Path) -> Vec<String> {
     }
 }
 
+/// The kernel creates bond0, sit0 and the like whether or not anything uses them,
+/// so an interface without hardware counts only when it isn't down.
 fn interfaces(root: &Path) -> Vec<Interface> {
     let Ok(dir) = std::fs::read_dir(root.join("sys/class/net")) else {
         return Vec::new();
     };
     let mut out: Vec<Interface> = dir
         .flatten()
+        // bonding_masters is a plain file.
+        .filter(|e| e.path().is_dir())
+        .filter(|e| {
+            e.path().join("device").exists()
+                || std::fs::read_to_string(e.path().join("operstate"))
+                    .is_ok_and(|s| s.trim() != "down")
+        })
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n != "lo")
         .map(|name| {
@@ -250,13 +259,18 @@ mod tests {
         w("sys/class/net/enp1s0/speed", "1000\n");
         w("sys/class/net/enp1s0/statistics/rx_bytes", "1234\n");
         w("sys/class/net/enp1s0/statistics/tx_bytes", "99\n");
+        w("sys/class/net/enp2s0/device/vendor", "0x8086\n");
+        w("sys/class/net/enp2s0/operstate", "down\n");
+        w("sys/class/net/bond0/operstate", "down\n");
+        w("sys/class/net/bonding_masters", "bond0\n");
         w("etc/resolv.conf", "nameserver 127.0.0.53\n");
         w("run/systemd/resolve/resolv.conf", "nameserver 10.0.2.3\n");
         w("proc/uptime", "3600.25 100.0\n");
         let s = gather(root.path());
         assert_eq!(s.uptime_secs, 3600);
         assert_eq!(s.dns, ["10.0.2.3"]);
-        assert_eq!(s.interfaces.len(), 1);
+        let names: Vec<_> = s.interfaces.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["enp1s0", "enp2s0"]);
         let i = &s.interfaces[0];
         assert_eq!(
             (
