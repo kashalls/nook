@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::props::parse_size;
 use crate::validate::{Errs, valid_dataset_name, valid_label};
 use crate::{Access, Config, Digest, Group, Reference};
 
@@ -26,6 +27,10 @@ pub struct Workload {
     /// Added to the image's environment, replacing variables it also sets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// The most memory it may use, such as `2G`. One that needs more is
+    /// stopped and started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
     /// The only host storage the workload can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bind: Vec<Binding>,
@@ -152,6 +157,11 @@ impl Workload {
         self.capabilities.contains(&Capability::SmbPasswords)
     }
 
+    /// `memory` in bytes.
+    pub fn memory_limit(&self) -> Option<u64> {
+        parse_size(self.memory.as_ref()?).ok()
+    }
+
     /// The binding that a path in the container is in.
     pub fn binding_at(&self, path: &str) -> Option<&Binding> {
         self.bind.iter().find(|b| within(path, &b.path))
@@ -225,6 +235,9 @@ pub struct FileOwner {
     #[serde(default)]
     pub groups: Vec<u32>,
 }
+
+/// Less than this and the runtime itself may not start.
+const MIN_MEMORY: u64 = 16 << 20;
 
 /// Filled in by Tarn in every container.
 const OWN_PATHS: &[&str] = &["/dev", "/proc", "/sys", "/tmp"];
@@ -301,6 +314,13 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
             if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
                 e.push(format!("{p}.env"), format!("invalid variable {k:?}"));
             }
+        }
+        match w.memory.as_deref().map(parse_size) {
+            Some(Err(err)) => e.push(format!("{p}.memory"), err),
+            Some(Ok(n)) if n < MIN_MEMORY => {
+                e.push(format!("{p}.memory"), "must be at least 16M");
+            }
+            _ => {}
         }
         validate_bindings(cfg, w, &p, e);
         validate_shares(w, &p, e);
@@ -559,10 +579,15 @@ workloads:
       - { dataset: tank/x, path: / }
       - { dataset: tank/x, path: /x/y }
       - { dataset: tank/x, path: /tmpfiles }
-  - { name: d, image: "ghcr.io/a/b:1", user: alone }
+  - { name: d, image: "ghcr.io/a/b:1", user: alone, memory: lots }
+  - { name: e, image: "ghcr.io/a/b:1", memory: "512" }
+  - { name: f, image: "ghcr.io/a/b:1", memory: 1.5G }
 "#,
         );
+        assert!(!e.iter().any(|m| m.contains("workloads[7]")), "{e:#?}");
         for needle in [
+            "workloads[5].memory: \"lots\" is not a size",
+            "workloads[6].memory: must be at least 16M",
             "workloads[0].name",
             "workloads[0].image: \"alpine:3\" is not an image reference",
             "workloads[0].user: user \"nobody\"",

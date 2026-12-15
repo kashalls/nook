@@ -152,7 +152,7 @@ SMB, S3, replication, the web UI, metrics exporters beyond the host's own, and e
 
 ### Running them
 
-There is no container daemon. Each workload is a systemd service that starts `crun`, which sets the container up and then gets out of the way. The steps before it are services too, so each has only the rights it needs: downloading has the network but sees no disk or dataset, packing has neither, and mounting has root but reads nothing an image can shape except its description. systemd handles ordering, restarts, resource limits and logs, so workload logs reach the journal and log shipping like the host's own.
+There is no container daemon. Each workload is a systemd service that starts `crun`, which sets the container up and then gets out of the way. The steps before it are services too, so each has only the rights it needs: downloading has the network but sees no disk or dataset, packing has neither, and mounting has root but reads nothing an image can shape except its description. systemd handles ordering, restarts, memory limits and logs, so workload logs reach the journal and log shipping like the host's own.
 
 containerd and Podman do more than Tarn needs: building images, managing volumes and networks, and an API of their own, with root on the host. The cost of leaving them out is that fetching and storing images is our code.
 

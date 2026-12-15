@@ -822,7 +822,9 @@ fn workloads_run_by_digest_and_keep_their_ids() {
             "  - {{ name: app, image: \"ghcr.io/a/b:1{image}\", user: media, bind: [ {{ dataset: tank/media, path: /media }} ] }}\n"
         )
     };
-    let web = format!("  - {{ name: web, image: \"ghcr.io/a/web@{one}\", users: [media] }}\n");
+    let web = format!(
+        "  - {{ name: web, image: \"ghcr.io/a/web@{one}\", users: [media], memory: 2G }}\n"
+    );
     h.apply_approved(CREATE);
 
     let p = h.plan(&with(&app("")));
@@ -834,7 +836,9 @@ fn workloads_run_by_digest_and_keep_their_ids() {
         p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
         [
             format!("run workload app from ghcr.io/a/b:1 ({one}); tank/media at /media ro"),
-            format!("run workload web from ghcr.io/a/web@{one} ({one}); may act as media"),
+            format!(
+                "run workload web from ghcr.io/a/web@{one} ({one}); may act as media; at most 2G of memory"
+            ),
         ]
     );
     assert!(!p.needs_approval());

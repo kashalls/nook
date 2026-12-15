@@ -347,6 +347,9 @@ impl fmt::Display for Step {
                 if !w.users.is_empty() {
                     write!(f, "; may act as {}", w.users.join(", "))?;
                 }
+                if let Some(m) = &w.memory {
+                    write!(f, "; at most {m} of memory")?;
+                }
                 for b in &w.bind {
                     let access = match b.access {
                         tarn_config::Access::Ro => "ro",

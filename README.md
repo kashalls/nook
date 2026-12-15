@@ -78,7 +78,7 @@ Besides pool, device and disk health, the metrics cover scrubs: `tarn_pool_scrub
 
 Disk health comes from `smartctl`, read every five minutes in the background, without waking disks that are asleep. `tarn_disk_smart_available` says whether a disk could be read; for those that could, `tarn_disk_smart_passed`, `tarn_disk_temperature_celsius`, `tarn_disk_power_on_hours`, the raw counts of the ATA attributes that most often come before a failure (`tarn_disk_ata_attribute_raw`, ids 5, 187, 188, 197, 198 and 199), and for NVMe the critical warning, spare, endurance used and media errors. `tarnctl disks` and the dashboard show each disk's health and temperature. The event stream reports a disk failing its health check, new unreadable or reallocated sectors, an NVMe critical warning or new media errors, and a disk reaching 55°C (70°C for NVMe) or cooling back down.
 
-For workloads, `tarn_workload_info` has each one's image, digest and state, `tarn_workload_running` whether it is running, and `tarn_workload_restarts` how often it was started again after it stopped by itself. The event stream says once when a workload stops by itself, can't start or fails for good, and once when it has been running for a minute again. The dashboard and the console name the ones that aren't running.
+For workloads, `tarn_workload_info` has each one's image, digest and state, `tarn_workload_running` whether it is running, and `tarn_workload_restarts` how often it was started again after it stopped by itself. `tarn_workload_memory_bytes` is what it uses, page cache included. The event stream says once when a workload stops by itself, can't start or fails for good, and once when it has been running for a minute again. The dashboard and the console name the ones that aren't running.
 
 A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
 
@@ -213,6 +213,8 @@ An SMB server lists its `shares`. Each has a name and a folder in one of the wor
 ```
 
 The server finds them in `/run/tarn/shares.conf`, as sections of Samba's `smb.conf`.
+
+`memory: 2G` on a workload is the most memory it may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit a workload can use whatever is free, but if the host runs out, containers are stopped before Tarn's own services.
 
 A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 

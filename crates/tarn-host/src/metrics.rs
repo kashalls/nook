@@ -394,6 +394,16 @@ pub fn render(
     }
 
     o.help(
+        "tarn_workload_memory_bytes",
+        "Memory the workload uses, its page cache included.",
+    );
+    for w in workloads {
+        if let Some(n) = w.status.memory {
+            o.sample("tarn_workload_memory_bytes", &[("workload", &w.name)], n);
+        }
+    }
+
+    o.help(
         "tarn_collector_error",
         "1 if collecting from this source failed on this scrape.",
     );
@@ -550,6 +560,7 @@ mod tests {
                 state,
                 since: None,
                 restarts,
+                memory: (state == State::Running).then_some(4096),
             },
         };
         let all = [
@@ -562,6 +573,7 @@ mod tests {
             "tarn_workload_running{workload=\"web\"} 1",
             "tarn_workload_running{workload=\"files\"} 0",
             "tarn_workload_restarts{workload=\"files\"} 3",
+            "tarn_workload_memory_bytes{workload=\"web\"} 4096",
             "tarn_collector_error{source=\"workloads\"} 0",
         ] {
             assert!(m.contains(line), "missing {line}\n{m}");

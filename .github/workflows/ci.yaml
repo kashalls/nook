@@ -236,6 +236,7 @@ jobs:
             - name: pause
               image: registry.k8s.io/pause:3.10
               user: media
+              memory: 64M
               bind: [ { dataset: tarnci/media, path: /media } ]
           EOF
           $tarnctl plan -f workload.yaml | tee plan
@@ -243,6 +244,9 @@ jobs:
           $tarnctl apply -f workload.yaml
           state running
           test "$(ps -o uid= -C pause)" -ge 1073741824
+          pid=$(pgrep -x pause)
+          test "$(cat "/sys/fs/cgroup$(cut -d: -f3 "/proc/$pid/cgroup")/memory.max")" = 67108864
+          test "$(cat "/proc/$pid/oom_score_adj")" = 500
           $tarnctl plan -f workload.yaml | grep 'No changes'
           $tarnctl workload logs pause | tee log
           grep 'packing registry.k8s.io/pause:3.10' log
@@ -265,10 +269,12 @@ jobs:
           grep '^tarn_workload' metrics
           grep -qx 'tarn_workload_running{workload="pause"} 1' metrics
           grep -qx 'tarn_workload_restarts{workload="pause"} 1' metrics
+          grep -qE '^tarn_workload_memory_bytes\{workload="pause"\} [1-9]' metrics
           $tarnctl apply -f import.yaml
           $tarnctl workloads | grep 'no workloads'
           test -z "$(pgrep -x pause)"
           sudo test ! -e /var/lib/tarn-images/pause
+          test "$(systemctl show -P MemoryMax tarn-workload@pause.service)" = infinity
           findmnt -n /tarnci/media
       - name: The tarn user can't change anything without a signature
         run: |

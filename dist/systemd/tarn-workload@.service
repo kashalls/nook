@@ -12,6 +12,8 @@ Restart=always
 RestartSec=10
 # crun passes the signal on to the container.
 KillMode=mixed
+# If the host runs out of memory, a container goes before the host's services.
+OOMScoreAdjust=500
 
 # `run` starts as root with only the right to change IDs, and gives that up
 # for the workload's own IDs before it starts crun.
