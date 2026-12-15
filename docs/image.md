@@ -170,13 +170,12 @@ It runs as `tarn` and gets only the server certificate, not its key. The kernel 
 - **Pre-releases:** a tag `vX.Y.0-alpha.N`, `-beta.N` or `-rc.N` is published as a GitHub pre-release. Hosts update from the latest release, which is never a pre-release, so only a host installed from a pre-release's disk image runs it.
 - **Image versions:** sysupdate and systemd-boot order versions with systemd's rules, where `0.3.0-rc.1` sorts above `0.3.0`: only a `~` segment sorts lower, and GitHub renames `~` in release files to `.`. A word segment sorts below a number, so `image/image-version.sh` spells a pre-release of `X.Y.0` as `X.Y.<label>.N`: `v0.3.0-rc.1` builds image `0.3.rc.1`, which sorts above `0.2.*` and below `0.3.0`, and `alpha` < `beta` < `rc`. Its hosts are offered `0.3.0` when it is out. A pre-release of a patch version has no such spelling, so the release job refuses it. On a pre-release host, `tarnctl version` shows the image version next to the client's `0.3.0-rc.1`, and partitions and UKIs carry it too.
 - Release files are named `tarn-os_<v>…`. Releases up to v0.2.0, built on Debian, named them `tarn_<v>…`, and their hosts' transfer definitions match only that, so they are never offered a StageX release: they reinstall. On a host, partitions and UKIs keep their `tarn_<v>` names.
-- systemd's download code tells curl to follow redirects, over HTTP and HTTPS only, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
+- systemd's download code tells curl to follow redirects, over HTTP and HTTPS only, so GitHub's release-asset redirects work. It checks the server against StageX's `core-ca-certificates`, which `/etc/ssl` links to in `/usr`, so an update refreshes it. The boot test checks GitHub's latest release for an update.
 - x86_64 only: StageX builds amd64 only.
 
 ## Still to do
 
 - **Secure Boot on.** Every build is signed and boots with Secure Boot off. A user who wants it trusts our key in their firmware and turns it on, but no test boots that way yet.
-- **The first signed release**, which needs the three release keys in the `release` environment.
 
 ## Sources
 

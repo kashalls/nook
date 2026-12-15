@@ -10,6 +10,7 @@ target "_stagex" {
     "stagex/core-bsd-compat-headers" = "docker-image://docker.io/stagex/core-bsd-compat-headers:sx2026.11.1@sha256:043771a3cc3166b3d5dd314c2be70fdc42ba1aef3cd25978e12595775c5aa987"
     "stagex/core-busybox" = "docker-image://docker.io/stagex/core-busybox:sx2026.11.1@sha256:a094d1b5ad06943713e75849248d7f89546d15a3e74f42ec5b8f02375fd3706d"
     "stagex/core-bzip2" = "docker-image://docker.io/stagex/core-bzip2:sx2026.11.1@sha256:1df075d43e93b8ac2a26f0af6f6cb4e1a83bf042041578b8aad10de19692083a"
+    "stagex/core-ca-certificates" = "docker-image://docker.io/stagex/core-ca-certificates:sx2026.11.1@sha256:2e5d0da04413dfbc739f3009fe6616e90e733c463f8495ce6997b02c0832735c"
     "stagex/core-coreutils" = "docker-image://docker.io/stagex/core-coreutils:sx2026.11.1@sha256:4941d68c446516fbe639dc711d6aad2c662f3899abf56aa5a936764f79da4d1f"
     "stagex/core-curl" = "docker-image://docker.io/stagex/core-curl:sx2026.11.1@sha256:937996bec550ef05ddb573fbcd36843e45eff2206505b23f41d8eac879c8c0f8"
     "stagex/core-filesystem" = "docker-image://docker.io/stagex/core-filesystem:sx2026.11.1@sha256:da28831927652291b0fa573092fd41c8c96ca181ea224df7bff40e1833c3db13"

@@ -54,6 +54,8 @@ if [ -n "$missing" ]; then
     echo "$missing" >&2
     exit 1
 fi
+# Where libcurl looks for the CAs that sysupdate checks the update server against.
+test -s /etc/ssl/certs/ca-certificates.crt
 # systemd loads libseccomp only when a unit asks for a filter, and without it
 # skips every SystemCallFilter=.
 test -e /usr/lib/libseccomp.so.2
