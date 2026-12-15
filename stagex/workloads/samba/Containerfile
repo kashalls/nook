@@ -1,0 +1,41 @@
+# A file server for SMB, to run as a workload: no shell, no tools, only smbd,
+# its RPC helpers and the libraries they load. It expects
+#   /etc/passwd, /etc/group   the users who may log in
+#   /run/tarn/smbpasswd       their passwords' NT hashes
+#   /run/tarn/shares.conf     the shares, as sections of smb.conf
+# and runs as root with CAP_SETUID and CAP_SETGID, to act as whoever logged in,
+# and CAP_DAC_OVERRIDE, to leave a folder that only they can enter.
+FROM stagex/pallet-clang-gnu-busybox AS collect
+COPY --from=stagex/core-acl . /
+COPY --from=stagex/core-attr . /
+COPY --from=stagex/core-gmp . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-libcap . /
+COPY --from=stagex/user-libtasn1 . /
+COPY --from=stagex/user-nettle . /
+COPY --from=tarn/gnutls . /
+COPY --from=tarn/samba . /
+RUN --network=none <<-EOF
+	set -eu
+	programs="/usr/sbin/smbd /usr/lib/samba/samba-dcerpcd /usr/lib/samba/rpcd_classic /usr/lib/samba/rpcd_lsad /usr/lib/samba/rpcd_winreg"
+	for program in $programs; do
+		echo "$program"
+		ldd "$program" >/tmp/libraries
+		if grep '^Error\|not found' /tmp/libraries; then exit 1; fi
+		grep -o '/[^ ]*' /tmp/libraries
+	done | sort -u >/tmp/files
+	while read -r file; do
+		dir=$(cd "$(dirname "$file")" && pwd -P)
+		mkdir -p "/rootfs$dir"
+		cp -L "$file" "/rootfs$dir/"
+		strip --strip-unneeded "/rootfs$dir/$(basename "$file")"
+	done </tmp/files
+	find /rootfs -type f -exec ls -l {} +
+EOF
+FROM stagex/core-filesystem
+COPY --from=collect /rootfs/ /
+COPY etc/ /etc/
+USER 0:0
+EXPOSE 445
+# smbd itself logs to stdout, but the programs it starts only log to files.
+ENTRYPOINT ["/usr/sbin/smbd", "--foreground", "--no-process-group", "--debug-stdout", "--log-basename=/tmp"]

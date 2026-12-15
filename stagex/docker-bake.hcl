@@ -127,6 +127,30 @@ target "crun" {
   context  = "stagex/packages/crun"
 }
 
+target "gnutls" {
+  inherits = ["_package"]
+  context  = "stagex/packages/gnutls"
+}
+
+target "samba" {
+  inherits = ["_package"]
+  context  = "stagex/packages/samba"
+  contexts = {
+    "tarn/gnutls" = "target:gnutls"
+  }
+}
+
+# The container image of the SMB workload, not part of the OS.
+target "samba-image" {
+  inherits = ["_package"]
+  context  = "stagex/workloads/samba"
+  contexts = {
+    "tarn/gnutls" = "target:gnutls"
+    "tarn/samba"  = "target:samba"
+  }
+  tags = ["tarn/samba"]
+}
+
 target "binaries" {
   context    = "."
   dockerfile = "stagex/tarn.Containerfile"

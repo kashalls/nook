@@ -2,6 +2,8 @@
 # StageX release: sx2026.11.1
 target "_stagex" {
   contexts = {
+    "stagex/core-acl" = "docker-image://docker.io/stagex/core-acl:sx2026.11.1@sha256:391bb96f0b9cdcf1b8b31c3a47f53f47a71b1e617b70e72cd301c152a15c6a12"
+    "stagex/core-attr" = "docker-image://docker.io/stagex/core-attr:sx2026.11.1@sha256:0bc3969c19f015f6408b7b952abca973f745e066120554f77038ea3d52f6d061"
     "stagex/core-autoconf" = "docker-image://docker.io/stagex/core-autoconf:sx2026.11.1@sha256:43fa8b77a607e1075563f588d2a1fa99a1bb9e48500aa2867f9e4291b6fbf1ed"
     "stagex/core-automake" = "docker-image://docker.io/stagex/core-automake:sx2026.11.1@sha256:b9e35210210569c027348a4e3bf343b2e666961cb01097ceac97e24714749477"
     "stagex/core-bash" = "docker-image://docker.io/stagex/core-bash:sx2026.11.1@sha256:f1e9107e8b2ce20c33dc47bf335d345bd337c51298efc7ca0e7805c3b8845bab"
@@ -56,7 +58,9 @@ target "_stagex" {
     "stagex/user-libmnl" = "docker-image://docker.io/stagex/user-libmnl:sx2026.11.1@sha256:8f5b1dc6ac5eb65f22fdce9ad49c8130d506d9fa5eee808cd73573b64e0842a2"
     "stagex/user-libnftnl" = "docker-image://docker.io/stagex/user-libnftnl:sx2026.11.1@sha256:473bdd9a88df71a9d64f8427c0545187299827431488400b95678704594e7b64"
     "stagex/user-libseccomp" = "docker-image://docker.io/stagex/user-libseccomp:sx2026.11.1@sha256:9982f7c17f9e2fc2ce8730428d5dad091efcffcfaeaecaeec406df68a7d8b881"
+    "stagex/user-libtasn1" = "docker-image://docker.io/stagex/user-libtasn1:sx2026.11.1@sha256:62db2732a275023fe333e693b1fc5ebd397b3a4d12df7dcb109975fc26e02fa9"
     "stagex/user-mtools" = "docker-image://docker.io/stagex/user-mtools:sx2026.11.1@sha256:c06ce125dd2140fc65d5417fcb193eb553199688c400b624711975a5852e76a2"
+    "stagex/user-nettle" = "docker-image://docker.io/stagex/user-nettle:sx2026.11.1@sha256:e00d904fcf9059b61e2d27998417721aba67d2255b959d80584b123416d68c5a"
     "stagex/user-nftables" = "docker-image://docker.io/stagex/user-nftables:sx2026.11.1@sha256:d1d401c7beed742b99aa57c78e31b62db723396e98a6b0b3d7eb1ae8f16c0d86"
     "stagex/user-npth" = "docker-image://docker.io/stagex/user-npth:sx2026.11.1@sha256:a2f5efcd73765c4d6edea65145e7b977d37c533a5d1d2832f8810bc2f5f3a174"
     "stagex/user-py-elftools" = "docker-image://docker.io/stagex/user-py-elftools:sx2026.11.1@sha256:52b0327a6482cd36bf0652874422803abb428668c165e79c4d3a1286b182d2bd"
