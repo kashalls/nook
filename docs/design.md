@@ -129,13 +129,13 @@ workloads:
       - dataset: tank/apps/jellyfin     # created on demand under tank/apps
         path: /config
         access: rw
+        snapshotBeforeUpdate: true
         properties: { recordsize: 16K }
       - dataset: tank/media
         path: /media
         access: ro
     devices: [gpu.render]
     ports: [{ host: 8096, container: 8096 }]
-    update: { snapshotBefore: true }
 ```
 
 ## Containers
@@ -194,7 +194,7 @@ GPU drivers and their firmware aren't in the base image. `gpu.render` will need 
 
 What bindings enable:
 
-- **Snapshot before update:** with `snapshotBefore`, the supervisor snapshots every rw dataset the workload owns, pulls the new image, starts it, and on `tarnctl rollback workload jellyfin` restores both the previous image digest and the snapshot.
+- **Snapshot before update:** a binding with `snapshotBeforeUpdate` has its dataset snapshotted while the workload is stopped, before the new image starts. It is set per binding because rolling back a dataset others write to would undo their changes too. Then `tarnctl rollback workload jellyfin` will restore both the previous image digest and the snapshot.
 - **Per-app backup:** replicating a workload means its owned datasets plus its spec, so it can be restored as a unit on another Tarn host.
 - **Teardown:** deleting a workload never deletes its datasets. They become orphaned and are reported until explicitly removed.
 
@@ -226,7 +226,7 @@ This is the part that decides whether anyone trusts it with their data.
 
 - A/B: the new image is written to the inactive slot and booted once on trial. If the API doesn't report healthy, with all configured pools imported, within a timeout, the bootloader returns to the old slot.
 - Before staging, `storaged` checks that the new image's ZFS can read every feature enabled on every pool. If not, the update is refused.
-- Workload images update independently of the host, with optional snapshot-before-update.
+- Workload images update independently of the host, with optional snapshots before an update.
 
 ## Recovery
 

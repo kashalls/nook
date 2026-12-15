@@ -1,7 +1,7 @@
 //! The host's name, network settings, snapshot policies, log destinations and
 //! NFS exports, as files Tarn owns under /etc.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +44,10 @@ pub trait System: Send + Sync {
     /// Start a workload, or restart it if it runs, without waiting for its
     /// image to download.
     fn deploy_workload(&self, to: &Deployment) -> io::Result<()>;
+    /// Stop a workload until the next start, and wait until it has.
+    fn stop_workload(&self, name: &str) -> io::Result<()>;
+    /// Start a stopped workload as it was, without waiting for it.
+    fn start_workload(&self, name: &str) -> io::Result<()>;
     /// Stop a workload for good and delete its image.
     fn remove_workload(&self, name: &str) -> io::Result<()>;
     /// Users' passwords for SMB, which no config or plan shows.
@@ -463,6 +467,18 @@ impl System for LocalSystem {
         systemctl(&["restart", "--no-block", &unit])
     }
 
+    fn stop_workload(&self, name: &str) -> io::Result<()> {
+        stop_steps(name)
+    }
+
+    fn start_workload(&self, name: &str) -> io::Result<()> {
+        systemctl(&[
+            "start",
+            "--no-block",
+            &format!("tarn-workload@{name}.service"),
+        ])
+    }
+
     fn passwords(&self) -> io::Result<Passwords> {
         match fs::read_to_string(self.root.join(PASSWORDS)) {
             Ok(json) => serde_json::from_str(&json)
@@ -542,6 +558,8 @@ struct FakeState {
     nfs: Vec<NfsExport>,
     workloads: Vec<Deployment>,
     passwords: Passwords,
+    /// Names of workloads that aren't running.
+    stopped: BTreeSet<String>,
     /// Directories whose owner changed, by path; any other is root's, 0755.
     owners: BTreeMap<String, (u32, u32, u32)>,
 }
@@ -554,6 +572,10 @@ impl FakeSystem {
                 ..FakeState::default()
             }),
         }
+    }
+
+    pub fn runs(&self, workload: &str) -> bool {
+        !self.lock().stopped.contains(workload)
     }
 
     pub fn restarts(&self) -> usize {
@@ -640,6 +662,17 @@ impl System for FakeSystem {
         let mut st = self.lock();
         st.workloads.retain(|d| d.workload.name != to.workload.name);
         st.workloads.push(to.clone());
+        st.stopped.remove(&to.workload.name);
+        Ok(())
+    }
+
+    fn stop_workload(&self, name: &str) -> io::Result<()> {
+        self.lock().stopped.insert(name.into());
+        Ok(())
+    }
+
+    fn start_workload(&self, name: &str) -> io::Result<()> {
+        self.lock().stopped.remove(name);
         Ok(())
     }
 

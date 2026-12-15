@@ -1,10 +1,11 @@
 //! Automatic snapshots: each kind is taken once a period, in UTC, and the
 //! oldest are destroyed past the number to keep. Only snapshots named
-//! `tarn-<kind>-<time>` are ever destroyed.
+//! `tarn-<kind>-<time>` are ever destroyed here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarn_config::Keep;
+use tarn_plan::time::{DAY, civil, stamp};
 use tarn_plan::{LocalSystem, System};
 use tarn_zfs::Zfs;
 
@@ -97,8 +98,6 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
     out
 }
 
-const DAY: u64 = 86_400;
-
 /// When the period of `kind` that contains `now` began. Weeks start on Monday.
 fn period_start(kind: &str, now: u64) -> u64 {
     let day = now / DAY;
@@ -109,33 +108,6 @@ fn period_start(kind: &str, now: u64) -> u64 {
         "weekly" => (day - (day + 3) % 7) * DAY,
         _ => (day - (u64::from(civil(day).2) - 1)) * DAY,
     }
-}
-
-/// `now` as `20261213T053015Z`.
-fn stamp(now: u64) -> String {
-    let (y, m, d) = civil(now / DAY);
-    let s = now % DAY;
-    format!(
-        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    )
-}
-
-/// The Gregorian date of a day counted from 1970-01-01, by Howard Hinnant's
-/// `civil_from_days`.
-fn civil(day: u64) -> (u64, u32, u32) {
-    let z = day + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + u64::from(m <= 2);
-    (y, m as u32, d as u32)
 }
 
 #[cfg(test)]
@@ -155,8 +127,6 @@ mod tests {
         assert_eq!(period_start("daily", NOW), 1_797_120_000);
         assert_eq!(period_start("weekly", NOW), 1_796_601_600, "Monday the 7th");
         assert_eq!(period_start("monthly", NOW), 1_796_083_200);
-        assert_eq!(stamp(NOW), "20261213T053015Z");
-        assert_eq!(stamp(1_709_251_199), "20240229T235959Z");
     }
 
     fn host() -> FakeZfs {

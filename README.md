@@ -216,7 +216,11 @@ The server finds them in `/run/tarn/shares.conf`, as sections of Samba's `smb.co
 
 `memory: 2G` on a workload is the most memory it may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit a workload can use whatever is free, but if the host runs out, containers are stopped before Tarn's own services.
 
-A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
+A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload.
+
+With `snapshotBeforeUpdate: true` on a binding, each update first stops the workload and snapshots that dataset, as `<dataset>@tarn-update-<workload>-<time>`, so there is a way back when a new version converts its data and then doesn't work. If the snapshot fails, the old version is started again. The newest three are kept. Use it for an app's own data rather than for a dataset others write to. Tarn can't roll back to one yet.
+
+Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 
 ```sh
 tarnctl workloads                  # what each is doing
@@ -232,7 +236,7 @@ A dataset's `owner` sets the uid, gid and, if `mode` is given, the permission bi
 
 NFS exports go to `/etc/exports.d/tarn.exports`, with each dataset at its ZFS mountpoint, and the kernel NFS server starts, reloads or stops to match. An export only takes effect while its dataset is mounted (`mp`), so an unmounted dataset is never exported as the empty directory beneath it. Every export is `sync` and `sec=sys`; `squash` is `root` (the default), `none` or `all`, and `insecure: true` accepts clients on ports above 1024, as macOS sends from.
 
-Snapshot policies go to `/etc/tarn/snapshots.json`, which `tarn-helper` checks every minute. It takes each kind it keeps once a period, in UTC, as `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`, and destroys the oldest of that kind past the count. It never destroys any other snapshot. Keeping fewer of a kind needs approval, since it destroys the oldest. A kind left out, or a dataset dropped from every policy, stops being snapshotted, and the snapshots it already has stay. Snapshots are per dataset, not recursive.
+Snapshot policies go to `/etc/tarn/snapshots.json`, which `tarn-helper` checks every minute. It takes each kind it keeps once a period, in UTC, as `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`, and destroys the oldest of that kind past the count. It destroys no others. Keeping fewer of a kind needs approval, since it destroys the oldest. A kind left out, or a dataset dropped from every policy, stops being snapshotted, and the snapshots it already has stay. Snapshots are per dataset, not recursive.
 
 The hostname goes to `/etc/hostname` and the kernel. Each interface becomes a systemd-networkd file, `/etc/systemd/network/10-tarn-NN.network`, and networkd restarts when any of them change; interfaces dropped from the config lose their files. Both take effect without a reboot, and like every change they need a signed approval. A host renamed this way takes approvals for its new name.
 
