@@ -296,7 +296,7 @@ impl<'a> Planner<'a> {
         }
         if let Some(found) = obs.importable.iter().find(|p| p.name == pool.name) {
             self.blockers.push(format!(
-                "an exported pool named {} (guid {}) is on attached disks; import it instead of creating a new one",
+                "a pool named {} already exists on the attached disks; to bring it back instead of creating a new one, set mode: import and guid: \"{}\"",
                 pool.name, found.guid
             ));
             return;

@@ -191,6 +191,8 @@ storage:
     );
     let pools = h.zfs.pools().unwrap();
     assert!(pools.iter().any(|x| x.name == pool && x.read_only));
+    let root = h.zfs.properties(&pool, &["mounted".into()]).unwrap();
+    assert_eq!(root["mounted"].value, "yes", "imported pools are mounted");
     assert!(h.plan(&import).steps.is_empty());
     assert!(
         h.plan(&import)

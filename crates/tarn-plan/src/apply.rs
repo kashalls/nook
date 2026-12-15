@@ -109,8 +109,16 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             }))
         }
         Step::ImportPool {
-            guid, read_only, ..
-        } => z(zfs.import(*guid, *read_only)),
+            pool,
+            guid,
+            read_only,
+        } => {
+            z(zfs.import(*guid, *read_only))?;
+            let mounted = z(zfs.mount(pool));
+            // An export removes empty mount points, and a read-only pool can't
+            // have them back, so its datasets mount as far as they can.
+            if *read_only { Ok(()) } else { mounted }
+        }
         Step::AddSpare { pool, device, disk } => {
             same_disk(inv, device, disk)?;
             z(zfs.add_spare(pool, device))

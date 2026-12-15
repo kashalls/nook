@@ -226,6 +226,12 @@ impl Zfs for FakeZfs {
         Ok(())
     }
 
+    fn mount(&self, pool: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("mount {pool}"))?;
+        imported(&mut st, pool).map(drop)
+    }
+
     fn create_pool(&self, req: &CreatePool) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("create_pool {}", req.name))?;
