@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::digest::Hashing;
 use crate::{Digest, Error, Http, Reference, Response, Result};
@@ -50,7 +50,7 @@ struct Manifest {
 }
 
 /// What the image says about running it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Config {
     pub user: String,
@@ -149,6 +149,92 @@ fn query_value(s: &str) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Document {
+    Manifest,
+    Config,
+}
+
+/// The image `name` with `digest`, from a directory [`Client::fetch`] filled.
+/// Nothing there is trusted: every document is checked again, and layers are
+/// when they are packed.
+pub fn stored(name: &Reference, architecture: &str, digest: &Digest, dir: &Path) -> Result<Image> {
+    read_image(name, architecture, digest, &|_, d, limit| {
+        let path = dir.join(d.hex());
+        let what = path.display().to_string();
+        read_limited(fs::File::open(&path).map_err(io_err(&what))?, limit, &what)
+    })
+}
+
+/// Reads a document of at most so many bytes.
+type Load<'a> = &'a dyn Fn(Document, &Digest, u64) -> Result<Vec<u8>>;
+
+/// Follow `digest` to the image for `architecture` and its config.
+fn read_image(name: &Reference, architecture: &str, digest: &Digest, load: Load) -> Result<Image> {
+    let manifest = |digest: &Digest| {
+        let what = format!("the manifest of {name}");
+        let body = load(Document::Manifest, digest, MAX_JSON)?;
+        check(&what, digest, &Digest::of(&body))?;
+        json::<Manifest>(&what, &body)
+    };
+    let mut digest = digest.clone();
+    let mut m = manifest(&digest)?;
+    if !m.manifests.is_empty() {
+        if m.config.is_some() {
+            return Err(Error::Invalid(format!(
+                "{name} is both an index and an image"
+            )));
+        }
+        let d = m
+            .manifests
+            .iter()
+            .find(|d| {
+                d.platform
+                    .as_ref()
+                    .is_some_and(|p| p.os == "linux" && p.architecture == architecture)
+            })
+            .ok_or_else(|| {
+                Error::Invalid(format!("{name} has no image for linux/{architecture}"))
+            })?;
+        digest = d.digest.clone();
+        m = manifest(&digest)?;
+    }
+    let config = m
+        .config
+        .ok_or_else(|| Error::Invalid(format!("{name} is not an image")))?;
+    if m.layers.len() > MAX_LAYERS {
+        return Err(Error::TooBig(
+            "the number of layers".into(),
+            MAX_LAYERS as u64,
+        ));
+    }
+    let what = format!("the config of {name}");
+    if config.size > MAX_JSON {
+        return Err(Error::TooBig(what, MAX_JSON));
+    }
+    let body = load(Document::Config, &config.digest, config.size)?;
+    check(&what, &config.digest, &Digest::of(&body))?;
+    let c: ImageConfig = json(&what, &body)?;
+    if c.os != "linux" || c.architecture != architecture {
+        return Err(Error::Invalid(format!(
+            "{name} is for {}/{}, not linux/{architecture}",
+            c.os, c.architecture
+        )));
+    }
+    if c.rootfs.diff_ids.len() != m.layers.len() {
+        return Err(Error::Invalid(format!(
+            "{what} lists {} layers, but the image has {}",
+            c.rootfs.diff_ids.len(),
+            m.layers.len()
+        )));
+    }
+    Ok(Image {
+        manifest: digest,
+        config: c.config.unwrap_or_default(),
+        layers: m.layers.into_iter().zip(c.rootfs.diff_ids).collect(),
+    })
+}
+
 impl<'a> Client<'a> {
     /// Pull `image` for Linux on `architecture`, in OCI's spelling: `amd64`.
     pub fn new(http: &'a dyn Http, image: Reference, architecture: &'a str) -> Self {
@@ -222,15 +308,11 @@ impl<'a> Client<'a> {
         Ok(res)
     }
 
-    fn manifest(&self, id: &str, want: Option<&Digest>) -> Result<(Digest, Manifest)> {
+    fn manifest(&self, id: &str) -> Result<Vec<u8>> {
         let accept = [OCI_INDEX, DOCKER_LIST, OCI_MANIFEST, DOCKER_MANIFEST].join(", ");
         let res = self.get(&self.url("manifests", id), &accept)?;
         let what = format!("the manifest of {}", self.image);
         let body = read_limited(res.body, MAX_JSON, &what)?;
-        let digest = Digest::of(&body);
-        if let Some(want) = want {
-            check(&what, want, &digest)?;
-        }
         let m: Manifest = json(&what, &body)?;
         // The type is part of what the digest covers, where the header isn't.
         if let Some(t) = &m.media_type
@@ -247,89 +329,60 @@ impl<'a> Client<'a> {
                 res.content_type
             )));
         }
-        Ok((digest, m))
+        Ok(body)
     }
 
     /// The digest the reference stands for now. A tag can move; a digest can't.
     pub fn resolve(&self) -> Result<Digest> {
         match (&self.image.digest, &self.image.tag) {
             (Some(d), _) => Ok(d.clone()),
-            (None, Some(t)) => Ok(self.manifest(t, None)?.0),
+            (None, Some(t)) => Ok(Digest::of(&self.manifest(t)?)),
             (None, None) => unreachable!("a reference has a tag or a digest"),
         }
     }
 
     /// Read the manifest and config of the image with `digest`.
     pub fn image(&self, digest: &Digest) -> Result<Image> {
-        let (mut digest, mut m) = self.manifest(&digest.to_string(), Some(digest))?;
-        if !m.manifests.is_empty() {
-            if m.config.is_some() {
-                return Err(Error::Invalid(format!(
-                    "{} is both an index and an image",
-                    self.image
-                )));
-            }
-            let d = m
-                .manifests
-                .iter()
-                .find(|d| {
-                    d.platform
-                        .as_ref()
-                        .is_some_and(|p| p.os == "linux" && p.architecture == self.architecture)
-                })
-                .ok_or_else(|| {
-                    Error::Invalid(format!(
-                        "{} has no image for linux/{}",
-                        self.image, self.architecture
-                    ))
-                })?;
-            (digest, m) = self.manifest(&d.digest.to_string(), Some(&d.digest))?;
-        }
-        let config = m
-            .config
-            .ok_or_else(|| Error::Invalid(format!("{} is not an image", self.image)))?;
-        if m.layers.len() > MAX_LAYERS {
-            return Err(Error::TooBig(
-                "the number of layers".into(),
-                MAX_LAYERS as u64,
-            ));
-        }
-        let what = format!("the config of {}", self.image);
-        if config.size > MAX_JSON {
-            return Err(Error::TooBig(what, MAX_JSON));
-        }
-        let res = self.get(&self.url("blobs", &config.digest.to_string()), "*/*")?;
-        let body = read_limited(res.body, config.size, &what)?;
-        check(&what, &config.digest, &Digest::of(&body))?;
-        let c: ImageConfig = json(&what, &body)?;
-        if c.os != "linux" || c.architecture != self.architecture {
-            return Err(Error::Invalid(format!(
-                "{} is for {}/{}, not linux/{}",
-                self.image, c.os, c.architecture, self.architecture
-            )));
-        }
-        if c.rootfs.diff_ids.len() != m.layers.len() {
-            return Err(Error::Invalid(format!(
-                "{what} lists {} layers, but the image has {}",
-                c.rootfs.diff_ids.len(),
-                m.layers.len()
-            )));
-        }
-        Ok(Image {
-            manifest: digest,
-            config: c.config.unwrap_or_default(),
-            layers: m.layers.into_iter().zip(c.rootfs.diff_ids).collect(),
+        read_image(&self.image, self.architecture, digest, &|kind, d, limit| {
+            self.document(kind, d, limit)
         })
+    }
+
+    fn document(&self, kind: Document, digest: &Digest, limit: u64) -> Result<Vec<u8>> {
+        match kind {
+            Document::Manifest => self.manifest(&digest.to_string()),
+            Document::Config => {
+                let res = self.get(&self.url("blobs", &digest.to_string()), "*/*")?;
+                read_limited(res.body, limit, &format!("the config of {}", self.image))
+            }
+        }
+    }
+
+    /// Download all of the image with `digest` to `dir`, for [`stored`] to read.
+    pub fn fetch(&self, digest: &Digest, dir: &Path) -> Result<()> {
+        let image = read_image(&self.image, self.architecture, digest, &|kind, d, limit| {
+            let body = self.document(kind, d, limit)?;
+            let path = dir.join(d.hex());
+            fs::write(&path, &body).map_err(io_err(&path.display().to_string()))?;
+            Ok(body)
+        })?;
+        image
+            .layers
+            .iter()
+            .try_for_each(|(blob, _)| self.download(blob, dir))
     }
 
     /// Download `blob` to `dir`, named by its digest, unless it is there. A file
     /// gets that name only once it is complete and matches.
     pub fn download(&self, blob: &Descriptor, dir: &Path) -> Result<()> {
         let path = dir.join(blob.digest.hex());
-        if path.exists() {
-            return Ok(());
-        }
         let what = format!("blob {}", blob.digest);
+        if let Ok(have) = fs::File::open(&path) {
+            let mut have = Hashing::new(have, blob.size);
+            if io::copy(&mut have, &mut io::sink()).is_ok() && have.finish().0 == blob.digest {
+                return Ok(());
+            }
+        }
         let res = self.get(&self.url("blobs", &blob.digest.to_string()), "*/*")?;
         let part = dir.join(format!("{}.part", blob.digest.hex()));
         let mut file = fs::File::create(&part).map_err(io_err(&what))?;
@@ -448,6 +501,39 @@ mod tests {
             logins,
             ["https://auth.example/token?scope=repository%3Aa%2Fb%3Apull&service=a%20b"]
         );
+    }
+
+    #[test]
+    fn a_fetched_image_is_checked_again_when_read() {
+        let mut r = Registry::with_image(b"layer");
+        let digest = r.client().resolve().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        r.client().fetch(&digest, dir.path()).unwrap();
+        let name = "ghcr.io/a/b:1".parse().unwrap();
+        let read = || stored(&name, "amd64", &digest, dir.path());
+        let image = read().unwrap();
+        assert_eq!(image, r.client().image(&digest).unwrap());
+
+        // Fetching again repairs a damaged layer and leaves a good one alone.
+        let layer = dir.path().join(image.layers[0].0.digest.hex());
+        fs::write(&layer, b"laYer").unwrap();
+        r.client().fetch(&digest, dir.path()).unwrap();
+        assert_eq!(fs::read(&layer).unwrap(), b"layer");
+        r.answers.retain(|url, _| {
+            !url.contains("blobs") || !url.ends_with(&image.layers[0].0.digest.to_string())
+        });
+        r.client().fetch(&digest, dir.path()).unwrap();
+
+        for file in fs::read_dir(dir.path()).unwrap() {
+            let file = file.unwrap().path();
+            if file != layer {
+                let good = fs::read(&file).unwrap();
+                fs::write(&file, [&good[..], b" "].concat()).unwrap();
+                assert!(read().is_err(), "{}", file.display());
+                fs::write(&file, good).unwrap();
+            }
+        }
+        read().unwrap();
     }
 
     #[test]

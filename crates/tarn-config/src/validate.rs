@@ -464,7 +464,8 @@ fn valid_hostname(h: &str) -> bool {
     h.len() <= 64 && h.split('.').all(valid_label)
 }
 
-pub(crate) fn valid_label(l: &str) -> bool {
+/// Whether `l` is one label of a host name, as workloads are named.
+pub fn valid_label(l: &str) -> bool {
     !l.is_empty()
         && l.len() <= 63
         && !l.starts_with('-')

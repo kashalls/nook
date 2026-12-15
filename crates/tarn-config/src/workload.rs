@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::validate::{Errs, valid_dataset_name, valid_label};
-use crate::{Access, Config, Reference};
+use crate::{Access, Config, Digest, Reference};
 
 /// A container that runs for as long as the host does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,34 @@ pub enum Protocol {
 pub enum Capability {
     /// Open ports below 1024 inside the container.
     NetBindService,
+}
+
+/// Workloads' containers run as host IDs from here up, so nobody else may have
+/// them: 65536 for each workload.
+pub const ID_BASE: u32 = 1 << 30;
+
+/// A workload as it was approved: what its units work from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Deployment {
+    pub workload: Workload,
+    /// What the image's name stood for when it was planned.
+    pub digest: Digest,
+    /// The host's ID for the container's root.
+    pub id_base: u32,
+    /// `workload.user`, looked up in `identity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<FileOwner>,
+}
+
+/// Whose files a workload reads and writes in its datasets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FileOwner {
+    pub uid: u32,
+    pub gid: u32,
+    #[serde(default)]
+    pub groups: Vec<u32>,
 }
 
 /// Filled in by Tarn in every container.

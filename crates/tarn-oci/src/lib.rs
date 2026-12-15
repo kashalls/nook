@@ -20,7 +20,7 @@ mod verity;
 pub use flatten::{Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
-pub use registry::{Client, Config, Descriptor, Image};
+pub use registry::{Client, Config, Descriptor, Image, stored};
 pub use spec::{Capability, Container, Mount};
 pub use tarn_config::{Digest, ImageError, Reference};
 pub use user::{Accounts, User};
