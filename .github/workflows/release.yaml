@@ -21,6 +21,7 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}" >&2
             exit 1
           fi
+          image/image-version.sh "$version"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -89,10 +90,11 @@ jobs:
             echo "UPDATE_SIGNING_KEY doesn't belong to image/keys/tarn-updates.asc" >&2
             exit 1
           fi
+          image_version=$(image/image-version.sh "${GITHUB_REF_NAME#v}")
           {
             echo "GNUPGHOME=$GNUPGHOME"
             echo "UPDATE_KEY=$fpr"
-            echo "IMAGE_VERSION=${GITHUB_REF_NAME#v}"
+            echo "IMAGE_VERSION=$image_version"
           } >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build Tarn's binaries
