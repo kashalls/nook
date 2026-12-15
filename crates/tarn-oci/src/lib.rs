@@ -1,21 +1,25 @@
-//! Fetches container images and merges their layers into one tar archive.
+//! Fetches container images and packs each into one read-only file that the
+//! kernel verifies as it reads.
 //!
 //! Everything here reads untrusted input: registry answers, manifests and
-//! layers. Nothing is written but the downloaded blobs and the merged archive,
-//! both under names this crate chooses; layers are never unpacked.
+//! layers. Nothing is written but the downloaded blobs, under names this crate
+//! chooses, and the packed image; layers are never unpacked.
 
 #![cfg(unix)]
 
 mod digest;
 mod flatten;
 mod http;
+mod pack;
 mod reference;
 mod registry;
 mod tree;
+mod verity;
 
 pub use digest::Digest;
 pub use flatten::{Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
+pub use pack::{Packed, pack};
 pub use reference::Reference;
 pub use registry::{Client, Config, Descriptor, Image};
 

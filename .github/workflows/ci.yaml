@@ -87,6 +87,30 @@ jobs:
             | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
           sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1 --nocapture
 
+  pack:
+    name: pack and mount a container image
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils cryptsetup-bin libcap2-bin
+          sudo modprobe -a erofs dm-verity
+          mkfs.erofs --version
+          veritysetup --version
+      - name: Run as root
+        run: |
+          bin=$(cargo test -p tarn-oci --test pack --locked --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "pack") | .executable')
+          sudo TARN_REAL_EROFS=1 "$bin" --test-threads=1 --nocapture
+
   alert-rules:
     name: alert rules
     runs-on: ubuntu-26.04
