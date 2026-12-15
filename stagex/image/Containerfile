@@ -42,6 +42,11 @@ COPY --from=tarn/libnl . /
 COPY --from=tarn/rpcbind . /
 COPY --from=tarn/nfs-utils . /
 COPY --from=tarn/smartmontools . /
+# Only what crun and mkfs.erofs load: the rest is programs no host runs.
+COPY --from=stagex/user-libcap /usr/lib/ /usr/lib/
+COPY --from=tarn/lz4 /usr/lib/ /usr/lib/
+COPY --from=tarn/erofs-utils /usr/bin/mkfs.erofs /usr/bin/
+COPY --from=tarn/crun . /
 COPY --from=tarn/systemd . /
 COPY --from=tarn/zfs . /
 COPY --from=tarn/linux . /
@@ -57,8 +62,6 @@ COPY --from=stagex/core-libffi . /
 COPY --from=stagex/user-cpio . /
 COPY --from=stagex/user-dosfstools . /
 COPY --from=stagex/user-mtools . /
-COPY --from=tarn/lz4 . /
-COPY --from=tarn/erofs-utils . /
 ADD --checksum=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f \
     https://files.pythonhosted.org/packages/54/16/12b82f791c7f50ddec566873d5bdd245baa1491bac11d15ffb98aecc8f8b/pefile-2024.8.26-py3-none-any.whl /opt/
 ADD --checksum=sha256:116432ee9dce9bfef4c7da7963c6de41899ab44197f2876ee99545707a5c7c1f \

@@ -16,7 +16,7 @@ ENV TARN_COMMIT=${TARN_COMMIT} \
     RUSTFLAGS="-C target-feature=+crt-static"
 RUN --network=none cargo build --frozen --release --target x86_64-unknown-linux-musl \
     --bin tarnctl --bin tarnd --bin tarn-helper --bin tarn-health --bin tarn-console \
-    --bin tarn-logship
+    --bin tarn-logship --bin tarn-workload
 
 FROM scratch
 COPY --from=build /src/target/x86_64-unknown-linux-musl/release/tarnctl \
@@ -24,4 +24,5 @@ COPY --from=build /src/target/x86_64-unknown-linux-musl/release/tarnctl \
     /src/target/x86_64-unknown-linux-musl/release/tarn-helper \
     /src/target/x86_64-unknown-linux-musl/release/tarn-health \
     /src/target/x86_64-unknown-linux-musl/release/tarn-console \
-    /src/target/x86_64-unknown-linux-musl/release/tarn-logship /
+    /src/target/x86_64-unknown-linux-musl/release/tarn-logship \
+    /src/target/x86_64-unknown-linux-musl/release/tarn-workload /

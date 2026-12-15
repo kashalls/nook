@@ -3,6 +3,11 @@
 /extra/usr/lib/systemd/system/tarnd.service
 /extra/usr/lib/systemd/system/tarn-helper.service
 /extra/usr/lib/systemd/system/tarn-healthy.service
+/extra/usr/lib/systemd/system/tarn-logship.service
+/extra/usr/lib/systemd/system/tarn-fetch@.service
+/extra/usr/lib/systemd/system/tarn-pack@.service
+/extra/usr/lib/systemd/system/tarn-mount@.service
+/extra/usr/lib/systemd/system/tarn-workload@.service
 /extra/usr/lib/sysusers.d/
 /extra/usr/lib/sysupdate.d/
 /extra/usr/lib/systemd/import-pubring.pgp

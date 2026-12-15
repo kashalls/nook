@@ -1,8 +1,9 @@
 #!/bin/bash
 # Boot an image in QEMU with two blank disks, then drive it from outside with
 # tarnctl: check the latest release on GitHub for an update, create a mirror and
-# a dataset, hard-reset the VM, and check the pool comes back. The host gets its keys from `tarnctl image prepare` and seals
-# them to an emulated TPM on first boot, and shows its status on the console.
+# a dataset, run a container, hard-reset the VM, and check that the pool and the
+# container come back. The host gets its keys from `tarnctl image prepare` and
+# seals them to an emulated TPM on first boot, and shows its status on the console.
 # Then power off and check the boot disk: a verity /usr in slot A, an empty
 # slot B and a root partition, all created on first boot, and no plain copy of
 # the server key anywhere.
@@ -95,9 +96,45 @@ sudo mount -t nfs4 -o port=2049,ro 127.0.0.1:/tank/media "$work/nfs"
 grep -q hello "$work/nfs/hello.txt" || { echo "the file written over NFS didn't come back" >&2; exit 1; }
 sudo umount "$work/nfs"
 
+# A container from a registry, as a user that owns its dataset.
+cat >>"$work/tarn.yaml" <<'YAML'
+identity:
+  groups: [ { name: media, gid: 2000 } ]
+  users: [ { name: media, uid: 2000, groups: [media] } ]
+workloads:
+  - name: pause
+    image: registry.k8s.io/pause:3.10
+    user: media
+    bind: [ { dataset: tank/media, path: /media, access: rw } ]
+YAML
+running() {
+    for _ in $(seq 60); do
+        c workloads >"$work/workloads"
+        grep -qE '^pause +running ' "$work/workloads" && return
+        sleep 2
+    done
+    cat "$work/workloads"
+    c workload logs pause
+    echo "the workload isn't running" >&2
+    exit 1
+}
+c apply -f "$work/tarn.yaml"
+running
+c workload logs pause | tee "$work/logs"
+grep -q 'packing registry.k8s.io/pause:3.10' "$work/logs"
+c workload stop pause
+for _ in $(seq 30); do
+    c workloads >"$work/workloads"
+    grep -qE '^pause +stopped ' "$work/workloads" && break
+    sleep 1
+done
+grep -E '^pause +stopped ' "$work/workloads"
+c workload logs pause | grep 'Shutting down'
+
 monitor system_reset
 sleep 5
 up
+running
 c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | tee "$work/plan"

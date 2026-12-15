@@ -166,7 +166,7 @@ shares:
       clients:
         - { hosts: 10.0.10.0/24, access: rw }   # squash: root (default), none or all
         - { hosts: "*", access: ro }
-workloads:                        # containers; not in the Tarn OS image yet
+workloads:                        # containers
   - name: jellyfin
     image: docker.io/jellyfin/jellyfin:10.11   # the registry is always spelled out
     user: media                   # owns the files it writes to its datasets

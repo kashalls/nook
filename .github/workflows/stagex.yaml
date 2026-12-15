@@ -126,6 +126,7 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
@@ -147,6 +148,7 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd
@@ -159,7 +161,7 @@ jobs:
           broken=$RUNNER_TEMP/broken
           mkdir -p "$broken"
           cp "$RUNNER_TEMP"/bin/tarn-helper "$RUNNER_TEMP"/bin/tarn-health "$RUNNER_TEMP"/bin/tarn-console \
-            "$RUNNER_TEMP"/bin/tarn-logship "$broken/"
+            "$RUNNER_TEMP"/bin/tarn-logship "$RUNNER_TEMP"/bin/tarn-workload "$broken/"
           # A real program, because the image drops scripts. It exits on
           # tarnd's arguments.
           cp "$RUNNER_TEMP"/bin/tarn-health "$broken/tarnd"
@@ -183,6 +185,7 @@ jobs:
             stagex/pins.hcl
           targets: image
           set: |
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:crun
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:erofs-utils
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:linux
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:systemd

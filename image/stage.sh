@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stage what the image build needs: Tarn's binaries and units, and the update
 # settings. Environment:
-#   TARN_BIN_DIR         where tarnd, tarn-helper, tarn-health, tarn-console and
-#                        tarn-logship are
+#   TARN_BIN_DIR         where tarnd, tarn-helper, tarn-health, tarn-console,
+#                        tarn-logship and tarn-workload are
 #                        (../target/release)
 #   TARN_UPDATE_URL      where sysupdate looks for new versions (GitHub releases)
 #   TARN_UPDATE_KEYRING  OpenPGP public keyring that signs SHA256SUMS
@@ -16,8 +16,11 @@ install -D -m 0644 ../dist/systemd/tarnd.service ../dist/systemd/tarn-helper.ser
 install -D -m 0644 ../dist/systemd/tarn.sysusers.conf extra/usr/lib/sysusers.d/tarn.conf
 install -D -m 0644 sysusers/nfs.conf extra/usr/lib/sysusers.d/tarn-nfs.conf
 install -D -m 0644 sysusers/tpm.conf extra/usr/lib/sysusers.d/tarn-tpm.conf
-install -D -m 0755 "$bin/tarn-health" "$bin/tarn-console" "$bin/tarn-logship" -t extra/usr/local/bin/
+install -D -m 0755 "$bin/tarn-health" "$bin/tarn-console" "$bin/tarn-logship" \
+    "$bin/tarn-workload" -t extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/tarn-healthy.service ../dist/systemd/tarn-logship.service \
+    ../dist/systemd/tarn-fetch@.service ../dist/systemd/tarn-pack@.service \
+    ../dist/systemd/tarn-mount@.service ../dist/systemd/tarn-workload@.service \
     -t extra/usr/lib/systemd/system/
 
 # Updates: where to fetch them, and the key their SHA256SUMS must be signed
