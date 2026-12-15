@@ -14,6 +14,7 @@ mod pack;
 mod reference;
 mod registry;
 mod tree;
+mod user;
 mod verity;
 
 pub use digest::Digest;
@@ -22,6 +23,7 @@ pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
 pub use reference::Reference;
 pub use registry::{Client, Config, Descriptor, Image};
+pub use user::{Accounts, User};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

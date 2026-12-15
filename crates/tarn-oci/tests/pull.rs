@@ -24,7 +24,7 @@ fn pulls_and_merges_a_real_image() {
         });
     }
     let mut out = Vec::new();
-    flatten(&layers, &Limits::default(), &mut out).unwrap();
+    flatten(&layers, &[], &Limits::default(), &mut out).unwrap();
     let files = tar::Archive::new(&out[..]).entries().unwrap().count();
     assert!(files > 100, "{files} files");
 }

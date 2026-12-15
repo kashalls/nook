@@ -232,10 +232,13 @@ fn the_kernel_mounts_and_verifies_a_packed_image() {
         }),
     ];
     let image = dir.join("image");
-    let packed = pack(&layers, &Limits::default(), &image).unwrap();
+    let packed = pack(&layers, &["/data/media"], &Limits::default(), &image).unwrap();
 
     let again = dir.join("again");
-    assert_eq!(pack(&layers, &Limits::default(), &again).unwrap(), packed);
+    assert_eq!(
+        pack(&layers, &["/data/media"], &Limits::default(), &again).unwrap(),
+        packed
+    );
     assert!(fs::read(&image).unwrap() == fs::read(&again).unwrap());
 
     let root_hash = packed.root_hash.hex();
@@ -260,6 +263,7 @@ fn the_kernel_mounts_and_verifies_a_packed_image() {
     assert!(caps.contains("cap_net_bind_service=ep"), "{caps}");
     assert_eq!(fs::read_link(at("escape")).unwrap(), Path::new("/etc"));
     assert_eq!(fs::metadata(at("tmp")).unwrap().mode() & 0o7777, 0o1777);
+    assert!(fs::metadata(at("data/media")).unwrap().is_dir());
     let mut names: Vec<_> = fs::read_dir(&mounted.at)
         .unwrap()
         .map(|e| e.unwrap())
@@ -267,7 +271,10 @@ fn the_kernel_mounts_and_verifies_a_packed_image() {
         .map(|e| e.file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["escape", "tmp", "usr"]);
+    assert_eq!(
+        names,
+        ["data", "dev", "escape", "proc", "sys", "tmp", "usr"]
+    );
     drop(mounted);
 
     // One changed byte in the middle of `usr/big`.
@@ -298,7 +305,7 @@ fn a_bad_layer_leaves_nothing_behind() {
     let mut bad = layer(dir.path(), "layer", |t| add(t, Entry { path: "a", ..FILE }));
     bad.diff_id = format!("sha256:{}", "0".repeat(64)).parse().unwrap();
     let out = dir.path().join("image");
-    let err = pack(&[bad], &Limits::default(), &out).unwrap_err();
+    let err = pack(&[bad], &[], &Limits::default(), &out).unwrap_err();
     assert!(err.to_string().contains("the contents of layer 1"), "{err}");
     assert!(!out.exists());
 }

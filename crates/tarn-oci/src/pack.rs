@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 
-use crate::{Digest, Error, Layer, Limits, Result, flatten, verity};
+use crate::{Accounts, Digest, Error, Layer, Limits, Result, flatten, verity};
 
 /// An image file: an EROFS filesystem followed by its dm-verity hash tree.
 #[derive(Debug, PartialEq, Eq)]
@@ -13,12 +13,15 @@ pub struct Packed {
     pub root_hash: Digest,
     /// Where the verity superblock starts.
     pub hash_offset: u64,
+    /// The image's own users and groups.
+    pub accounts: Accounts,
 }
 
-/// Merge `layers`, lowest first, into a new image file at `out`. The same
-/// layers always give the same file with the same `mkfs.erofs`. Nothing is left
-/// at `out` on failure.
-pub fn pack(layers: &[Layer], limits: &Limits, out: &Path) -> Result<Packed> {
+/// Merge `layers`, lowest first, into a new image file at `out`, with a
+/// directory at each of `mounts`: the image is read-only, so none can be made
+/// later. The same input always gives the same file with the same `mkfs.erofs`.
+/// Nothing is left at `out` on failure.
+pub fn pack(layers: &[Layer], mounts: &[&str], limits: &Limits, out: &Path) -> Result<Packed> {
     let err = |e| Error::Io(out.display().to_string(), e);
     let file = File::options()
         .read(true)
@@ -26,12 +29,13 @@ pub fn pack(layers: &[Layer], limits: &Limits, out: &Path) -> Result<Packed> {
         .create_new(true)
         .open(out)
         .map_err(err)?;
-    let result = mkfs(layers, limits, out).and_then(|()| {
+    let result = mkfs(layers, mounts, limits, out).and_then(|accounts| {
         let (root_hash, hash_offset) = verity::append(&file).map_err(err)?;
         file.sync_all().map_err(err)?;
         Ok(Packed {
             root_hash,
             hash_offset,
+            accounts,
         })
     });
     if result.is_err() {
@@ -40,7 +44,7 @@ pub fn pack(layers: &[Layer], limits: &Limits, out: &Path) -> Result<Packed> {
     result
 }
 
-fn mkfs(layers: &[Layer], limits: &Limits, out: &Path) -> Result<()> {
+fn mkfs(layers: &[Layer], mounts: &[&str], limits: &Limits, out: &Path) -> Result<Accounts> {
     let err = |e| Error::Io("mkfs.erofs".into(), e);
     let mut child = Command::new("mkfs.erofs")
         .args(["--tar=f", "--quiet", "-b4096", "-zlz4"])
@@ -62,7 +66,7 @@ fn mkfs(layers: &[Layer], limits: &Limits, out: &Path) -> Result<()> {
         text
     });
     let stdin = child.stdin.take().expect("stdin is piped");
-    let written = flatten(layers, limits, stdin);
+    let written = flatten(layers, mounts, limits, stdin);
     let stopped_reading =
         matches!(&written, Err(Error::Io(_, e)) if e.kind() == io::ErrorKind::BrokenPipe);
     if written.is_err() && !stopped_reading {
