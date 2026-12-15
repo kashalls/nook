@@ -478,7 +478,8 @@ pub fn valid_label(l: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn valid_account_name(n: &str) -> bool {
+/// Whether `n` can name a user or group.
+pub fn valid_account_name(n: &str) -> bool {
     let mut b = n.bytes();
     matches!(b.next(), Some(c) if c.is_ascii_lowercase() || c == b'_')
         && n.len() <= 32

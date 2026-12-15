@@ -366,6 +366,9 @@ impl fmt::Display for Step {
                         tarn_config::Capability::NetBindService => {
                             write!(f, "; may open ports below 1024")?;
                         }
+                        tarn_config::Capability::SmbPasswords => {
+                            write!(f, "; may read their SMB password hashes")?;
+                        }
                     }
                 }
                 Ok(())

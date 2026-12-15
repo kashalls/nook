@@ -81,6 +81,25 @@ pub enum Protocol {
 pub enum Capability {
     /// Open ports below 1024 inside the container.
     NetBindService,
+    /// Read the SMB password hashes of its `users`, in [`PASSWORD_FILE`].
+    SmbPasswords,
+}
+
+/// Where a workload with [`Capability::SmbPasswords`] finds its users' password
+/// hashes, in the format of Samba's `smbpasswd`. Replaced when one changes.
+pub const PASSWORD_FILE: &str = "/run/tarn/smbpasswd";
+const PASSWORD_DIR: &str = "/run/tarn";
+
+/// Users' passwords for SMB, by user name.
+pub type Passwords = BTreeMap<String, Password>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Password {
+    /// In hex. Enough to log in over SMB with, so as secret as the password.
+    pub nt_hash: String,
+    /// Unix seconds.
+    pub set_at: u64,
 }
 
 /// Workloads' containers run as host IDs from here up, so nobody else may have
@@ -115,6 +134,10 @@ pub struct Account {
 }
 
 impl Workload {
+    pub fn reads_passwords(&self) -> bool {
+        self.capabilities.contains(&Capability::SmbPasswords)
+    }
+
     /// Its `users` and their groups.
     pub fn accounts(&self, cfg: &Config) -> Vec<Account> {
         let group = |name: &String| cfg.identity.groups.iter().find(|g| g.name == *name);
@@ -153,7 +176,13 @@ impl Deployment {
         WantedImage {
             image: self.workload.image.clone(),
             digest: self.digest.clone(),
-            mounts: self.workload.bind.iter().map(|b| b.path.clone()).collect(),
+            mounts: self
+                .workload
+                .bind
+                .iter()
+                .map(|b| b.path.clone())
+                .chain(self.workload.reads_passwords().then(|| PASSWORD_DIR.into()))
+                .collect(),
         }
     }
 }
@@ -281,6 +310,22 @@ fn validate_users(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
             format!("{p}.users"),
             "a workload has either a user or users, not both",
         );
+    }
+    if w.reads_passwords() {
+        if w.users.is_empty() {
+            e.push(
+                format!("{p}.capabilities"),
+                "smb_passwords are those of the workload's users, and it lists none",
+            );
+        }
+        for (j, b) in w.bind.iter().enumerate() {
+            if within(PASSWORD_DIR, &b.path) || within(&b.path, PASSWORD_DIR) {
+                e.push(
+                    format!("{p}.bind[{j}].path"),
+                    format!("with smb_passwords, Tarn provides {PASSWORD_DIR}"),
+                );
+            }
+        }
     }
     for (j, name) in w.users.iter().enumerate() {
         let up = format!("{p}.users[{j}]");
@@ -503,6 +548,23 @@ workloads:
         ] {
             assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
         }
+    }
+
+    #[test]
+    fn passwords_need_users_and_their_own_folder() {
+        let e = errors(
+            r#"
+  - { name: a, image: "ghcr.io/a/b:1", capabilities: [smb_passwords] }
+  - name: b
+    image: ghcr.io/a/b:1
+    users: [media]
+    capabilities: [smb_passwords]
+    bind: [ { dataset: tank/a, path: /run }, { dataset: tank/b, path: /srv } ]
+"#,
+        );
+        assert_eq!(e.len(), 2, "{e:#?}");
+        assert!(e[0].starts_with("workloads[0].capabilities: smb_passwords"));
+        assert!(e[1].starts_with("workloads[1].bind[0].path: with smb_passwords"));
     }
 
     #[test]

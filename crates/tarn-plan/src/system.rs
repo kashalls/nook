@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tarn_config::{
-    Access, Deployment, Interface, Keep, LogDestination, Network, NfsExport, Squash,
+    Access, Deployment, Interface, Keep, LogDestination, Network, NfsExport, Passwords, Squash,
 };
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
 /// DHCP-everything default, so they win for the interfaces they match.
+/// Read by `tarn-workload` too.
+const PASSWORDS: &str = "etc/tarn/passwords.json";
 const PREFIX: &str = "10-tarn-";
 const SUFFIX: &str = ".network";
 
@@ -44,6 +46,9 @@ pub trait System: Send + Sync {
     fn deploy_workload(&self, to: &Deployment) -> io::Result<()>;
     /// Stop a workload for good and delete its image.
     fn remove_workload(&self, name: &str) -> io::Result<()>;
+    /// Users' passwords for SMB, which no config or plan shows.
+    fn passwords(&self) -> io::Result<Passwords>;
+    fn set_passwords(&self, to: &Passwords) -> io::Result<()>;
     /// The owner, group and permission bits of the directory at `path`.
     fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)>;
     /// Change the owner and group of the directory at `path`, and its
@@ -431,6 +436,20 @@ impl System for LocalSystem {
         systemctl(&["restart", "--no-block", &unit])
     }
 
+    fn passwords(&self) -> io::Result<Passwords> {
+        match fs::read_to_string(self.root.join(PASSWORDS)) {
+            Ok(json) => serde_json::from_str(&json)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Passwords::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_passwords(&self, to: &Passwords) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_mode(&self.root.join(PASSWORDS), &format!("{json}\n"), 0o600)
+    }
+
     fn remove_workload(&self, name: &str) -> io::Result<()> {
         let found = |r: io::Result<()>| match r {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -494,6 +513,7 @@ struct FakeState {
     logging: Vec<LogDestination>,
     nfs: Vec<NfsExport>,
     workloads: Vec<Deployment>,
+    passwords: Passwords,
     /// Directories whose owner changed, by path; any other is root's, 0755.
     owners: BTreeMap<String, (u32, u32, u32)>,
 }
@@ -577,6 +597,15 @@ impl System for FakeSystem {
 
     fn workloads(&self) -> io::Result<Vec<Deployment>> {
         Ok(self.lock().workloads.clone())
+    }
+
+    fn passwords(&self) -> io::Result<Passwords> {
+        Ok(self.lock().passwords.clone())
+    }
+
+    fn set_passwords(&self, to: &Passwords) -> io::Result<()> {
+        self.lock().passwords = to.clone();
+        Ok(())
     }
 
     fn deploy_workload(&self, to: &Deployment) -> io::Result<()> {

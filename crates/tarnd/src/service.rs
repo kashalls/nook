@@ -9,8 +9,9 @@ use tarn_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, DisksRequest,
     DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
     LocateResponse, LogLine, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest,
-    RebootResponse, Severity, SystemRequest, SystemResponse, UpdatesRequest, UpdatesResponse,
-    UpgradeRequest, UpgradeResponse, VersionRequest, VersionResponse, Workload, WorkloadAction,
+    RebootResponse, SetPasswordRequest, SetPasswordResponse, Severity, SystemRequest,
+    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
+    UsersRequest, UsersResponse, VersionRequest, VersionResponse, Workload, WorkloadAction,
     WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
 };
 use tarn_config::Config;
@@ -97,6 +98,19 @@ fn status(e: HostError) -> Status {
 }
 
 impl Service {
+    /// The users in the config last applied.
+    async fn configured_users(&self) -> Result<Vec<tarn_config::User>, Status> {
+        let store = self.store.clone();
+        let latest = tokio::task::spawn_blocking(move || store.latest())
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        let Some((_, yaml)) = latest else {
+            return Ok(Vec::new());
+        };
+        Ok(Config::from_yaml(&yaml).map_err(internal)?.identity.users)
+    }
+
     async fn blocking<T, F>(&self, f: F) -> Result<T, Status>
     where
         F: FnOnce(&dyn Host) -> Result<T, HostError> + Send + 'static,
@@ -455,6 +469,63 @@ impl tarn_api::Tarn for Service {
             format!("{} of workload {name} asked for by {who}", action.verb()),
         ));
         Ok(Response::new(ActOnWorkloadResponse {}))
+    }
+
+    async fn users(&self, req: Request<UsersRequest>) -> Result<Response<UsersResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let mut passwords = self.blocking(|h| h.passwords()).await?;
+        let mut users: Vec<_> = self
+            .configured_users()
+            .await?
+            .into_iter()
+            .map(|u| User {
+                password_set: passwords.set.remove(&u.name).unwrap_or_default(),
+                name: u.name,
+                uid: u.uid,
+            })
+            .collect();
+        users.extend(passwords.set.into_iter().map(|(name, at)| User {
+            name,
+            uid: 0,
+            password_set: at,
+        }));
+        Ok(Response::new(UsersResponse {
+            users,
+            boot_id: passwords.boot_id,
+        }))
+    }
+
+    async fn set_password(
+        &self,
+        req: Request<SetPasswordRequest>,
+    ) -> Result<Response<SetPasswordResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let SetPasswordRequest { name, nt_hash, .. } = req.into_inner();
+        let removed = nt_hash.is_empty();
+        if !removed
+            && !self
+                .configured_users()
+                .await?
+                .iter()
+                .any(|u| u.name == name)
+        {
+            return Err(Status::invalid_argument(format!(
+                "the config has no user {name:?}"
+            )));
+        }
+        let (n, w) = (name.clone(), who.clone());
+        self.blocking(move |h| h.set_password(&n, &nt_hash, approval.as_ref(), &w))
+            .await?;
+        let verb = if removed { "removed" } else { "set" };
+        self.events.publish(event(
+            Severity::Info,
+            "user.password",
+            &name,
+            format!("password of {name} {verb} by {who}"),
+        ));
+        Ok(Response::new(SetPasswordResponse {}))
     }
 
     async fn workload_logs(

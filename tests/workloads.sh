@@ -20,7 +20,7 @@ cleanup() {
   systemctl stop 'tarn-workload@*.service' 'tarn-mount@*.service' 'tarn-network@*.service' 2>/dev/null || true
   if [ -n "${listener:-}" ]; then kill "$listener" 2>/dev/null || true; fi
   ip netns delete tarntest-lan 2>/dev/null || true
-  rm -rf "$etc" /etc/systemd/system/tarn-fetch@.service.d /var/lib/tarn-fetch /var/lib/tarn-images
+  rm -rf "$etc" /etc/tarn/passwords.json /etc/systemd/system/tarn-fetch@.service.d /var/lib/tarn-fetch /var/lib/tarn-images
   systemctl daemon-reload
   zpool destroy tarnwl 2>/dev/null || true
   rm -rf "$work"
@@ -38,7 +38,7 @@ make_tree() {
   local tree=$1
   mkdir -p "$tree"/{bin,etc}
   cp "$(command -v busybox)" "$tree/bin/busybox"
-  for a in sh cat id ls stat touch chown sleep nc; do ln -s busybox "$tree/bin/$a"; done
+  for a in sh cat id ls stat touch chown sleep nc grep; do ln -s busybox "$tree/bin/$a"; done
   echo 'app:x:1000:1000::/:' >"$tree/etc/passwd"
   echo "for uid 1000" >"$tree/etc/app"
   echo "for root" >"$tree/etc/root"
@@ -81,7 +81,8 @@ deploy() {
     owner: { uid: 3000, gid: 3000, groups: [3000, 3100] }
   }' >"$etc/$1.json"
   chmod 600 "$etc/$1.json"
-  jq '{ image: .workload.image, digest, mounts: [.workload.bind[]?.path] }' "$etc/$1.json" >"$etc/$1.image.json"
+  jq '{ image: .workload.image, digest, mounts: ([.workload.bind[]?.path]
+    + if .workload.capabilities // [] | index("smb_passwords") then ["/run/tarn"] else [] end) }' "$etc/$1.json" >"$etc/$1.image.json"
 }
 
 logs() { journalctl --no-pager -o short-precise -u "tarn-*@$1.service"; }
@@ -274,11 +275,15 @@ d=$(image users 0 '
   [ "$(as alice stat -c %U:%G /shared/alice /shared/bob)" = "alice:staff
 bob:staff" ]
   case $(cat /proc/self/status) in *"CapBnd:	00000000000000c2"*) ;; *) exit 1 ;; esac
+  if as alice cat /run/tarn/smbpasswd; then exit 1; fi
+  cat /run/tarn/smbpasswd
   as alice touch /shared/ready
+  while ! grep -q "^bob:3002:" /run/tarn/smbpasswd; do sleep 1; done
+  as bob touch /shared/reloaded
   while :; do sleep 1; done
 ')
 deploy users ghcr.io/test/users:1 "$d" '{
-  "users": ["alice", "bob"],
+  "users": ["alice", "bob"], "capabilities": ["smb_passwords"],
   "bind": [ { "dataset": "tarnwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "tarnwl/team", "path": "/team", "access": "rw" }, { "dataset": "tarnwl/foreign", "path": "/foreign", "access": "rw" } ]
 }'
 jq 'del(.owner) | .accounts = [
@@ -286,6 +291,11 @@ jq 'del(.owner) | .accounts = [
   { name: "bob", uid: 3002, groups: [ { name: "staff", gid: 3100 } ] }
 ]' "$etc/users.json" >"$work/users.json"
 cp "$work/users.json" "$etc/users.json"
+password() {
+  jq -n --arg name "$1" --arg hash "$2" '{ ($name): { ntHash: ($hash * 16), setAt: 1700000000 }, carol: { ntHash: "cc", setAt: 1 } }' >"$work/passwords"
+  install -m 600 "$work/passwords" /etc/tarn/passwords.json
+}
+password alice ab
 systemctl start tarn-workload@users.service || { logs users; fail "it did not start"; }
 wait_for "$work/pool/shared/ready" users
 check_processes users
@@ -293,6 +303,12 @@ check_processes users
   fail "the files have the wrong owners"
 logs users | grep "nothing can be created in tarnwl/foreign itself" || fail "it did not say why /foreign is read-only"
 if logs users | grep -E "nothing can be created in tarnwl/(shared|team)"; then fail "it called a writable folder read-only"; fi
+! ls /run/tarn-workloads/*/passwords/new 2>/dev/null || fail "a half-written password file is left"
+logs users | grep -q "alice:3001:X*:$(printf 'AB%.0s' $(seq 16)):" || { logs users; fail "it has no password for alice"; }
+! logs users | grep -q carol || fail "it has the password of someone else"
+password bob cd
+systemctl reload tarn-mount@users.service
+wait_for "$work/pool/shared/reloaded" users
 stop users
 
 echo "--- what the network lets through"

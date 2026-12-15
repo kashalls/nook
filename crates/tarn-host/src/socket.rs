@@ -15,8 +15,8 @@ use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
 
 use crate::{
-    Action, Applied, BayInfo, DiskInfo, ErrorKind, Host, HostError, LogLine, PoolsInfo, Updates,
-    WorkloadList,
+    Action, Applied, BayInfo, DiskInfo, ErrorKind, Host, HostError, LogLine, PasswordList,
+    PoolsInfo, Updates, WorkloadList,
 };
 
 /// Longest request the helper reads. Configs are small; this bounds what a
@@ -56,6 +56,13 @@ enum Request {
     ActOnWorkload {
         name: String,
         action: Action,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    Passwords {},
+    SetPassword {
+        name: String,
+        nt_hash: String,
         approval: Option<Approval>,
         caller: String,
     },
@@ -114,6 +121,13 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             approval,
             caller,
         } => reply(host.act_on_workload(&name, action, approval.as_ref(), &caller)),
+        Request::Passwords {} => reply(host.passwords()),
+        Request::SetPassword {
+            name,
+            nt_hash,
+            approval,
+            caller,
+        } => reply(host.set_password(&name, &nt_hash, approval.as_ref(), &caller)),
         Request::WorkloadLogs { name, after, lines } => {
             reply(host.workload_logs(&name, after.as_deref(), lines))
         }
@@ -266,6 +280,25 @@ impl Host for Remote {
         self.call(&Request::ActOnWorkload {
             name: name.into(),
             action,
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn passwords(&self) -> Result<PasswordList, HostError> {
+        self.call(&Request::Passwords {})
+    }
+
+    fn set_password(
+        &self,
+        name: &str,
+        nt_hash: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::SetPassword {
+            name: name.into(),
+            nt_hash: nt_hash.into(),
             approval: approval.cloned(),
             caller: caller.into(),
         })

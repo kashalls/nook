@@ -85,6 +85,14 @@ pub fn workload_digest(verb: &str, name: &str, boot_id: &str) -> String {
     action_digest(&format!("{verb} workload {name}\nboot {boot_id}\n"))
 }
 
+/// What an admin approves to set the SMB password of the user `name` to the one
+/// with this hash, or to remove it if that is empty, during the boot `boot_id`.
+pub fn password_digest(name: &str, nt_hash: &str, boot_id: &str) -> String {
+    action_digest(&format!(
+        "set password of {name} to {nt_hash}\nboot {boot_id}\n"
+    ))
+}
+
 fn action_digest(action: &str) -> String {
     let d = aws_lc_rs::digest::digest(
         &aws_lc_rs::digest::SHA256,

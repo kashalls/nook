@@ -187,6 +187,13 @@ A service that acts as whoever logs in to it, such as a file server, takes `user
 
 A workload can only write to files and folders whose owner and group it has: its `user` or one of its `users`, and one of their groups. Linux refuses the rest whatever the permission bits say, so a dataset several people share needs one of them as its `owner`, not root. When a dataset's top directory belongs to someone else, the workload's log says so.
 
+Those who log in need a password, which never goes in the config. `tarnctl user password alice` asks for one and sends only its NT hash, the form SMB uses, in a signed request. The host keeps the hashes in `/etc/tarn/passwords.json`, for root only, and no API call returns them. A workload with `capabilities: [smb_passwords]` finds those of its own `users` in `/run/tarn/smbpasswd`, which follows changes while it runs. An NT hash is as good as the password for logging in over SMB, and the host's disk isn't encrypted yet, so use a password for this alone. A rebuilt host needs its passwords set again.
+
+```sh
+tarnctl users                      # who the config names, and who has a password
+tarnctl user password alice        # --remove to take it away
+```
+
 A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 
 ```sh

@@ -9,6 +9,7 @@ StopWhenUnneeded=yes
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/tarn-workload prepare %i
+ExecReload=/usr/local/bin/tarn-workload passwords %i
 ExecStopPost=/usr/local/bin/tarn-workload release %i
 # The workload waits for a dataset that isn't mounted yet instead of failing.
 Restart=on-failure

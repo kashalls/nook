@@ -6,8 +6,8 @@ use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
     ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
-    LocateRequest, PlanRequest, PoolsRequest, SystemRequest, VersionRequest, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest,
+    LocateRequest, PlanRequest, PoolsRequest, SetPasswordRequest, SystemRequest, User,
+    UsersRequest, VersionRequest, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -710,4 +710,39 @@ async fn workloads_are_listed_stopped_and_read() {
     .await
     .unwrap();
     assert_eq!(next().await, "web line 2");
+}
+
+#[tokio::test]
+async fn passwords_are_set_for_users_in_the_config() {
+    let s = start().await;
+    let mut c = client(&s).await;
+    let hash = "ab".repeat(16);
+    let boot_id = c.users(UsersRequest {}).await.unwrap().into_inner().boot_id;
+    let request = |name: &str, hash: &str| SetPasswordRequest {
+        name: name.into(),
+        nt_hash: hash.into(),
+        approval: Some(approve(
+            &s.pki.client.key,
+            &approval::password_digest(name, hash, &boot_id),
+            "test-host",
+        )),
+    };
+    let err = c.set_password(request("alice", &hash)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+
+    let yaml = "version: v1alpha1\nidentity:\n  users: [ { name: alice, uid: 2001 }, { name: bob, uid: 2002 } ]\n";
+    c.apply(ApplyRequest {
+        config_yaml: yaml.into(),
+        approval: None,
+    })
+    .await
+    .unwrap();
+    c.set_password(request("alice", &hash)).await.unwrap();
+    let mut users = async || c.users(UsersRequest {}).await.unwrap().into_inner().users;
+    let now = users().await;
+    let found: Vec<_> = now
+        .iter()
+        .map(|u: &User| (&u.name[..], u.uid, u.password_set > 0))
+        .collect();
+    assert_eq!(found, [("alice", 2001, true), ("bob", 2002, false)]);
 }

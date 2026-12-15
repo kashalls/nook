@@ -36,6 +36,8 @@ mod linux {
         Pack { name: String },
         /// Mount the image and the datasets, and write the runtime's config.
         Prepare { name: String },
+        /// Show the running container its users' passwords as they are now.
+        Passwords { name: String },
         /// Become the container, as the workload's own users.
         Run { name: String },
         /// Undo `prepare`.
@@ -88,6 +90,7 @@ mod linux {
             Step::Fetch { name } => crate::image::fetch(&Paths::new(name)?),
             Step::Pack { name } => crate::image::pack(&Paths::new(name)?),
             Step::Prepare { name } => crate::mounts::prepare(&Paths::new(name)?),
+            Step::Passwords { name } => crate::mounts::passwords(&Paths::new(name)?),
             Step::Run { name } => crate::run::run(&Paths::new(name)?),
             Step::Release { name } => crate::mounts::release(&Paths::new(name)?),
             Step::Connect { name } => crate::network::connect(&Paths::new(name)?),

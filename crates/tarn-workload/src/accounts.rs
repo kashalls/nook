@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tarn_config::{Account, Group};
+use tarn_config::{Account, Group, Passwords};
 
 /// The users' groups, each once.
 pub fn groups(users: &[Account]) -> Vec<&Group> {
@@ -60,6 +60,24 @@ pub fn group(users: &[Account], image: &str) -> String {
     merge(ours.collect(), image)
 }
 
+/// Samba's `smbpasswd` file, with the users that have a password.
+pub fn smbpasswd(users: &[Account], passwords: &Passwords) -> String {
+    users
+        .iter()
+        .filter_map(|u| Some((u, passwords.get(&u.name)?)))
+        .map(|(u, p)| {
+            format!(
+                "{}:{}:{}:{}:[U          ]:LCT-{:08X}:\n",
+                u.name,
+                u.uid,
+                "X".repeat(32),
+                p.nt_hash.to_uppercase(),
+                p.set_at
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +107,22 @@ mod tests {
         assert_eq!(
             group(&users, "root:x:0:\nstaff:x:50:app\nx:x:2000:app\n"),
             "media:x:2000:alice\nstaff:x:2100:alice,bob\nroot:x:0:\n"
+        );
+        let password = |hash: &str| tarn_config::Password {
+            nt_hash: hash.repeat(16),
+            set_at: 0x6553_f100,
+        };
+        let passwords = Passwords::from([
+            ("alice".into(), password("ab")),
+            ("carol".into(), password("cd")),
+        ]);
+        assert_eq!(
+            smbpasswd(&users, &passwords),
+            format!(
+                "alice:2001:{}:{}:[U          ]:LCT-6553F100:\n",
+                "X".repeat(32),
+                "AB".repeat(16)
+            )
         );
     }
 }
