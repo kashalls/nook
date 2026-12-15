@@ -1,0 +1,53 @@
+name: homebrew
+
+on:
+  pull_request:
+    paths: [packaging/homebrew.sh, .github/workflows/homebrew.yaml]
+  push:
+    branches: [main]
+    paths: [packaging/homebrew.sh, .github/workflows/homebrew.yaml]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: install tarnctl with Homebrew on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-26.04]
+    env:
+      # A published release, since the formula installs from one.
+      VERSION: 0.2.0
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$VERSION" --repo kashalls/tarn --pattern SHA256SUMS.binaries
+          packaging/homebrew.sh "$VERSION" SHA256SUMS.binaries | tee tarnctl.rb
+      - name: Every build it names can be downloaded
+        run: |
+          urls=$(awk '$1 == "url" {gsub(/"/, "", $2); print $2}' tarnctl.rb)
+          test "$(wc -l <<<"$urls")" -eq 4
+          for url in $urls; do curl -fsSLI -o /dev/null "$url"; done
+      - name: Install and test it
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          brew --version
+          brew tap-new --no-git tarn/ci
+          cp tarnctl.rb "$(brew --repository tarn/ci)/Formula/"
+          brew trust --formula tarn/ci/tarnctl
+          brew style tarn/ci/tarnctl
+          brew audit --formula tarn/ci/tarnctl
+          brew install tarn/ci/tarnctl
+          brew test tarn/ci/tarnctl
+          "$(brew --prefix)/bin/tarnctl" --version | grep -F "$VERSION"
