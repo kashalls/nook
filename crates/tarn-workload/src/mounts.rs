@@ -10,10 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use tarn_config::{Access, Capability, Deployment, FileOwner};
+use tarn_config::{Access, Capability, Deployment, FileOwner, WantedImage};
 use tarn_oci::{Container, Mount, User};
 
-use crate::image::{Packed, Wanted, packed, read};
+use crate::image::{Packed, packed, read};
 use crate::linux::Paths;
 use crate::run::IDS;
 
@@ -180,7 +180,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
         owner,
         ..
     } = read(&paths.deployment)?;
-    let wanted: Wanted = read(&paths.wanted)?;
+    let wanted: WantedImage = read(&paths.wanted)?;
     let Packed {
         root_hash,
         hash_offset,

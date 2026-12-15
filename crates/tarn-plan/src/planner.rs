@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use tarn_config::{Config, DiskRef, Pool as PoolCfg, PoolMode, props};
+use tarn_config::{
+    Config, Deployment, DiskRef, ID_BASE, Pool as PoolCfg, PoolMode, Reference, Workload,
+    WorkloadNetwork, props,
+};
 use tarn_zfs::{Pool, Vdev};
 
 use crate::observe::{ObservedDisk, matches};
@@ -64,10 +67,7 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         }
     }
     p.datasets(cfg, obs);
-    if !cfg.workloads.is_empty() {
-        p.blockers
-            .push("this version of Tarn can't run workloads yet".into());
-    }
+    let workloads = p.workloads(cfg, obs);
     for w in &cfg.storage.wipe {
         if !p.wipe_used.contains(&w.serial) {
             p.warnings.push(format!(
@@ -85,6 +85,7 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         p.spares,
         p.datasets,
         system_steps(cfg, obs),
+        workloads,
     ]
     .concat();
     Plan::new(steps, p.blockers, p.warnings)
@@ -534,6 +535,91 @@ impl<'a> Planner<'a> {
 
 /// Property values in the form `zfs get -p` reports, so a later plan sees them as converged.
 /// The names of a vdev's devices, leaving out any that are being replaced.
+/// What `image` names without its digest, unless it has no tag to go by.
+fn without_digest(image: &Reference) -> String {
+    let mut name = image.clone();
+    if name.tag.is_some() {
+        name.digest = None;
+    }
+    name.to_string()
+}
+
+impl Planner<'_> {
+    /// Workloads no longer in the config stop before others take their ports.
+    fn workloads(&mut self, cfg: &Config, obs: &Observed) -> Vec<Step> {
+        let mut steps: Vec<_> = obs
+            .workloads
+            .iter()
+            .filter(|d| !cfg.workloads.iter().any(|w| w.name == d.workload.name))
+            .map(|d| Step::RemoveWorkload {
+                name: d.workload.name.clone(),
+            })
+            .collect();
+        let mut taken: BTreeSet<u32> = obs.workloads.iter().map(|d| d.id_base).collect();
+        for w in &cfg.workloads {
+            let from = obs.workloads.iter().find(|d| d.workload.name == w.name);
+            let image: Reference = w.image.parse().expect("validated");
+            let name = without_digest(&image);
+            let digest = match (image.digest, from) {
+                (Some(d), _) => d,
+                (None, Some(old)) if old.workload.image == name => {
+                    self.warnings.push(format!(
+                        "workload {}: {name} couldn't be looked up, so it keeps the image it has",
+                        w.name
+                    ));
+                    old.digest.clone()
+                }
+                (None, _) => {
+                    self.blockers.push(format!(
+                        "workload {}: {name} couldn't be looked up, so there is no digest to run",
+                        w.name
+                    ));
+                    continue;
+                }
+            };
+            if w.network == WorkloadNetwork::Host || !w.ports.is_empty() {
+                self.blockers.push(format!(
+                    "workload {}: this version of Tarn can't give workloads a network yet",
+                    w.name
+                ));
+            }
+            for b in &w.bind {
+                let known = cfg.storage.datasets.iter().any(|d| d.name == b.dataset)
+                    || obs.datasets.values().flatten().any(|d| *d == b.dataset);
+                if !known {
+                    self.blockers.push(format!(
+                        "workload {}: dataset {} doesn't exist; add it to storage.datasets to create it",
+                        w.name, b.dataset
+                    ));
+                }
+            }
+            let id_base = from.map(|d| d.id_base).unwrap_or_else(|| {
+                (ID_BASE..)
+                    .step_by(1 << 16)
+                    .find(|b| !taken.contains(b))
+                    .expect("there are more IDs than workloads")
+            });
+            taken.insert(id_base);
+            let to = Deployment {
+                owner: w.owner(cfg),
+                workload: Workload {
+                    image: name,
+                    ..w.clone()
+                },
+                digest,
+                id_base,
+            };
+            if from != Some(&to) {
+                steps.push(Step::DeployWorkload {
+                    from: from.cloned().map(Box::new),
+                    to: Box::new(to),
+                });
+            }
+        }
+        steps
+    }
+}
+
 fn settled_leaves(v: &Vdev) -> Vec<&str> {
     if v.name.starts_with("replacing-") {
         vec![]

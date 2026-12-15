@@ -96,6 +96,46 @@ pub struct Deployment {
     pub owner: Option<FileOwner>,
 }
 
+impl Workload {
+    /// Its `user` and that user's groups, the first of which owns new files.
+    pub fn owner(&self, cfg: &Config) -> Option<FileOwner> {
+        let user = self.user.as_ref()?;
+        let user = cfg.identity.users.iter().find(|u| u.name == *user)?;
+        let groups: Vec<u32> = user
+            .groups
+            .iter()
+            .filter_map(|g| cfg.identity.groups.iter().find(|x| x.name == *g))
+            .map(|g| g.gid)
+            .collect();
+        Some(FileOwner {
+            uid: user.uid,
+            gid: *groups.first()?,
+            groups,
+        })
+    }
+}
+
+impl Deployment {
+    /// What the steps that get its image work from, which see nothing else.
+    pub fn wanted(&self) -> WantedImage {
+        WantedImage {
+            image: self.workload.image.clone(),
+            digest: self.digest.clone(),
+            mounts: self.workload.bind.iter().map(|b| b.path.clone()).collect(),
+        }
+    }
+}
+
+/// The image to run, and where it needs folders to mount datasets on: it is
+/// read-only, so they have to be packed with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WantedImage {
+    pub image: String,
+    pub digest: Digest,
+    pub mounts: Vec<String>,
+}
+
 /// Whose files a workload reads and writes in its datasets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -139,7 +179,6 @@ fn host_ports(cfg: &Config) -> BTreeMap<(Protocol, u16), String> {
 }
 
 pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
-    let users: BTreeSet<&str> = cfg.identity.users.iter().map(|u| u.name.as_str()).collect();
     let mut names = BTreeSet::new();
     let mut ports = host_ports(cfg);
     for (i, w) in cfg.workloads.iter().enumerate() {
@@ -160,10 +199,17 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
             e.push(format!("{p}.image"), err.to_string());
         }
         match &w.user {
-            Some(u) if !users.contains(u.as_str()) => e.push(
-                format!("{p}.user"),
-                format!("user {u:?} is not defined in identity.users"),
-            ),
+            Some(u) => match cfg.identity.users.iter().find(|x| x.name == *u) {
+                None => e.push(
+                    format!("{p}.user"),
+                    format!("user {u:?} is not defined in identity.users"),
+                ),
+                Some(x) if x.groups.is_empty() => e.push(
+                    format!("{p}.user"),
+                    format!("user {u:?} needs a group: its first owns the workload's files"),
+                ),
+                Some(_) => {}
+            },
             None if !w.bind.is_empty() => e.push(
                 format!("{p}.user"),
                 "needed to own the workload's files in the datasets it binds",
@@ -248,7 +294,9 @@ mod tests {
         serde_yaml_ng::from_str(&format!(
             r#"
 version: v1alpha1
-identity: {{ users: [ {{ name: media, uid: 2000 }} ] }}
+identity:
+  groups: [ {{ name: media, gid: 2000 }}, {{ name: apps, gid: 2100 }} ]
+  users: [ {{ name: media, uid: 2000, groups: [media, apps] }}, {{ name: alone, uid: 2001 }} ]
 storage:
   pools:
     - {{ name: tank, mode: import, guid: "42" }}
@@ -288,6 +336,12 @@ workloads:
         let plain = &cfg.workloads[1];
         assert_eq!(plain.network, WorkloadNetwork::Private);
         assert!(plain.capabilities.is_empty() && plain.ports.is_empty());
+        assert_eq!(plain.owner(&cfg), None);
+        let owner = cfg.workloads[0].owner(&cfg).unwrap();
+        assert_eq!(
+            (owner.uid, owner.gid, owner.groups),
+            (2000, 2000, vec![2000, 2100])
+        );
     }
 
     #[test]
@@ -311,6 +365,7 @@ workloads:
       - { dataset: tank/x, path: / }
       - { dataset: tank/x, path: /x/y }
       - { dataset: tank/x, path: /tmpfiles }
+  - { name: d, image: "ghcr.io/a/b:1", user: alone }
 "#,
         );
         for needle in [
@@ -331,6 +386,7 @@ workloads:
             "workloads[4].bind[3].path: Tarn provides /proc",
             "workloads[4].bind[4].path",
             "workloads[4].bind[5].path: overlaps the binding at /x",
+            "workloads[5].user: user \"alone\" needs a group",
         ] {
             assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
         }
