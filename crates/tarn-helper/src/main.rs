@@ -32,6 +32,8 @@ mod unix {
     /// How often to read SMART: often enough to catch a disk heating up, while
     /// smartctl's own `-n standby` leaves sleeping disks asleep.
     const SMART_CHECK: Duration = Duration::from_secs(5 * 60);
+    /// How often the bays' fault lights are brought up to date.
+    const LIGHTS_CHECK: Duration = Duration::from_secs(15);
 
     #[derive(Clone, Copy, ValueEnum)]
     enum Backend {
@@ -240,6 +242,16 @@ mod unix {
                             Err(e) => tracing::warn!("smart: list disks: {e}"),
                         }
                         std::thread::sleep(SMART_CHECK);
+                    }
+                });
+                let (disks, pools, readings) = (inv.clone(), zfs.clone(), smart.clone());
+                std::thread::spawn(move || {
+                    let mut lights = tarn_host::lights::Lights::default();
+                    loop {
+                        if let Err(e) = lights.refresh(&*disks, &*pools, &readings.readings()) {
+                            tracing::warn!("fault lights: {e}");
+                        }
+                        std::thread::sleep(LIGHTS_CHECK);
                     }
                 });
                 Arc::new(Local::new(inv, zfs, approvals).with_smart(smart))

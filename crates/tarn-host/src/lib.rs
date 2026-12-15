@@ -7,6 +7,7 @@
 //! and runs only with an admin's signature over those exact steps, so the
 //! caller can neither run arbitrary commands nor approve changes itself.
 
+pub mod lights;
 pub mod metrics;
 pub mod os;
 pub mod scrub;
@@ -79,9 +80,19 @@ pub struct DiskInfo {
     pub disk: Disk,
     /// The imported pool the disk is part of, if any.
     pub member_of: Option<String>,
+    /// The drive bay it is in, if the host can tell.
+    #[serde(default)]
+    pub bay: Option<BayInfo>,
     /// The latest SMART reading, if the disk has been read.
     #[serde(default)]
     pub smart: Option<smart::Health>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BayInfo {
+    /// Empty for NVMe, whose slots are the host's own.
+    pub enclosure: String,
+    pub slot: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +110,9 @@ pub struct Applied {
 /// The privileged operations, all blocking.
 pub trait Host: Send + Sync {
     fn disks(&self) -> Result<Vec<DiskInfo>, HostError>;
+    /// Turn the locate light of a disk's bay on or off. `disk` is its kernel
+    /// name, serial or WWN.
+    fn locate(&self, disk: &str, on: bool) -> Result<(), HostError>;
     fn pools(&self) -> Result<PoolsInfo, HostError>;
     fn plan(&self, cfg: &Config) -> Result<Plan, HostError>;
     /// Plan again and apply, if `approval` is an admin's signature over the
@@ -302,10 +316,38 @@ impl Host for Local {
             .into_iter()
             .map(|disk| DiskInfo {
                 member_of: members.get(&disk.name).cloned(),
+                bay: self.inv.bay(&disk.name).map(|b| BayInfo {
+                    enclosure: b.enclosure,
+                    slot: b.slot,
+                }),
                 smart: readings.get(&disk.name).map(smart::Health::from),
                 disk,
             })
             .collect())
+    }
+
+    fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {
+        let invalid = |m: String| HostError::new(ErrorKind::Invalid, m);
+        let found: Vec<Disk> = self
+            .inv
+            .disks()
+            .map_err(unavailable)?
+            .into_iter()
+            .filter(|d| d.name == disk || d.matches_serial(disk) || d.matches_wwn(disk))
+            .collect();
+        let [d] = &found[..] else {
+            return Err(invalid(if found.is_empty() {
+                format!("no disk {disk} is attached")
+            } else {
+                format!("{disk} matches more than one disk; use a kernel name or WWN")
+            }));
+        };
+        let light = self
+            .inv
+            .bay(&d.name)
+            .and_then(|b| b.locate)
+            .ok_or_else(|| invalid(format!("the bay of {} has no locate light", d.name)))?;
+        tarn_disks::set_light(&light, on).map_err(unavailable)
     }
 
     fn pools(&self) -> Result<PoolsInfo, HostError> {

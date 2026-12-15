@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
-    ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, PlanRequest, PoolsRequest,
-    SystemRequest, VersionRequest,
+    ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
+    PoolsRequest, SystemRequest, VersionRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -603,6 +603,14 @@ async fn read_certificates_can_look_but_not_apply() {
         .unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "{err}");
     assert!(err.message().contains("admin"), "{err}");
+    let err = c
+        .locate(LocateRequest {
+            disk: "sda".into(),
+            on: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
 }
 
 #[tokio::test]

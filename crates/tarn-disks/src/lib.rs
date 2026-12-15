@@ -1,5 +1,6 @@
 //! Disk discovery by stable identity, signature probing and wiping.
 
+mod bay;
 pub mod fake;
 mod probe;
 mod sysfs;
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use bay::{Bay, is_lit, set_light};
 pub use probe::{probe, wipe, wipe_file};
 pub use sysfs::SysfsInventory;
 
@@ -91,6 +93,8 @@ pub trait Inventory: Send + Sync {
     fn wipe(&self, disk: &Disk) -> io::Result<()>;
     /// The kernel name of the whole disk that a device path (possibly a partition) is on.
     fn disk_for_path(&self, path: &Path) -> Option<String>;
+    /// The drive bay the disk named `disk` is in, if the host can tell.
+    fn bay(&self, disk: &str) -> Option<Bay>;
 }
 
 /// Normalize the WWN spellings found in sysfs, by-id links and configs to one form.

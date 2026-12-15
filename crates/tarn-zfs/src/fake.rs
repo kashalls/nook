@@ -31,6 +31,8 @@ struct State {
     next_guid: u64,
     calls: Vec<String>,
     fail: Option<String>,
+    /// States of devices that aren't ONLINE.
+    device_states: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Default)]
@@ -115,6 +117,14 @@ impl FakeZfs {
         }
     }
 
+    pub fn set_device_state(&self, device: &Path, state: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .device_states
+            .insert(device.into(), state.into());
+    }
+
     /// Make the next mutating call whose name contains `op` fail.
     pub fn fail_next(&self, op: &str) {
         self.state.lock().unwrap().fail = Some(op.into());
@@ -154,7 +164,11 @@ impl Zfs for FakeZfs {
             .iter()
             .filter(|p| p.imported)
             .map(|p| {
-                let leaves: Vec<Vdev> = p.devices.iter().map(|d| leaf(d, "ONLINE")).collect();
+                let leaves: Vec<Vdev> = p
+                    .devices
+                    .iter()
+                    .map(|d| leaf(d, st.device_states.get(d).map_or("ONLINE", |s| s)))
+                    .collect();
                 let vdevs = match &p.vdev_type {
                     Some(t) => vec![Vdev {
                         children: leaves,

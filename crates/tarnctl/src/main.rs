@@ -14,8 +14,8 @@ use clap::{Args, Parser, Subcommand};
 use context::{Context, Overrides, TarnConfig};
 use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
-    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, PlanRequest, PoolsRequest,
-    VersionRequest,
+    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
+    PoolsRequest, VersionRequest,
 };
 use tarn_api::{TarnClient, pki};
 use tarn_config::Config;
@@ -59,7 +59,10 @@ enum Cmd {
     /// Show client and host versions.
     Version,
     /// List the host's disks and the pools they belong to.
-    Disks,
+    Disks {
+        #[command(subcommand)]
+        cmd: Option<DisksCmd>,
+    },
     /// Show imported pools and pools available to import.
     Pools,
     /// What has happened on the host: pools and disks changing, configs
@@ -131,6 +134,18 @@ enum ImageCmd {
         /// Directory written by `tarnctl pki init`. ca-key.pem is never copied.
         #[arg(long)]
         pki: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum DisksCmd {
+    /// Turn on the locate light of a disk's bay, to find it in the rack.
+    Locate {
+        /// The disk's name, serial or WWN.
+        disk: String,
+        /// Turn the light off again.
+        #[arg(long)]
+        off: bool,
     },
 }
 
@@ -314,7 +329,21 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 println!("image:  {}", v.image_version);
             }
         }
-        Cmd::Disks => {
+        Cmd::Disks {
+            cmd: Some(DisksCmd::Locate { disk, off }),
+        } => {
+            client(&cli.conn)
+                .await?
+                .locate(LocateRequest {
+                    disk: disk.clone(),
+                    on: !off,
+                })
+                .await
+                .map_err(status)?;
+            let state = if off { "off" } else { "on" };
+            println!("Turned {state} the locate light of {disk}.");
+        }
+        Cmd::Disks { cmd: None } => {
             let r = client(&cli.conn)
                 .await?
                 .disks(DisksRequest {})

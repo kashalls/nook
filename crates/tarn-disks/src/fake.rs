@@ -1,15 +1,17 @@
 //! In-memory inventory for tests and development.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use crate::{Disk, Inventory, Signature};
+use crate::{Bay, Disk, Inventory, Signature};
 
 #[derive(Default)]
 pub struct FakeInventory {
     disks: Mutex<Vec<(Disk, Vec<Signature>)>>,
     wiped: Mutex<Vec<String>>,
+    bays: Mutex<BTreeMap<String, Bay>>,
 }
 
 impl FakeInventory {
@@ -17,6 +19,7 @@ impl FakeInventory {
         Self {
             disks: Mutex::new(disks),
             wiped: Mutex::default(),
+            bays: Mutex::default(),
         }
     }
 
@@ -40,6 +43,10 @@ impl FakeInventory {
         if let Some((_, s)) = disks.iter_mut().find(|(d, _)| d.name == name) {
             *s = sigs;
         }
+    }
+
+    pub fn set_bay(&self, name: &str, bay: Bay) {
+        self.bays.lock().unwrap().insert(name.into(), bay);
     }
 
     pub fn remove(&self, name: &str) {
@@ -96,6 +103,10 @@ impl Inventory for FakeInventory {
                 })
                 .then(|| d.name.clone())
         })
+    }
+
+    fn bay(&self, disk: &str) -> Option<Bay> {
+        self.bays.lock().unwrap().get(disk).cloned()
     }
 }
 

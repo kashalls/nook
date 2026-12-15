@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Disk, Inventory, Signature, normalize_wwn, probe, wipe};
+use crate::{Bay, Disk, Inventory, Signature, normalize_wwn, probe, wipe};
 
 /// Kernel block devices that are never physical disks.
 const SKIP_PREFIXES: &[&str] = &["loop", "ram", "zram", "dm-", "md", "sr", "zd", "nbd", "fd"];
@@ -19,7 +19,7 @@ impl Default for SysfsInventory {
     }
 }
 
-fn read_trim(p: impl AsRef<Path>) -> Option<String> {
+pub(crate) fn read_trim(p: impl AsRef<Path>) -> Option<String> {
     let s = fs::read_to_string(p).ok()?;
     let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     (!s.is_empty()).then(|| s.to_string())
@@ -170,6 +170,10 @@ impl Inventory for SysfsInventory {
         } else {
             Some(name.to_string())
         }
+    }
+
+    fn bay(&self, disk: &str) -> Option<Bay> {
+        crate::bay::find(&self.sys, disk)
     }
 }
 

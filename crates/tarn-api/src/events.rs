@@ -201,12 +201,16 @@ pub fn changes(
         }
     }
     for (name, d) in old_d.iter().filter(|(n, _)| !new_d.contains_key(*n)) {
+        let bay = match &d.bay {
+            Some(b) if !b.slot.is_empty() => format!(" from bay {}", b.slot),
+            _ => String::new(),
+        };
         let (severity, message) = if d.member_of.is_empty() {
-            (Severity::Info, format!("disk {name} removed"))
+            (Severity::Info, format!("disk {name} removed{bay}"))
         } else {
             (
                 Severity::Critical,
-                format!("disk {name} removed; it was in pool {}", d.member_of),
+                format!("disk {name} removed{bay}; it was in pool {}", d.member_of),
             )
         };
         out.push(event(severity, "disk.removed", name, message));
@@ -355,6 +359,7 @@ pub fn utc(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v1alpha1::Bay;
 
     fn pool(health: &str, disk_state: &str, read_errors: u64) -> Pool {
         Pool {
@@ -387,7 +392,16 @@ mod tests {
     fn a_pulled_disk_is_critical() {
         let before = (
             vec![pool("ONLINE", "ONLINE", 0)],
-            vec![disk("sda", "tank"), disk("sdb", "")],
+            vec![
+                Disk {
+                    bay: Some(Bay {
+                        slot: "5".into(),
+                        ..Bay::default()
+                    }),
+                    ..disk("sda", "tank")
+                },
+                disk("sdb", ""),
+            ],
         );
         let after = (vec![pool("DEGRADED", "REMOVED", 2)], vec![]);
         let e = changes(&before.0, &before.1, &after.0, &after.1);
@@ -411,7 +425,10 @@ mod tests {
                 (i, "disk.removed", "sdb"),
             ]
         );
-        assert_eq!(e[4].message, "disk sda removed; it was in pool tank");
+        assert_eq!(
+            e[4].message,
+            "disk sda removed from bay 5; it was in pool tank"
+        );
     }
 
     #[test]

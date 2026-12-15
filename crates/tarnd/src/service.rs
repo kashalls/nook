@@ -6,9 +6,10 @@ use tarn_api::pki::Role;
 use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
     ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, Event, EventsRequest,
-    GetConfigRequest, GetConfigResponse, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse,
-    RebootRequest, RebootResponse, Severity, SystemRequest, SystemResponse, UpdatesRequest,
-    UpdatesResponse, UpgradeRequest, UpgradeResponse, VersionRequest, VersionResponse,
+    GetConfigRequest, GetConfigResponse, LocateRequest, LocateResponse, PlanRequest, PlanResponse,
+    PoolsRequest, PoolsResponse, RebootRequest, RebootResponse, Severity, SystemRequest,
+    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse,
+    VersionRequest, VersionResponse,
 };
 use tarn_config::Config;
 use tarn_host::{ErrorKind, Host, HostError};
@@ -201,6 +202,16 @@ impl tarn_api::Tarn for Service {
             .map(crate::disk)
             .collect();
         Ok(Response::new(DisksResponse { disks }))
+    }
+
+    async fn locate(
+        &self,
+        req: Request<LocateRequest>,
+    ) -> Result<Response<LocateResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let LocateRequest { disk, on } = req.into_inner();
+        self.blocking(move |h| h.locate(&disk, on)).await?;
+        Ok(Response::new(LocateResponse {}))
     }
 
     async fn pools(&self, req: Request<PoolsRequest>) -> Result<Response<PoolsResponse>, Status> {

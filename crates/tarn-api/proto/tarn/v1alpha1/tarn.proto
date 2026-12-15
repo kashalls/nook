@@ -6,6 +6,8 @@ package tarn.v1alpha1;
 service Tarn {
   rpc Version(VersionRequest) returns (VersionResponse);
   rpc Disks(DisksRequest) returns (DisksResponse);
+  // Turn the locate light of a disk's bay on or off. Needs the admin role.
+  rpc Locate(LocateRequest) returns (LocateResponse);
   rpc Pools(PoolsRequest) returns (PoolsResponse);
   // Compute the plan for a config without changing anything.
   rpc Plan(PlanRequest) returns (PlanResponse);
@@ -145,7 +147,23 @@ message Disk {
   string member_of = 10;
   // The latest SMART reading; unset until the disk has been read.
   SmartHealth smart = 11;
+  // The drive bay the disk is in; unset if the host can't tell.
+  Bay bay = 12;
 }
+
+message Bay {
+  // The enclosure's identifier; empty for NVMe, whose slots are the host's own.
+  string enclosure = 1;
+  string slot = 2;
+}
+
+message LocateRequest {
+  // The disk's kernel name, serial or WWN.
+  string disk = 1;
+  bool on = 2;
+}
+
+message LocateResponse {}
 
 message SmartHealth {
   // The drive's overall self-assessment; unset if it gave none.

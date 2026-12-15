@@ -163,6 +163,10 @@ pub fn disk(d: &DiskInfo) -> tarn_api::v1alpha1::Disk {
             nvme_critical_warning: h.nvme.map_or(0, |n| n.0),
             nvme_media_errors: h.nvme.map_or(0, |n| n.1),
         }),
+        bay: d.bay.as_ref().map(|b| tarn_api::v1alpha1::Bay {
+            enclosure: b.enclosure.clone(),
+            slot: b.slot.clone(),
+        }),
         ..tarn_api::disk(&d.disk, d.member_of.as_deref())
     }
 }
