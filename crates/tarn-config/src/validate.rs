@@ -15,10 +15,10 @@ impl std::fmt::Display for ValidationError {
 }
 
 #[derive(Default)]
-struct Errs(Vec<ValidationError>);
+pub(crate) struct Errs(Vec<ValidationError>);
 
 impl Errs {
-    fn push(&mut self, path: impl Into<String>, message: impl Into<String>) {
+    pub(crate) fn push(&mut self, path: impl Into<String>, message: impl Into<String>) {
         self.0.push(ValidationError {
             path: path.into(),
             message: message.into(),
@@ -57,6 +57,7 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     validate_network(cfg, &mut e);
     validate_logging(cfg, &mut e);
     validate_shares(cfg, &mut e);
+    crate::workload::validate(cfg, &mut e);
     e.0
 }
 
@@ -460,16 +461,16 @@ fn valid_prefix(a: &str) -> bool {
 
 fn valid_hostname(h: &str) -> bool {
     // The kernel keeps at most 64 bytes.
-    !h.is_empty()
-        && h.len() <= 64
-        && h.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    h.len() <= 64 && h.split('.').all(valid_label)
+}
+
+pub(crate) fn valid_label(l: &str) -> bool {
+    !l.is_empty()
+        && l.len() <= 63
+        && !l.starts_with('-')
+        && !l.ends_with('-')
+        && l.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn valid_account_name(n: &str) -> bool {
@@ -503,7 +504,7 @@ fn valid_pool_name(n: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_dataset_name(n: &str) -> Result<(), String> {
+pub(crate) fn valid_dataset_name(n: &str) -> Result<(), String> {
     if n.len() > 255 {
         return Err(format!("dataset name {n:?} is longer than 255 characters"));
     }

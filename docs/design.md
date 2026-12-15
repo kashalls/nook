@@ -128,6 +128,7 @@ workloads:
     bind:
       - dataset: tank/apps/jellyfin     # created on demand under tank/apps
         path: /config
+        access: rw
         properties: { recordsize: 16K }
       - dataset: tank/media
         path: /media
@@ -180,7 +181,7 @@ To prove first: starting `crun` without root while still mapping a whole range o
 A binding is the only way a workload sees host storage. It names:
 
 - **dataset:** existing, or created on demand under a parent the workload is allowed to create in.
-- **access:** `ro` or `rw`. Read-only is enforced by a read-only bind mount, not trust.
+- **access:** `ro` (the default) or `rw`. Read-only is enforced by a read-only bind mount, not trust.
 - **identity:** the workload runs as a named Tarn user; there are no raw UIDs in workload specs.
 - **properties and quota:** a workload may request properties (recordsize, compression) on datasets it owns, never on shared ones.
 
