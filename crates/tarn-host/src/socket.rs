@@ -15,7 +15,7 @@ use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
 
 use crate::{
-    Action, Applied, DiskInfo, ErrorKind, Host, HostError, LogLine, PoolsInfo, Updates,
+    Action, Applied, BayInfo, DiskInfo, ErrorKind, Host, HostError, LogLine, PoolsInfo, Updates,
     WorkloadList,
 };
 
@@ -27,6 +27,7 @@ pub const MAX_REQUEST: u64 = 1 << 20;
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     Disks {},
+    EmptyBays {},
     Locate {
         disk: String,
         on: bool,
@@ -89,6 +90,7 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
     };
     match req {
         Request::Disks {} => reply(host.disks()),
+        Request::EmptyBays {} => reply(host.empty_bays()),
         Request::Locate { disk, on } => reply(host.locate(&disk, on)),
         Request::Pools {} => reply(host.pools()),
         Request::Plan { config } => reply(validated(config).and_then(|c| host.plan(&c))),
@@ -186,6 +188,10 @@ impl Remote {
 impl Host for Remote {
     fn disks(&self) -> Result<Vec<DiskInfo>, HostError> {
         self.call(&Request::Disks {})
+    }
+
+    fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError> {
+        self.call(&Request::EmptyBays {})
     }
 
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {

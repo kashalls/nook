@@ -74,7 +74,11 @@ fn main() -> std::process::ExitCode {
             system: Some(system),
             pools,
             importable,
-            disks: Vec::new(),
+            disks: host
+                .disks()
+                .map(|d| d.iter().map(tarnd::disk).collect())
+                .unwrap_or_default(),
+            empty_bays: Vec::new(),
         };
         dash.update(Ok(snap), SystemTime::now());
         let console = Console {

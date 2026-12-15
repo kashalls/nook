@@ -81,7 +81,7 @@ Boot it with UEFI and Secure Boot off. The root partition grows into the rest of
 ```sh
 tarnctl version          # in a VM: tarnctl -e localhost:51000 version
 tarnctl disks
-tarnctl dashboard        # q to quit
+tarnctl dashboard        # l for the disk layout, q to quit
 ```
 
 `pki init` made a context pointing at the first `--san`, so on a LAN no `-e` is needed.

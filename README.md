@@ -66,7 +66,7 @@ tarnctl apply -f tarn.yaml                    # refused: prints the hash to appr
 tarnctl apply -f tarn.yaml --approve <hash>
 tarnctl pools
 tarnctl events -f                             # what happens, as it happens
-tarnctl dashboard                             # live view; q to quit
+tarnctl dashboard                             # live view; l for the disk layout, q to quit
 
 # Metrics need a client certificate too; issue one that can only scrape.
 tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom

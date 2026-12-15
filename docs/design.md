@@ -246,8 +246,9 @@ No shell, but no dead ends either:
   - pool health and capacity;
   - scrub and resilver progress;
   - per-disk state and temperature;
+  - on `l`, how the disks are laid out: each pool's mirrors and other groups with a box per disk, then the disks nothing uses, the ones the host runs from and, where the enclosure reports them, empty bays;
   - recent events.
-  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The host's console draws the same dashboard with the same code, minus disks and events, plus the endpoint and the server certificate's fingerprint.
+  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The host's console draws the same dashboard with the same code, with a one-line count of the disks by use instead of the disk and event lists, plus the endpoint and the server certificate's fingerprint.
 
 ## Kubernetes integration
 

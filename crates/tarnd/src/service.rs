@@ -210,13 +210,11 @@ impl tarn_api::Tarn for Service {
 
     async fn disks(&self, req: Request<DisksRequest>) -> Result<Response<DisksResponse>, Status> {
         allow(&req, Role::Read)?;
-        let disks = self
-            .blocking(|h| h.disks())
-            .await?
-            .iter()
-            .map(crate::disk)
-            .collect();
-        Ok(Response::new(DisksResponse { disks }))
+        let (disks, empty) = self.blocking(|h| Ok((h.disks()?, h.empty_bays()?))).await?;
+        Ok(Response::new(DisksResponse {
+            disks: disks.iter().map(crate::disk).collect(),
+            empty_bays: empty.iter().map(crate::bay).collect(),
+        }))
     }
 
     async fn locate(

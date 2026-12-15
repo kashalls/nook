@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Bay, Disk, Inventory, Signature, normalize_wwn, probe, wipe};
+use crate::{Bay, Disk, Inventory, Signature, Usage, normalize_wwn, probe, wipe};
 
 /// Kernel block devices that are never physical disks.
 const SKIP_PREFIXES: &[&str] = &["loop", "ram", "zram", "dm-", "md", "sr", "zd", "nbd", "fd"];
@@ -11,6 +11,7 @@ const SKIP_PREFIXES: &[&str] = &["loop", "ram", "zram", "dm-", "md", "sr", "zd",
 pub struct SysfsInventory {
     sys: PathBuf,
     dev: PathBuf,
+    mountinfo: PathBuf,
 }
 
 impl Default for SysfsInventory {
@@ -23,6 +24,16 @@ pub(crate) fn read_trim(p: impl AsRef<Path>) -> Option<String> {
     let s = fs::read_to_string(p).ok()?;
     let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The devices built on the disk or partition at `dir`.
+fn holders(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir.join("holders"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
 }
 
 /// Serial number from SCSI VPD page 0x80: a 4-byte header, then the ASCII serial.
@@ -51,7 +62,19 @@ impl SysfsInventory {
         Self {
             sys: sys.into(),
             dev: dev.into(),
+            mountinfo: "/proc/self/mountinfo".into(),
         }
+    }
+
+    /// The folders of a disk and its partitions.
+    fn disk_and_partitions(&self, name: &str) -> io::Result<Vec<PathBuf>> {
+        let base = self.sys.join("block").join(name);
+        let parts: Vec<_> = fs::read_dir(&base)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.join("partition").exists())
+            .collect();
+        Ok([base].into_iter().chain(parts).collect())
     }
 
     /// by-id link names that point at `name`, best first.
@@ -131,21 +154,8 @@ impl Inventory for SysfsInventory {
     }
 
     fn wipe(&self, disk: &Disk) -> io::Result<()> {
-        let base = self.sys.join("block").join(&disk.name);
-        let mut dirs = vec![base.clone()];
-        for e in fs::read_dir(&base)?.filter_map(Result::ok) {
-            if e.path().join("partition").exists() {
-                dirs.push(e.path());
-            }
-        }
-        for dir in dirs {
-            let holders: Vec<String> = fs::read_dir(dir.join("holders"))
-                .map(|rd| {
-                    rd.filter_map(Result::ok)
-                        .filter_map(|e| e.file_name().into_string().ok())
-                        .collect()
-                })
-                .unwrap_or_default();
+        for dir in self.disk_and_partitions(&disk.name)? {
+            let holders = holders(&dir);
             if !holders.is_empty() {
                 let name = dir.file_name().unwrap_or_default().to_string_lossy();
                 return Err(io::Error::other(format!(
@@ -174,6 +184,25 @@ impl Inventory for SysfsInventory {
 
     fn bay(&self, disk: &str) -> Option<Bay> {
         crate::bay::find(&self.sys, disk)
+    }
+
+    fn empty_bays(&self) -> Vec<Bay> {
+        crate::bay::empty(&self.sys)
+    }
+
+    fn usage(&self, disk: &str) -> Usage {
+        let dirs = self.disk_and_partitions(disk).unwrap_or_default();
+        let mounts = fs::read_to_string(&self.mountinfo).unwrap_or_default();
+        let mounted: Vec<_> = mounts.lines().filter_map(|l| l.split(' ').nth(2)).collect();
+        let used = dirs.iter().any(|d| {
+            let number = read_trim(d.join("dev"));
+            !holders(d).is_empty() || number.is_some_and(|n| mounted.contains(&&n[..]))
+        });
+        match dirs.len() {
+            _ if used => Usage::Host,
+            0 | 1 => Usage::Unused,
+            _ => Usage::Partitioned,
+        }
     }
 }
 
@@ -306,6 +335,24 @@ mod tests {
             Some("nvme0n1")
         );
         assert_eq!(f.inv.disk_for_path(Path::new("/nonexistent/file")), None);
+    }
+
+    #[test]
+    fn says_what_a_disk_is_used_for() {
+        let mut f = fixture();
+        f.inv.mountinfo = f.root.join("mountinfo");
+        assert_eq!(f.inv.usage("sda"), Usage::Partitioned);
+        assert_eq!(f.inv.usage("sdb"), Usage::Unused);
+
+        write(f.root.join("sys/block/sda/sda1/dev"), b"8:1\n");
+        let mounts = |number: &str| format!("36 35 {number} / /boot rw - vfat /dev/sda1 rw\n");
+        write(f.inv.mountinfo.clone(), mounts("8:17").as_bytes());
+        assert_eq!(f.inv.usage("sda"), Usage::Partitioned);
+        write(f.inv.mountinfo.clone(), mounts("8:1").as_bytes());
+        assert_eq!(f.inv.usage("sda"), Usage::Host);
+
+        fs::create_dir_all(f.root.join("sys/block/sdb/holders/dm-0")).unwrap();
+        assert_eq!(f.inv.usage("sdb"), Usage::Host);
     }
 
     #[test]

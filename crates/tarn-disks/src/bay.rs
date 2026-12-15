@@ -39,13 +39,42 @@ pub(crate) fn find(sys: &Path, disk: &str) -> Option<Bay> {
     }
 }
 
+pub(crate) fn empty(sys: &Path) -> Vec<Bay> {
+    let dirs = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten();
+    let mut bays: Vec<Bay> = dirs(&sys.join("class/enclosure"))
+        .filter_map(|e| fs::canonicalize(e.path()).ok())
+        .flat_map(|e| dirs(&e).map(|c| c.path()).collect::<Vec<_>>())
+        .filter(|c| {
+            read_trim(c.join("type")).is_some_and(|t| t == "device" || t == "array device")
+                && read_trim(c.join("status")).as_deref() == Some("not installed")
+                && !c.join("device").exists()
+        })
+        .filter_map(|c| slot(&c))
+        .collect();
+    bays.sort_by(|a, b| {
+        let key = |b: &Bay| {
+            (
+                b.enclosure.clone(),
+                b.slot.parse::<u32>().ok(),
+                b.slot.clone(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+    bays
+}
+
 fn enclosure(dev: &Path) -> Option<Bay> {
     let link = fs::read_dir(dev).ok()?.flatten().find(|e| {
         e.file_name()
             .to_str()
             .is_some_and(|n| n.starts_with("enclosure_device:"))
     })?;
-    let bay = fs::canonicalize(link.path()).ok()?;
+    slot(&fs::canonicalize(link.path()).ok()?)
+}
+
+/// The bay at `bay`, a folder in its enclosure's.
+fn slot(bay: &Path) -> Option<Bay> {
     let light = |name: &str| Some(bay.join(name)).filter(|p| p.exists());
     Some(Bay {
         enclosure: read_trim(bay.parent()?.join("id")).unwrap_or_default(),
@@ -132,6 +161,31 @@ mod tests {
         }
         set_light(&fault, true).unwrap();
         assert!(is_lit(&fault).unwrap());
+    }
+
+    #[test]
+    fn finds_bays_with_nothing_in_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sys = tmp.path();
+        assert_eq!(empty(sys), []);
+        let enclosure = sys.join("devices/host0/0:0:8:0/enclosure/0:0:8:0");
+        write(enclosure.join("id"), "0x1\n");
+        let component = |name: &str, kind: &str, status: &str| {
+            let dir = enclosure.join(name);
+            write(dir.join("type"), kind);
+            write(dir.join("status"), status);
+            write(dir.join("slot"), name);
+            dir
+        };
+        component("10", "array device\n", "not installed\n");
+        component("9", "device\n", "not installed\n");
+        component("8", "array device\n", "unsupported\n");
+        let used = component("7", "array device\n", "not installed\n");
+        fs::create_dir_all(used.join("device")).unwrap();
+        fs::create_dir_all(sys.join("class/enclosure")).unwrap();
+        symlink(&enclosure, sys.join("class/enclosure/0:0:8:0")).unwrap();
+        let slots: Vec<_> = empty(sys).into_iter().map(|b| b.slot).collect();
+        assert_eq!(slots, ["9", "10"]);
     }
 
     #[test]

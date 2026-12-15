@@ -85,6 +85,18 @@ impl std::fmt::Display for Signature {
     }
 }
 
+/// What a disk outside every pool is used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Usage {
+    /// Something on it is mounted, or the kernel built another device on it.
+    Host,
+    /// Has partitions that nothing uses.
+    Partitioned,
+    /// Neither, which doesn't mean it is blank.
+    Unused,
+}
+
 pub trait Inventory: Send + Sync {
     fn disks(&self) -> io::Result<Vec<Disk>>;
     fn signatures(&self, disk: &Disk) -> io::Result<Vec<Signature>>;
@@ -95,6 +107,10 @@ pub trait Inventory: Send + Sync {
     fn disk_for_path(&self, path: &Path) -> Option<String>;
     /// The drive bay the disk named `disk` is in, if the host can tell.
     fn bay(&self, disk: &str) -> Option<Bay>;
+    /// The bays their enclosure says nothing is in.
+    fn empty_bays(&self) -> Vec<Bay>;
+    /// Found without reading the disk, which could wake it.
+    fn usage(&self, disk: &str) -> Usage;
 }
 
 /// Normalize the WWN spellings found in sysfs, by-id links and configs to one form.

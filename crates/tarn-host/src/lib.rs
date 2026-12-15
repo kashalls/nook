@@ -25,7 +25,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use tarn_config::Config;
 use tarn_disks::fake::FakeInventory;
-use tarn_disks::{Disk, Inventory};
+use tarn_disks::{Disk, Inventory, Usage};
 use tarn_pki::approval::{
     Approval, Refused, Verifier, reboot_digest, upgrade_digest, workload_digest,
 };
@@ -83,6 +83,10 @@ pub struct DiskInfo {
     pub disk: Disk,
     /// The imported pool the disk is part of, if any.
     pub member_of: Option<String>,
+    /// What that pool calls this disk's devices.
+    pub member_devices: Vec<String>,
+    /// What it is used for outside of pools.
+    pub usage: Usage,
     /// The drive bay it is in, if the host can tell.
     #[serde(default)]
     pub bay: Option<BayInfo>,
@@ -96,6 +100,15 @@ pub struct BayInfo {
     /// Empty for NVMe, whose slots are the host's own.
     pub enclosure: String,
     pub slot: String,
+}
+
+impl From<tarn_disks::Bay> for BayInfo {
+    fn from(b: tarn_disks::Bay) -> Self {
+        Self {
+            enclosure: b.enclosure,
+            slot: b.slot,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +126,8 @@ pub struct Applied {
 /// The privileged operations, all blocking.
 pub trait Host: Send + Sync {
     fn disks(&self) -> Result<Vec<DiskInfo>, HostError>;
+    /// The drive bays their enclosure says nothing is in.
+    fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError>;
     /// Turn the locate light of a disk's bay on or off. `disk` is its kernel
     /// name, serial or WWN.
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError>;
@@ -345,9 +360,11 @@ impl Host for Local {
             .unwrap_or_default();
         let pools = self.zfs.pools().map_err(unavailable)?;
         let mut members = BTreeMap::new();
+        let mut devices: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for p in &pools {
             for path in p.status.device_paths() {
                 if let Some(d) = self.inv.disk_for_path(Path::new(path)) {
+                    devices.entry(d.clone()).or_default().push(path.into());
                     members.insert(d, p.name.clone());
                 }
             }
@@ -359,13 +376,21 @@ impl Host for Local {
             .into_iter()
             .map(|disk| DiskInfo {
                 member_of: members.get(&disk.name).cloned(),
-                bay: self.inv.bay(&disk.name).map(|b| BayInfo {
-                    enclosure: b.enclosure,
-                    slot: b.slot,
-                }),
+                member_devices: devices.remove(&disk.name).unwrap_or_default(),
+                usage: self.inv.usage(&disk.name),
+                bay: self.inv.bay(&disk.name).map(BayInfo::from),
                 smart: readings.get(&disk.name).map(smart::Health::from),
                 disk,
             })
+            .collect())
+    }
+
+    fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError> {
+        Ok(self
+            .inv
+            .empty_bays()
+            .into_iter()
+            .map(BayInfo::from)
             .collect())
     }
 
