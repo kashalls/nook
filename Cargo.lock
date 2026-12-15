@@ -2682,6 +2682,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarn-workload"
+version = "0.3.0-rc.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tarn-config",
+ "tarn-oci",
+]
+
+[[package]]
 name = "tarn-zfs"
 version = "0.3.0-rc.2"
 dependencies = [

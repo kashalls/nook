@@ -1,0 +1,27 @@
+[Unit]
+Description=Workload %i
+Documentation=https://github.com/kashalls/tarn
+Requires=tarn-mount@%i.service
+After=tarn-mount@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/tarn-workload run %i
+Restart=always
+RestartSec=10
+# crun passes the signal on to the container.
+KillMode=mixed
+
+# `run` starts as root with only the right to change IDs, and gives that up
+# for the workload's own IDs before it starts crun.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+TemporaryFileSystem=/:ro /state:mode=1777,size=1m
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr -/bin -/lib -/lib64
+BindPaths=/run/tarn-workloads/%i
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

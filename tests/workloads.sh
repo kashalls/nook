@@ -1,0 +1,245 @@
+#!/bin/bash
+# Run workloads with tarn-workload and its systemd units, on a ZFS pool made of
+# a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
+# cryptsetup-bin, jq, and the units, users and binary installed as on a host.
+set -Eeuo pipefail
+trap 'echo "FAILED at line $LINENO" >&2' ERR
+
+base=$((1 << 30)) # the host's ID for the container's root
+work=/var/tmp/tarn-workloads-test
+etc=/etc/tarn/workloads
+host_ns=$(readlink /proc/self/ns/user)
+
+fail() {
+  echo "FAILED: $*" >&2
+  exit 1
+}
+
+cleanup() {
+  systemctl stop 'tarn-workload@*.service' 'tarn-mount@*.service' 2>/dev/null || true
+  rm -rf "$etc" /etc/systemd/system/tarn-fetch@.service.d /var/lib/tarn-fetch /var/lib/tarn-images
+  systemctl daemon-reload
+  zpool destroy tarnwl 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+cleanup
+mkdir -p "$work" "$etc"
+# The host's own /etc/tarn may be closed to other users.
+chmod 755 /etc/tarn "$etc"
+
+digest() { sha256sum "$1" | cut -d' ' -f1; }
+
+# The files every test image has. The caller adds more and then calls `image`.
+make_tree() {
+  local tree=$1
+  mkdir -p "$tree"/{bin,etc}
+  cp "$(command -v busybox)" "$tree/bin/busybox"
+  for a in sh cat id ls stat touch chown sleep nc; do ln -s busybox "$tree/bin/$a"; done
+  echo 'app:x:1000:1000::/:' >"$tree/etc/passwd"
+  echo "for uid 1000" >"$tree/etc/app"
+  echo "for root" >"$tree/etc/root"
+  chmod 600 "$tree"/etc/{app,root}
+  chown 1000:1000 "$tree/etc/app"
+}
+
+# image NAME USER SCRIPT: put an image made of NAME's tree where `fetch` would
+# have, and print its digest.
+image() {
+  local name=$1 user=$2 script=$3 dir=/var/lib/tarn-fetch/$1 layer config manifest
+  mkdir -p "$dir"
+  tar -C "$work/$name.tree" -cf "$dir/layer" .
+  layer=$(digest "$dir/layer")
+  jq -n --arg user "$user" --arg script "$script" --arg layer "sha256:$layer" '{
+    architecture: "amd64", os: "linux", rootfs: { type: "layers", diff_ids: [$layer] },
+    config: { User: $user, Cmd: ["sh", "-euc", $script], Env: ["PATH=/bin", "FROM=image"] }
+  }' >"$dir/config"
+  config=$(digest "$dir/config")
+  jq -n --arg layer "sha256:$layer" --argjson layer_size "$(stat -c %s "$dir/layer")" \
+    --arg config "sha256:$config" --argjson config_size "$(stat -c %s "$dir/config")" '{
+    schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
+    config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: $config, size: $config_size },
+    layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar", digest: $layer, size: $layer_size }]
+  }' >"$dir/manifest"
+  manifest=$(digest "$dir/manifest")
+  mv "$dir/layer" "$dir/$layer"
+  mv "$dir/config" "$dir/$config"
+  mv "$dir/manifest" "$dir/$manifest"
+  chown -R tarn-fetch: "$dir"
+  echo "sha256:$manifest"
+}
+
+# deploy NAME IMAGE DIGEST WORKLOAD: what an apply will write.
+deploy() {
+  jq -n --arg name "$1" --arg image "$2" --arg digest "$3" --argjson more "$4" --argjson base "$base" '{
+    workload: ({ name: $name, image: $image } + $more), digest: $digest, idBase: $base,
+    owner: { uid: 3000, gid: 3000, groups: [3000, 3100] }
+  }' >"$etc/$1.json"
+  chmod 600 "$etc/$1.json"
+  jq '{ image: .workload.image, digest, mounts: [.workload.bind[]?.path] }' "$etc/$1.json" >"$etc/$1.image.json"
+}
+
+logs() { journalctl --no-pager -o short-precise -u "tarn-*@$1.service"; }
+
+wait_for() {
+  local what=$1 name=$2
+  for _ in $(seq 60); do
+    if [ -e "$what" ]; then return; fi
+    sleep 1
+  done
+  logs "$name"
+  fail "$what never appeared"
+}
+
+# No process of the unit may have any ID outside the container's range.
+check_processes() {
+  local cgroup pid name ns ids id seen=0
+  cgroup=/sys/fs/cgroup$(systemctl show -P ControlGroup "tarn-workload@$1.service")
+  for pid in $(cat "$cgroup/cgroup.procs"); do
+    # The container's short-lived commands can be gone by now.
+    { name=$(cat "/proc/$pid/comm") && ns=$(readlink "/proc/$pid/ns/user") &&
+      ids=$(awk '/^(Uid|Gid|Groups):/ { $1 = ""; print }' "/proc/$pid/status"); } 2>/dev/null || continue
+    echo "$name: IDs" $ids
+    for id in $ids; do
+      ((id >= base && id < base + 65536)) || fail "$name has ID $id on the host"
+    done
+    [ "$ns" != "$host_ns" ] || fail "$name is in the host's user namespace"
+    seen=$((seen + 1))
+  done
+  ((seen >= 2)) || fail "found $seen processes, not crun and the container"
+}
+
+# Stopped workloads leave nothing mounted.
+stop() {
+  systemctl stop "tarn-workload@$1.service"
+  for _ in $(seq 20); do
+    if [ ! -e "/run/tarn-workloads/$1" ] && ! systemctl is-active -q "tarn-mount@$1.service"; then break; fi
+    sleep 0.5
+  done
+  [ ! -e "/run/tarn-workloads/$1" ] || { logs "$1"; fail "$1 left its folder behind"; }
+  [ ! -e "/dev/mapper/tarn-$1" ] || { logs "$1"; fail "$1 left its device behind"; }
+}
+
+truncate -s 512M "$work/vdev"
+zpool create -m "$work/pool" tarnwl "$work/vdev"
+zfs create tarnwl/rw
+zfs create tarnwl/rw/child
+zfs create tarnwl/ro
+chown 3000:3000 "$work"/pool/{rw,ro}
+chmod 750 "$work"/pool/{rw,ro}
+echo mine >"$work/pool/ro/mine"
+echo shared >"$work/pool/ro/shared"
+echo other >"$work/pool/ro/other"
+chown 3000:3000 "$work/pool/ro/mine"
+chown 5000:3100 "$work/pool/ro/shared"
+chown 5000:5000 "$work/pool/ro/other"
+chmod 640 "$work"/pool/ro/*
+echo secret >"$work/pool/rw/child/secret"
+
+# These images are already where `fetch` would put them.
+mkdir -p /etc/systemd/system/tarn-fetch@.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/true\n' >/etc/systemd/system/tarn-fetch@.service.d/local.conf
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/tarn-{fetch,pack,mount,workload}@.service
+
+echo "--- an ordinary workload"
+make_tree "$work/app.tree"
+d=$(image app app '
+  [ "$(id -u):$(id -g)" = 1000:1000 ]
+  [ "$FROM $TZ" = "image UTC" ]
+  [ "$(cat /etc/app)" = "for uid 1000" ]
+  if cat /etc/root; then exit 1; fi
+  if touch /etc/new; then exit 1; fi
+  [ "$(stat -c %u:%g /data /etc/root)" = "1000:1000
+0:0" ]
+  echo written >/data/file
+  if touch /media/file; then exit 1; fi
+  [ "$(cat /media/mine /media/shared)" = "mine
+shared" ]
+  if cat /media/other; then exit 1; fi
+  [ -z "$(ls -A /data/child)" ]
+  echo x >/dev/null
+  echo scratch >/tmp/file
+  case $(cat /proc/self/status) in *"CapBnd:	0000000000000000"*"Seccomp:	2"*) ;; *) exit 1 ;; esac
+  trap "touch /data/stopped; exit 0" TERM
+  touch /data/ready
+  while :; do sleep 1; done
+')
+deploy app ghcr.io/test/app:1 "$d" '{
+  "user": "media", "env": { "TZ": "UTC" },
+  "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" }, { "dataset": "tarnwl/ro", "path": "/media" } ]
+}'
+systemctl start tarn-workload@app.service || { logs app; fail "it did not start"; }
+wait_for "$work/pool/rw/ready" app
+check_processes app
+[ "$(stat -c %u:%g "$work/pool/rw/file")" = 3000:3000 ] || fail "its file has the wrong owner"
+[ -z "$(ls -A /var/lib/tarn-fetch/app)" ] || fail "the download is still there"
+stop app
+[ -e "$work/pool/rw/stopped" ] || { logs app; fail "it was killed instead of stopped"; }
+[ "$(cat "$work/pool/ro/mine" "$work/pool/rw/child/secret")" = "mine
+secret" ] || fail "stopping it lost files"
+
+echo "--- starting again uses the packed image"
+rm "$work"/pool/rw/{ready,stopped}
+systemctl start tarn-workload@app.service
+wait_for "$work/pool/rw/ready" app
+[ "$(logs app | grep -c 'packing ghcr.io/test/app:1')" = 1 ] || fail "it was packed again"
+stop app
+
+echo "--- a dataset that isn't mounted"
+zfs unmount tarnwl/ro
+rm "$work/pool/rw/ready"
+systemctl start --no-block tarn-workload@app.service
+for _ in $(seq 30); do
+  if grep -q "dataset tarnwl/ro isn't mounted" <<<"$(logs app)"; then break; fi
+  sleep 1
+done
+grep -q "dataset tarnwl/ro isn't mounted" <<<"$(logs app)" || { logs app; fail "it didn't say why"; }
+[ ! -e "$work/pool/rw/ready" ] || fail "it ran without its dataset"
+zfs mount tarnwl/ro
+wait_for "$work/pool/rw/ready" app
+stop app
+
+echo "--- an image whose folder for a dataset is a link to the host"
+mkdir -m 777 "$work/victim"
+make_tree "$work/linked.tree"
+ln -s "$work/victim" "$work/linked.tree/data"
+d=$(image linked 0 'echo owned >/data/owned')
+deploy linked ghcr.io/test/linked:1 "$d" '{ "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ] }'
+if systemctl start tarn-workload@linked.service; then logs linked; fail "it started"; fi
+logs linked | grep 'tarn-workload\[' || true
+stop linked
+
+echo "--- an image from a packer that someone took over"
+make_tree "$work/hostile.tree"
+for m in data dev proc sys tmp; do ln -s "../../../../../../../../$work/victim" "$work/hostile.tree/$m"; done
+deploy hostile ghcr.io/test/hostile:1 "sha256:$(printf '%064d' 0)" '{ "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ] }'
+dir=/var/lib/tarn-images/hostile
+mkdir -p "$dir"
+mkfs.erofs --quiet "$dir/image.erofs" "$work/hostile.tree"
+size=$(stat -c %s "$dir/image.erofs")
+root=$(veritysetup format --hash-offset="$size" "$dir/image.erofs" "$dir/image.erofs" | awk '/^Root hash:/ { print $3 }')
+jq --arg root "sha256:$root" --argjson size "$size" '{
+  wanted: ., rootHash: $root, hashOffset: $size, user: { uid: 0, gid: 0, groups: [] },
+  config: { Cmd: ["sh", "-c", "echo owned >/data/owned; echo owned >/tmp/owned; echo owned >/dev/owned; sleep 5"] }
+}' "$etc/hostile.image.json" >"$dir/image.json"
+chown -R tarn-pack: "$dir"
+systemctl start tarn-workload@hostile.service || true
+sleep 3
+logs hostile | grep 'crun\|tarn-workload\[' || true
+! grep " $work/victim " /proc/mounts || fail "something was mounted on the host"
+stop hostile
+[ -z "$(ls -A "$work/victim")" ] || fail "a container wrote to the host"
+
+echo "--- a real download"
+rm -r /etc/systemd/system/tarn-fetch@.service.d
+systemctl daemon-reload
+deploy busybox public.ecr.aws/docker/library/busybox:1.37 \
+  sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 '{}'
+systemctl start tarn-workload@busybox.service || { logs busybox; fail "it did not start"; }
+[ -s /var/lib/tarn-images/busybox/image.erofs ]
+systemctl restart tarn-workload@busybox.service
+[ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = 1 ] || { logs busybox; fail "it was downloaded again"; }
+stop busybox
+
+echo "all passed"

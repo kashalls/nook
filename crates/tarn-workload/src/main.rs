@@ -1,0 +1,99 @@
+//! The steps of running one workload, each a command of its own so that its
+//! systemd unit can give it only what it needs: `fetch` has the network,
+//! `pack` nothing, and only `prepare` and `release`, which mount things and
+//! read nothing the image chose but its config, have root on the host. `run`
+//! gives root up before it starts the container runtime.
+
+#[cfg(target_os = "linux")]
+mod image;
+#[cfg(target_os = "linux")]
+mod mounts;
+#[cfg(target_os = "linux")]
+mod run;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::PathBuf;
+
+    use clap::{Parser, Subcommand};
+
+    #[derive(Parser)]
+    #[command(version)]
+    struct Args {
+        #[command(subcommand)]
+        step: Step,
+    }
+
+    #[derive(Subcommand)]
+    enum Step {
+        /// Download the workload's image, unless it is already packed.
+        Fetch { name: String },
+        /// Check the downloaded image and pack it into one read-only file.
+        Pack { name: String },
+        /// Mount the image and the datasets, and write the runtime's config.
+        Prepare { name: String },
+        /// Become the container, as the workload's own users.
+        Run { name: String },
+        /// Undo `prepare`.
+        Release { name: String },
+        /// Map a process's users, once it says it is ready.
+        #[command(hide = true)]
+        MapIds { pid: u32, base: u32 },
+    }
+
+    /// Where everything about one workload is.
+    pub struct Paths {
+        pub name: String,
+        /// The [`tarn_config::Deployment`]; for root only.
+        pub deployment: PathBuf,
+        /// The [`crate::image::Wanted`] image.
+        pub wanted: PathBuf,
+        /// Where `fetch` downloads to.
+        pub fetched: PathBuf,
+        /// Where `pack` writes to.
+        pub packed: PathBuf,
+        /// The running container's config and mounts.
+        pub bundle: PathBuf,
+    }
+
+    impl Paths {
+        fn new(name: String) -> anyhow::Result<Self> {
+            // Units pass their instance name, which anyone who can start units
+            // can choose.
+            anyhow::ensure!(
+                tarn_config::valid_label(&name),
+                "{name:?} is not a workload's name"
+            );
+            Ok(Self {
+                deployment: format!("/etc/tarn/workloads/{name}.json").into(),
+                wanted: format!("/etc/tarn/workloads/{name}.image.json").into(),
+                fetched: format!("/var/lib/tarn-fetch/{name}").into(),
+                packed: format!("/var/lib/tarn-images/{name}").into(),
+                bundle: format!("/run/tarn-workloads/{name}").into(),
+                name,
+            })
+        }
+    }
+
+    pub fn main() -> anyhow::Result<()> {
+        match Args::parse().step {
+            Step::Fetch { name } => crate::image::fetch(&Paths::new(name)?),
+            Step::Pack { name } => crate::image::pack(&Paths::new(name)?),
+            Step::Prepare { name } => crate::mounts::prepare(&Paths::new(name)?),
+            Step::Run { name } => crate::run::run(&Paths::new(name)?),
+            Step::Release { name } => crate::mounts::release(&Paths::new(name)?),
+            Step::MapIds { pid, base } => crate::run::map_ids(pid, base),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> anyhow::Result<()> {
+    linux::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("tarn-workload only runs on Linux");
+    std::process::exit(1);
+}

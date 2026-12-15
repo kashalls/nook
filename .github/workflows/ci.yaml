@@ -111,8 +111,8 @@ jobs:
             | jq -r 'select(.profile.test and .target.name == "pack") | .executable')
           sudo TARN_REAL_EROFS=1 "$bin" --test-threads=1 --nocapture
 
-  containers:
-    name: run containers without root
+  workloads:
+    name: run workloads
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -123,15 +123,24 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build -p tarn-oci --example spec --locked
+      - run: cargo build -p tarn-workload --locked
       - name: Install the tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox-static crun erofs-utils
+          sudo apt-get install -y busybox-static crun cryptsetup-bin erofs-utils systemd-cryptsetup zfsutils-linux
+          sudo modprobe zfs
+          sudo modprobe dm-verity
           systemctl --version
           crun --version
-      - name: Run containers in a user namespace made for them
-        run: sudo tests/containers.sh target/debug/examples/spec
+      - name: Install Tarn's part
+        run: |
+          sudo install -m 0755 target/debug/tarn-workload /usr/local/bin/
+          sudo install -m 0644 dist/systemd/tarn-{fetch,pack,mount,workload}@.service /etc/systemd/system/
+          sudo install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
+          sudo systemd-sysusers
+          # Ubuntu's own limit on who may use user namespaces; Tarn's kernel has none.
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo tests/workloads.sh
 
   alert-rules:
     name: alert rules

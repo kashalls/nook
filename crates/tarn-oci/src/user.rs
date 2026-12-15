@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{Error, Result};
 
 /// Who a container's first process runs as.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub uid: u32,
     pub gid: u32,

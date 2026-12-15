@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use image::{Digest, ImageError, Reference};
-pub use validate::{ValidationError, validate};
-pub use workload::{Binding, Capability, Port, Protocol, Workload, WorkloadNetwork};
+pub use validate::{ValidationError, valid_label, validate};
+pub use workload::{
+    Binding, Capability, Deployment, FileOwner, ID_BASE, Port, Protocol, Workload, WorkloadNetwork,
+};
 
 pub const VERSION: &str = "v1alpha1";
 
