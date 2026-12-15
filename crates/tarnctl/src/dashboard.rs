@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use tarn_api::TarnClient;
 use tarn_api::v1alpha1::{
     DisksRequest, Event as HostEvent, EventsRequest, PoolsRequest, SystemRequest, VersionRequest,
+    WorkloadsRequest,
 };
 use tarn_dash::{Dashboard, Snapshot, draw_remote};
 use tokio::sync::mpsc;
@@ -29,6 +30,11 @@ async fn fetch(c: &mut TarnClient<Channel>) -> Result<Snapshot, String> {
     };
     let pools = c.pools(PoolsRequest {}).await.map_err(msg)?.into_inner();
     let disks = c.disks(DisksRequest {}).await.map_err(msg)?.into_inner();
+    let workloads = match c.workloads(WorkloadsRequest {}).await {
+        Ok(r) => r.into_inner().workloads,
+        Err(s) if s.code() == tonic::Code::Unimplemented => Vec::new(),
+        Err(s) => return Err(msg(s)),
+    };
     Ok(Snapshot {
         host,
         system,
@@ -36,6 +42,7 @@ async fn fetch(c: &mut TarnClient<Channel>) -> Result<Snapshot, String> {
         importable: pools.importable,
         disks: disks.disks,
         empty_bays: disks.empty_bays,
+        workloads,
     })
 }
 

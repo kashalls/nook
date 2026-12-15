@@ -11,11 +11,11 @@ use tarn_api::v1alpha1::{
     LocateResponse, LogLine, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest,
     RebootResponse, SetPasswordRequest, SetPasswordResponse, Severity, SystemRequest,
     SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
-    UsersRequest, UsersResponse, VersionRequest, VersionResponse, Workload, WorkloadAction,
+    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
     WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
 };
 use tarn_config::Config;
-use tarn_host::workloads::{MAX_LINES, State};
+use tarn_host::workloads::MAX_LINES;
 use tarn_host::{Action, ErrorKind, Host, HostError};
 use tarn_plan::Plan;
 use tokio::sync::broadcast::error::RecvError;
@@ -414,29 +414,7 @@ impl tarn_api::Tarn for Service {
     ) -> Result<Response<WorkloadsResponse>, Status> {
         allow(&req, Role::Read)?;
         let list = self.blocking(|h| h.workloads()).await?;
-        let workloads = list
-            .workloads
-            .into_iter()
-            .map(|w| Workload {
-                name: w.name,
-                image: w.image,
-                digest: w.digest,
-                state: match w.status.state {
-                    State::Downloading => "downloading",
-                    State::Packing => "packing",
-                    State::Mounting => "mounting",
-                    State::Connecting => "connecting",
-                    State::Running => "running",
-                    State::Retrying => "retrying",
-                    State::Stopping => "stopping",
-                    State::Stopped => "stopped",
-                    State::Failed => "failed",
-                }
-                .into(),
-                since: w.status.since.unwrap_or_default(),
-                restarts: w.status.restarts,
-            })
-            .collect();
+        let workloads = list.workloads.iter().map(crate::workload).collect();
         Ok(Response::new(WorkloadsResponse {
             workloads,
             boot_id: list.boot_id,

@@ -31,6 +31,22 @@ pub enum State {
     Failed,
 }
 
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Downloading => "downloading",
+            Self::Packing => "packing",
+            Self::Mounting => "mounting",
+            Self::Connecting => "connecting",
+            Self::Running => "running",
+            Self::Retrying => "retrying",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub state: State,
@@ -141,7 +157,7 @@ fn parse_status(show: &str) -> Option<Status> {
             .unwrap_or_default()
             .to_string()
     };
-    let [.., workload] = units;
+    let [steps @ .., workload] = units;
     let restarts = get(workload, "NRestarts").parse().unwrap_or(0);
     let status = |state, since| Status {
         state,
@@ -161,14 +177,20 @@ fn parse_status(show: &str) -> Option<Status> {
             return Some(status(state, None));
         }
     }
+    let step_failed = steps.iter().any(|u| get(u, "ActiveState") == "failed");
     Some(match &get(workload, "ActiveState")[..] {
         "active" => {
             let since = get(workload, "ActiveEnterTimestamp");
             status(State::Running, since.trim_start_matches('@').parse().ok())
         }
-        "activating" => status(State::Retrying, None),
+        "activating" if get(workload, "SubState").starts_with("auto-restart") => {
+            status(State::Retrying, None)
+        }
+        "activating" => status(State::Connecting, None),
         "deactivating" => status(State::Stopping, None),
         "failed" => status(State::Failed, None),
+        // systemd doesn't call a unit failed for what it was waiting for.
+        _ if step_failed => status(State::Failed, None),
         _ => status(State::Stopped, None),
     })
 }
@@ -367,6 +389,22 @@ mod tests {
                     unit("activating", "auto-restart", 2),
                 ],
                 State::Retrying,
+                None,
+            ),
+            (
+                [
+                    idle(),
+                    idle(),
+                    mounted(),
+                    mounted(),
+                    unit("activating", "start", 0),
+                ],
+                State::Connecting,
+                None,
+            ),
+            (
+                [idle(), unit("failed", "failed", 0), idle(), idle(), idle()],
+                State::Failed,
                 None,
             ),
             (

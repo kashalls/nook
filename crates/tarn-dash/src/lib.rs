@@ -14,7 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Cell, LineGauge, List, ListItem, Paragraph, Row, Sparkline, Table, TableState,
 };
-use tarn_api::v1alpha1::{Bay, Disk, Importable, Pool, SystemResponse, Vdev, VersionResponse};
+use tarn_api::v1alpha1::{
+    Bay, Disk, Importable, Pool, SystemResponse, Vdev, VersionResponse, Workload,
+};
 
 mod layout;
 
@@ -33,6 +35,7 @@ pub struct Snapshot {
     pub importable: Vec<Importable>,
     pub disks: Vec<Disk>,
     pub empty_bays: Vec<Bay>,
+    pub workloads: Vec<Workload>,
 }
 
 pub use tarn_api::events::bytes;
@@ -210,6 +213,22 @@ fn health(problems: &[String]) -> Line<'static> {
             Span::raw(format!(": {}", problems.join("; "))),
         ]),
     }
+}
+
+/// "WORKLOADS 3 running  web retrying": how many run, and each that doesn't.
+fn workloads(all: &[Workload]) -> Line<'static> {
+    let running = all.iter().filter(|w| w.state == "running").count();
+    let mut spans = vec![label("WORKLOADS "), Span::raw(format!("{running} running"))];
+    for w in all.iter().filter(|w| w.state != "running") {
+        spans.push(Span::raw(format!("  {} ", w.name)));
+        let state = Span::raw(w.state.clone());
+        spans.push(match w.state.as_str() {
+            "failed" | "retrying" => state.red().bold(),
+            "stopped" => state.dim(),
+            _ => state.yellow(),
+        });
+    }
+    Line::from(spans)
 }
 
 fn gauge(name: &str, ratio: Option<f64>, text: String, color: Color) -> LineGauge<'static> {
@@ -403,14 +422,16 @@ fn network(f: &mut Frame, area: Rect, d: &Dashboard, s: Option<&SystemResponse>)
     );
 }
 
-/// The top of both screens: identity, health, monitor and network. Returns
-/// what is left below them.
+/// The top of both screens: identity, health, workloads if there are any,
+/// monitor and network. Returns what is left below them.
 fn top(f: &mut Frame, area: Rect, d: &Dashboard, status: Line<'static>) -> Rect {
     let snap = d.snap.as_ref();
     let s = snap.and_then(|s| s.system.as_ref());
-    let [head, health_a, status_a, mon, net, rest] = Layout::vertical([
+    let all = snap.map_or(&[][..], |s| &s.workloads);
+    let [head, health_a, workloads_a, status_a, mon, net, rest] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
+        Constraint::Length(u16::from(!all.is_empty())),
         Constraint::Length(1),
         Constraint::Length(5),
         Constraint::Length(network_height(s)),
@@ -423,6 +444,9 @@ fn top(f: &mut Frame, area: Rect, d: &Dashboard, status: Line<'static>) -> Rect 
     }
     if let Some(s) = s {
         f.render_widget(Paragraph::new(health(&s.problems)), health_a);
+    }
+    if !all.is_empty() {
+        f.render_widget(workloads(all), workloads_a);
     }
     f.render_widget(status, status_a);
     monitor(f, mon, d, s);
@@ -993,6 +1017,29 @@ mod tests {
             t0 + Duration::from_secs(6),
         );
         has(&remote(&d), &["reconnected", "not reported by this host"]);
+    }
+
+    #[test]
+    fn workloads_that_are_not_running_are_named() {
+        let mut d = Dashboard::new();
+        let mut snap = snapshot("ONLINE", "ONLINE", 0, "");
+        d.update(Ok(snap.clone()), UNIX_EPOCH);
+        assert!(!remote(&d).contains("WORKLOADS"));
+        let workload = |name: &str, state: &str| Workload {
+            name: name.into(),
+            state: state.into(),
+            ..Workload::default()
+        };
+        snap.workloads = vec![
+            workload("web", "running"),
+            workload("files", "retrying"),
+            workload("db", "running"),
+        ];
+        d.update(Ok(snap), UNIX_EPOCH);
+        has(
+            &remote(&d),
+            &["WORKLOADS 2 running  files retrying", "tank"],
+        );
     }
 
     fn laid_out() -> Snapshot {

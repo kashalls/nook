@@ -67,8 +67,8 @@ enum Cmd {
     },
     /// Show imported pools and pools available to import.
     Pools,
-    /// What has happened on the host: pools and disks changing, configs
-    /// applied, upgrades and reboots.
+    /// What has happened on the host: pools, disks and workloads changing,
+    /// configs applied, upgrades and reboots.
     Events {
         /// Keep running and show new events as they happen.
         #[arg(long, short = 'f')]

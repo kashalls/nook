@@ -79,6 +79,10 @@ fn main() -> std::process::ExitCode {
                 .map(|d| d.iter().map(tarnd::disk).collect())
                 .unwrap_or_default(),
             empty_bays: Vec::new(),
+            workloads: host
+                .workloads()
+                .map(|l| l.workloads.iter().map(tarnd::workload).collect())
+                .unwrap_or_default(),
         };
         dash.update(Ok(snap), SystemTime::now());
         let console = Console {

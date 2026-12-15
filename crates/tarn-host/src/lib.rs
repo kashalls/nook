@@ -504,10 +504,15 @@ impl Host for Local {
             .as_ref()
             .map(|s| s.readings())
             .unwrap_or_default();
+        let workloads = self
+            .workloads()
+            .inspect_err(|e| tracing::warn!("metrics: list workloads: {}", e.message))
+            .ok();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
             &smart,
+            workloads.as_ref().map(|l| l.workloads.as_slice()),
             VERSION,
         ))
     }

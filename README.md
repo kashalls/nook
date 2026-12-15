@@ -18,7 +18,7 @@ An immutable, API-driven NAS operating system: the host owns disks, ZFS and iden
 | `tarnd` | The unprivileged half: the API over mutual TLS, Prometheus metrics and the event stream, forwarding to `tarn-helper`. |
 | `tarnctl` | The CLI, for Linux, macOS and Windows. |
 
-Not built yet: workloads and dataset bindings, SMB shares and replication.
+Not built yet: replication, and a published image of the SMB server.
 
 ## Safety model
 
@@ -78,6 +78,8 @@ Besides pool, device and disk health, the metrics cover scrubs: `tarn_pool_scrub
 
 Disk health comes from `smartctl`, read every five minutes in the background, without waking disks that are asleep. `tarn_disk_smart_available` says whether a disk could be read; for those that could, `tarn_disk_smart_passed`, `tarn_disk_temperature_celsius`, `tarn_disk_power_on_hours`, the raw counts of the ATA attributes that most often come before a failure (`tarn_disk_ata_attribute_raw`, ids 5, 187, 188, 197, 198 and 199), and for NVMe the critical warning, spare, endurance used and media errors. `tarnctl disks` and the dashboard show each disk's health and temperature. The event stream reports a disk failing its health check, new unreadable or reallocated sectors, an NVMe critical warning or new media errors, and a disk reaching 55°C (70°C for NVMe) or cooling back down.
 
+For workloads, `tarn_workload_info` has each one's image, digest and state, `tarn_workload_running` whether it is running, and `tarn_workload_restarts` how often it was started again after it stopped by itself. The event stream says once when a workload stops by itself, can't start or fails for good, and once when it has been running for a minute again. The dashboard and the console name the ones that aren't running.
+
 A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or later, the first Go release whose TLS handles ML-DSA certificates; curl needs OpenSSL 3.5 or later.
 
 ```yaml
@@ -91,7 +93,7 @@ A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or lat
     - targets: ["nas.lan:9273"]
 ```
 
-[`dist/prometheus/tarn-rules.yaml`](dist/prometheus/tarn-rules.yaml) has alert rules for that job: the host or a collector failing, a pool not ONLINE, a device faulted or gaining errors, the last hot spare in use, a scrub older than 40 days or that found errors, a pool over 80% and 90% full, and disks that fail SMART, have unreadable sectors, gain reallocations or CRC errors, run hot, or for NVMe raise a critical warning, wear out or run low on spare. They assume the job is named `tarn`. `promtool test rules dist/prometheus/tarn-rules.test.yaml` checks them.
+[`dist/prometheus/tarn-rules.yaml`](dist/prometheus/tarn-rules.yaml) has alert rules for that job: the host or a collector failing, a pool not ONLINE, a device faulted or gaining errors, the last hot spare in use, a scrub older than 40 days or that found errors, a pool over 80% and 90% full, and disks that fail SMART, have unreadable sectors, gain reallocations or CRC errors, run hot, or for NVMe raise a critical warning, wear out or run low on spare, and workloads that are down for 15 minutes or keep stopping. They assume the job is named `tarn`. `promtool test rules dist/prometheus/tarn-rules.test.yaml` checks them.
 
 `tarnctl apply` exits with 2 when the plan is blocked and 3 when it needs approval.
 

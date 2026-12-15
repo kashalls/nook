@@ -25,8 +25,8 @@ service Tarn {
   rpc Reboot(RebootRequest) returns (RebootResponse);
   // Load, memory, network and health: what a dashboard shows about the host.
   rpc System(SystemRequest) returns (SystemResponse);
-  // What has happened on the host: pools and disks changing, configs applied,
-  // upgrades and reboots. Sends the recent events after `after`, then, with
+  // What has happened on the host: pools, disks and workloads changing,
+  // configs applied, upgrades and reboots. Sends the recent events after `after`, then, with
   // `follow`, each new one as it happens.
   rpc Events(EventsRequest) returns (stream Event);
   // The workloads last applied, and what each is doing.

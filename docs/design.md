@@ -239,12 +239,13 @@ No shell, but no dead ends either:
 ## Observability
 
 - One Prometheus endpoint from the host: pool state, vdev errors, scrub age and result, capacity, ARC stats, SMART attributes and temperature per disk (labelled by WWN, serial and bay if known), workload restarts.
-- An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling. tarnd looks at pools and disks every 10 seconds and publishes what changed, plus configs applied, upgrades and reboots. It keeps the last 1,000 in memory, numbered from 1 each time tarnd starts, and logs each one, so they also reach the journal.
-- Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%.
+- An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling. tarnd looks at pools, disks and workloads every 10 seconds and publishes what changed, plus configs applied, upgrades and reboots. It keeps the last 1,000 in memory, numbered from 1 each time tarnd starts, and logs each one, so they also reach the journal.
+- Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%, a workload that is down or keeps stopping.
 - Log shipping to syslog servers and SIEMs, set in the config under `host.logging.destinations`. Each destination is an endpoint over TCP, optionally TLS, in one of two formats: `rfc5424` (syslog) or `json_lines`, which suits collectors such as Vector and Fluent Bit. A small shipper in Tarn follows the journal from a cursor it saves every second, so a reboot or an unreachable endpoint loses nothing; a crash can resend up to a second of entries. It sends the host's logs, kernel audit records and the event stream. TLS verifies the server against a CA in the config. Client certificates wait for a way to keep their keys out of the config, which any admin can read back. UDP syslog is left out: it drops messages silently and can't be encrypted. The image gets no syslog daemon.
 - `tarnctl dashboard`: a live terminal view of one host from any workstation, in the spirit of `talosctl dashboard`. It shows:
   - version, uptime, health, CPU, memory and load (the `System` RPC);
   - gateways, DNS and each interface's addresses and traffic;
+  - how many workloads run, and the ones that don't;
   - pool health and capacity;
   - scrub and resilver progress;
   - per-disk state and temperature;
