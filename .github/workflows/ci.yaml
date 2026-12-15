@@ -111,6 +111,23 @@ jobs:
             | jq -r 'select(.profile.test and .target.name == "pack") | .executable')
           sudo TARN_REAL_EROFS=1 "$bin" --test-threads=1 --nocapture
 
+  containers:
+    name: run containers without root
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static crun erofs-utils
+          systemctl --version
+          crun --version
+      - name: Run containers in a user namespace made for them
+        run: sudo tests/containers.sh
+
   alert-rules:
     name: alert rules
     runs-on: ubuntu-26.04
