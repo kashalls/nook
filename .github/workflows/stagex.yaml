@@ -236,6 +236,12 @@ jobs:
           TARNCTL: ${{ runner.temp }}/bin/tarnctl
           TARN_LOG_DIR: ${{ runner.temp }}/console
         run: image/replace-test.sh "$PWD/image/output/0.2.rc.1"
+      - name: Drop a disk and cut the power while files are written
+        timeout-minutes: 15
+        env:
+          TARNCTL: ${{ runner.temp }}/bin/tarnctl
+          TARN_LOG_DIR: ${{ runner.temp }}/console
+        run: image/fault-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Keep the console screenshot and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

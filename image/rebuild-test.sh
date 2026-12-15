@@ -34,9 +34,7 @@ before=$(guid)
 [ -n "$before" ]
 
 # No clean shutdown, so the pool is never exported.
-kill -9 "$(cat "$work/qemu.pid")"
-stop_all
-sleep 2
+cut_power
 rm -rf "$work/boot.raw" "$work/pki" "$work/tpm" "$work/tarnconfig.yaml"
 
 disk "$image"
