@@ -110,10 +110,10 @@ jobs:
           TARN_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
           TARN_UPDATE_URL: http://10.0.2.2:8080
         run: image/stage.sh
-      - name: Build 0.1.0
+      - name: Build 0.2.rc.1
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
-          IMAGE_VERSION: 0.1.0
+          IMAGE_VERSION: 0.2.rc.1
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
@@ -131,10 +131,10 @@ jobs:
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:smartmontools
-      - name: Build 0.2.0-rc.1
+      - name: Build 0.2.0
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
-          IMAGE_VERSION: 0.2.0-rc.1
+          IMAGE_VERSION: 0.2.0
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
@@ -192,12 +192,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y sbsigntool mtools fdisk
-          out=image/output/0.1.0
-          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/tarn-os_0.1.0.efi"
-          xz -dc "$out/tarn-os_0.1.0.raw.xz" > "$RUNNER_TEMP/disk.raw"
+          out=image/output/0.2.rc.1
+          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/tarn-os_0.2.rc.1.efi"
+          xz -dc "$out/tarn-os_0.2.rc.1.raw.xz" > "$RUNNER_TEMP/disk.raw"
           start=$(sfdisk --json "$RUNNER_TEMP/disk.raw" |
             jq '.partitiontable.partitions[] | select(.type == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B") | .start')
-          for f in BOOT/BOOTX64.EFI systemd/systemd-bootx64.efi Linux/tarn_0.1.0.efi; do
+          for f in BOOT/BOOTX64.EFI systemd/systemd-bootx64.efi Linux/tarn_0.2.rc.1.efi; do
             MTOOLS_SKIP_CHECK=1 mcopy -n -i "$RUNNER_TEMP/disk.raw@@$((start * 512))" "::/EFI/$f" "$RUNNER_TEMP/check.efi"
             sbverify --cert "$RUNNER_TEMP/image.crt" "$RUNNER_TEMP/check.efi"
           done
@@ -217,7 +217,7 @@ jobs:
           TARNCTL: ${{ runner.temp }}/bin/tarnctl
           TARN_SCREENSHOT: ${{ runner.temp }}/console.png
           TARN_LOG_DIR: ${{ runner.temp }}/console
-        run: image/test.sh "$PWD/image/output/0.1.0"
+        run: image/test.sh "$PWD/image/output/0.2.rc.1"
       - name: Keep the console screenshot and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -226,7 +226,7 @@ jobs:
           path: |
             ${{ runner.temp }}/console.png
             ${{ runner.temp }}/console/
-      - name: Update to 0.2.0-rc.1, then fall back from a broken 0.3.0
+      - name: Update a release candidate to its release, then fall back from a broken 0.3.0
         env:
           TARNCTL: ${{ runner.temp }}/bin/tarnctl
-        run: image/update-test.sh "$PWD"/image/output/{0.1.0,0.2.0-rc.1,0.3.0}
+        run: image/update-test.sh "$PWD"/image/output/{0.2.rc.1,0.2.0,0.3.0}
