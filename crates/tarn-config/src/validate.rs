@@ -34,6 +34,10 @@ const RESERVED_POOL_NAMES: &[&str] = &[
 const MIN_ID: u32 = 1000;
 const NOBODY: u32 = 65534;
 
+fn reserved_id(id: u32) -> bool {
+    !(MIN_ID..crate::ID_BASE).contains(&id) || id == NOBODY
+}
+
 /// Check a parsed config for everything that can be known without looking at the host.
 pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     let mut e = Errs::default();
@@ -72,10 +76,10 @@ fn validate_identity(cfg: &Config, e: &mut Errs) {
         if !group_names.insert(g.name.as_str()) {
             e.push(&p, format!("duplicate group name {:?}", g.name));
         }
-        if g.gid < MIN_ID || g.gid == NOBODY {
+        if reserved_id(g.gid) {
             e.push(
                 &p,
-                format!("gid {} is reserved (use {MIN_ID}..{NOBODY})", g.gid),
+                format!("gid {} is reserved (use {MIN_ID} to {})", g.gid, NOBODY - 1),
             );
         }
         if !gids.insert(g.gid) {
@@ -92,10 +96,10 @@ fn validate_identity(cfg: &Config, e: &mut Errs) {
         if !user_names.insert(u.name.as_str()) {
             e.push(&p, format!("duplicate user name {:?}", u.name));
         }
-        if u.uid < MIN_ID || u.uid == NOBODY {
+        if reserved_id(u.uid) {
             e.push(
                 &p,
-                format!("uid {} is reserved (use {MIN_ID}..{NOBODY})", u.uid),
+                format!("uid {} is reserved (use {MIN_ID} to {})", u.uid, NOBODY - 1),
             );
         }
         if !uids.insert(u.uid) {

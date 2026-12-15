@@ -7,7 +7,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tarn_config::{Access, Interface, Keep, LogDestination, Network, NfsExport, Squash};
+use tarn_config::{
+    Access, Deployment, Interface, Keep, LogDestination, Network, NfsExport, Squash,
+};
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
 /// DHCP-everything default, so they win for the interfaces they match.
@@ -35,6 +37,13 @@ pub trait System: Send + Sync {
     /// Replace the exports with `to`, whose exports(5) file is `file`, and
     /// start, reload or stop the NFS server to match.
     fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()>;
+    /// The workloads last applied.
+    fn workloads(&self) -> io::Result<Vec<Deployment>>;
+    /// Start a workload, or restart it if it runs, without waiting for its
+    /// image to download.
+    fn deploy_workload(&self, to: &Deployment) -> io::Result<()>;
+    /// Stop a workload for good and delete its image.
+    fn remove_workload(&self, name: &str) -> io::Result<()>;
     /// The owner, group and permission bits of the directory at `path`.
     fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)>;
     /// Change the owner and group of the directory at `path`, and its
@@ -88,6 +97,12 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
+}
+
+/// Stop the units a workload needs, and the workload with them.
+fn stop_steps(name: &str) -> io::Result<()> {
+    let units = ["fetch", "pack", "mount"].map(|step| format!("tarn-{step}@{name}.service"));
+    systemctl(&["stop", &units[0], &units[1], &units[2]])
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.
@@ -173,6 +188,10 @@ impl LocalSystem {
         self.root.join("etc/tarn/nfs.json")
     }
 
+    fn workload_dir(&self) -> PathBuf {
+        self.root.join("etc/tarn/workloads")
+    }
+
     fn file(&self, name: &str) -> io::Result<PathBuf> {
         if !name.starts_with(PREFIX) || !name.ends_with(SUFFIX) || name.contains('/') {
             return Err(io::Error::new(
@@ -185,17 +204,24 @@ impl LocalSystem {
 }
 
 /// Replace `path` with `content` in one step, readable by everyone: networkd
-/// reads its files as its own user. The new file is on disk before this
-/// returns, so a power cut right after an apply doesn't undo it.
+/// reads its files as its own user.
 fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+    write_mode(path, content, 0o644)
+}
+
+/// Replace `path` with `content` in one step, with permission bits `mode`. The new file is on disk before this
+/// returns, so a power cut right after an apply doesn't undo it.
+fn write_mode(path: &Path, content: &str, mode: u32) -> io::Result<()> {
     let tmp = path.with_extension("tarn-new");
     let mut f = fs::File::create(&tmp)?;
     f.write_all(content.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(fs::Permissions::from_mode(0o644))?;
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     f.sync_all()?;
     fs::rename(&tmp, path)?;
     sync_dir(path.parent().unwrap_or(Path::new(".")))
@@ -358,6 +384,71 @@ impl System for LocalSystem {
         }
     }
 
+    fn workloads(&self) -> io::Result<Vec<Deployment>> {
+        let entries = match fs::read_dir(self.workload_dir()) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out: Vec<Deployment> = Vec::new();
+        for e in entries {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            // NAME.json is the deployment and NAME.image.json a part of it.
+            if name.strip_suffix(".json").is_some_and(|n| !n.contains('.')) {
+                let json = fs::read_to_string(e.path())?;
+                out.push(
+                    serde_json::from_str(&json)
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+                );
+            }
+        }
+        out.sort_by(|a, b| a.workload.name.cmp(&b.workload.name));
+        Ok(out)
+    }
+
+    fn deploy_workload(&self, to: &Deployment) -> io::Result<()> {
+        let name = &to.workload.name;
+        let dir = self.workload_dir();
+        fs::create_dir_all(&dir)?;
+        // It starts again from the first step, with the new image and mounts.
+        stop_steps(name)?;
+        let image = serde_json::to_string_pretty(&to.wanted()).map_err(io::Error::other)?;
+        write_atomic(
+            &dir.join(format!("{name}.image.json")),
+            &format!("{image}\n"),
+        )?;
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        // Its environment can hold passwords.
+        write_mode(
+            &dir.join(format!("{name}.json")),
+            &format!("{json}\n"),
+            0o600,
+        )?;
+        let unit = format!("tarn-workload@{name}.service");
+        systemctl(&["enable", &unit])?;
+        systemctl(&["restart", "--no-block", &unit])
+    }
+
+    fn remove_workload(&self, name: &str) -> io::Result<()> {
+        let found = |r: io::Result<()>| match r {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        let unit = format!("tarn-workload@{name}.service");
+        systemctl(&["disable", "--now", &unit])?;
+        stop_steps(name)?;
+        for dir in ["tarn-fetch", "tarn-images"] {
+            found(fs::remove_dir_all(
+                self.root.join("var/lib").join(dir).join(name),
+            ))?;
+        }
+        // Last, so that a removal that fails is planned again.
+        let dir = self.workload_dir();
+        found(fs::remove_file(dir.join(format!("{name}.image.json"))))?;
+        found(fs::remove_file(dir.join(format!("{name}.json"))))
+    }
+
     #[cfg(unix)]
     fn owner(&self, path: &str) -> io::Result<(u32, u32, u32)> {
         use std::os::unix::fs::MetadataExt;
@@ -401,6 +492,7 @@ struct FakeState {
     snapshots: BTreeMap<String, Keep>,
     logging: Vec<LogDestination>,
     nfs: Vec<NfsExport>,
+    workloads: Vec<Deployment>,
     /// Directories whose owner changed, by path; any other is root's, 0755.
     owners: BTreeMap<String, (u32, u32, u32)>,
 }
@@ -479,6 +571,22 @@ impl System for FakeSystem {
 
     fn set_nfs_exports(&self, to: &[NfsExport], _file: &str) -> io::Result<()> {
         self.lock().nfs = to.to_vec();
+        Ok(())
+    }
+
+    fn workloads(&self) -> io::Result<Vec<Deployment>> {
+        Ok(self.lock().workloads.clone())
+    }
+
+    fn deploy_workload(&self, to: &Deployment) -> io::Result<()> {
+        let mut st = self.lock();
+        st.workloads.retain(|d| d.workload.name != to.workload.name);
+        st.workloads.push(to.clone());
+        Ok(())
+    }
+
+    fn remove_workload(&self, name: &str) -> io::Result<()> {
+        self.lock().workloads.retain(|d| d.workload.name != name);
         Ok(())
     }
 

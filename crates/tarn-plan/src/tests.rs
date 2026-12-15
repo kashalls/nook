@@ -781,3 +781,92 @@ fn unclear_replacements_are_only_warned_about() {
     assert!(p.is_noop(), "{:?}", p.steps);
     assert!(has(&p.warnings, "not named there now"), "{:?}", p.warnings);
 }
+
+#[test]
+fn workloads_run_by_digest_and_keep_their_ids() {
+    let h = Host::new();
+    let (one, two) = (format!("sha256:{:064}", 1), format!("sha256:{:064}", 2));
+    let identity = "identity:\n  groups: [ { name: media, gid: 2000 } ]\n  users: [ { name: media, uid: 2000, groups: [media] } ]\n";
+    let with = |workloads: &str| format!("{CREATE}{identity}workloads:\n{workloads}");
+    let app = |image: &str| {
+        format!(
+            "  - {{ name: app, image: \"ghcr.io/a/b:1{image}\", user: media, bind: [ {{ dataset: tank/media, path: /media }} ] }}\n"
+        )
+    };
+    let web = format!("  - {{ name: web, image: \"ghcr.io/a/web@{one}\" }}\n");
+    h.apply_approved(CREATE);
+
+    let p = h.plan(&with(&app("")));
+    assert!(has(&p.blockers, "no digest to run"), "{:?}", p.blockers);
+
+    let first = with(&[app(&format!("@{one}")), web.clone()].concat());
+    let p = h.plan(&first);
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            format!("run workload app from ghcr.io/a/b:1 ({one}); tank/media at /media ro"),
+            format!("run workload web from ghcr.io/a/web@{one} ({one})"),
+        ]
+    );
+    assert!(!p.needs_approval());
+    h.apply_approved(&first);
+    assert!(h.plan(&first).steps.is_empty());
+    let ids = |h: &Host| -> Vec<_> {
+        let all = h.sys.workloads().unwrap();
+        all.iter()
+            .map(|d| (d.workload.name.clone(), d.id_base - tarn_config::ID_BASE))
+            .collect()
+    };
+    assert_eq!(ids(&h), [("app".into(), 0), ("web".into(), 65536)]);
+
+    // A registry that can't be reached doesn't take down what runs.
+    let offline = with(&[app(""), web.clone()].concat());
+    let p = h.plan(&offline);
+    assert!(p.steps.is_empty() && p.blockers.is_empty(), "{p:?}");
+    assert!(
+        has(&p.warnings, "keeps the image it has"),
+        "{:?}",
+        p.warnings
+    );
+
+    let moved = with(&[app(&format!("@{two}")), web.clone()].concat());
+    let p = h.plan(&moved);
+    assert_eq!(p.steps.len(), 1);
+    assert!(
+        p.steps[0]
+            .to_string()
+            .contains(&format!("({two}, was {one})"))
+    );
+    h.apply_approved(&moved);
+
+    // The second keeps its IDs when the first goes, and a new one gets others.
+    let third = with(
+        &[
+            web,
+            format!("  - {{ name: new, image: \"ghcr.io/a/b@{one}\" }}\n"),
+        ]
+        .concat(),
+    );
+    let p = h.plan(&third);
+    assert_eq!(
+        p.steps[0].to_string(),
+        "stop and remove workload app; its datasets stay"
+    );
+    h.apply_approved(&third);
+    assert_eq!(ids(&h), [("web".into(), 65536), ("new".into(), 131072)]);
+    h.apply_approved(CREATE);
+    assert!(h.sys.workloads().unwrap().is_empty());
+}
+
+#[test]
+fn workloads_only_get_datasets_that_exist() {
+    let h = Host::new();
+    let d = format!("sha256:{:064}", 1);
+    let p = h.plan(&format!(
+        "{CREATE}identity:\n  groups: [ {{ name: media, gid: 2000 }} ]\n  users: [ {{ name: media, uid: 2000, groups: [media] }} ]\nworkloads:\n  - name: app\n    image: ghcr.io/a/b@{d}\n    user: media\n    bind: [ {{ dataset: tank/media, path: /a }}, {{ dataset: tank/typo, path: /b }} ]\n"
+    ));
+    assert_eq!(
+        p.blockers,
+        ["workload app: dataset tank/typo doesn't exist; add it to storage.datasets to create it"]
+    );
+}

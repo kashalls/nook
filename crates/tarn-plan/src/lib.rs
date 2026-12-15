@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tarn_config::{Keep, LogDestination, NfsExport, Owner};
+use tarn_config::{Deployment, Keep, LogDestination, NfsExport, Owner};
 use tarn_disks::Signature;
 
 pub use apply::{ApplyError, apply};
@@ -126,6 +126,17 @@ pub enum Step {
     SetNfsExports {
         from: Vec<NfsExport>,
         to: Vec<NfsExport>,
+    },
+    /// Start a workload, or restart it with what changed.
+    #[serde(rename_all = "camelCase")]
+    DeployWorkload {
+        from: Option<Box<Deployment>>,
+        to: Box<Deployment>,
+    },
+    /// Stop a workload and forget its image. Its datasets stay.
+    #[serde(rename_all = "camelCase")]
+    RemoveWorkload {
+        name: String,
     },
 }
 
@@ -316,6 +327,41 @@ impl fmt::Display for Step {
                     changes.push(format!("stop exporting {}", x.dataset));
                 }
                 write!(f, "nfs: {}", changes.join("; "))
+            }
+            Step::DeployWorkload { from, to } => {
+                let w = &to.workload;
+                match from {
+                    Some(from) => write!(f, "restart workload {}", w.name).and_then(|()| {
+                        if from.digest == to.digest {
+                            write!(f, " with the same image")
+                        } else {
+                            write!(f, " with {} ({}, was {})", w.image, to.digest, from.digest)
+                        }
+                    })?,
+                    None => write!(
+                        f,
+                        "run workload {} from {} ({})",
+                        w.name, w.image, to.digest
+                    )?,
+                }
+                for b in &w.bind {
+                    let access = match b.access {
+                        tarn_config::Access::Ro => "ro",
+                        tarn_config::Access::Rw => "rw",
+                    };
+                    write!(f, "; {} at {} {access}", b.dataset, b.path)?;
+                }
+                for c in &w.capabilities {
+                    match c {
+                        tarn_config::Capability::NetBindService => {
+                            write!(f, "; may open ports below 1024")?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Step::RemoveWorkload { name } => {
+                write!(f, "stop and remove workload {name}; its datasets stay")
             }
         }
     }

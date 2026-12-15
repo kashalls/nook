@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tarn_config::WantedImage;
 use tarn_oci::{Client, Config, Digest, Https, Layer, Limits, Reference, User};
 
 use crate::linux::Paths;
@@ -18,21 +19,11 @@ pub const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
     "amd64"
 };
 
-/// The image to run, and where it needs folders to mount datasets on: it is
-/// read-only, so they have to be packed with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Wanted {
-    pub image: String,
-    pub digest: Digest,
-    pub mounts: Vec<String>,
-}
-
 /// What `pack` made, beside the image itself.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Packed {
-    pub wanted: Wanted,
+    pub wanted: WantedImage,
     pub root_hash: Digest,
     pub hash_offset: u64,
     pub user: User,
@@ -45,14 +36,14 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 }
 
 /// The packed image at `dir`, if it is the one wanted.
-pub fn packed(dir: &Path, wanted: &Wanted) -> Option<Packed> {
+pub fn packed(dir: &Path, wanted: &WantedImage) -> Option<Packed> {
     read::<Packed>(&dir.join("image.json"))
         .ok()
         .filter(|p| p.wanted == *wanted && dir.join("image.erofs").exists())
 }
 
 pub fn fetch(paths: &Paths) -> anyhow::Result<()> {
-    let wanted: Wanted = read(&paths.wanted)?;
+    let wanted: WantedImage = read(&paths.wanted)?;
     if packed(&paths.packed, &wanted).is_some() {
         return Ok(());
     }
@@ -65,7 +56,7 @@ pub fn fetch(paths: &Paths) -> anyhow::Result<()> {
 }
 
 pub fn pack(paths: &Paths) -> anyhow::Result<()> {
-    let wanted: Wanted = read(&paths.wanted)?;
+    let wanted: WantedImage = read(&paths.wanted)?;
     if packed(&paths.packed, &wanted).is_some() {
         return Ok(());
     }

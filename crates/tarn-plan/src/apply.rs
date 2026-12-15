@@ -155,6 +155,8 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
                 .ok_or_else(|| format!("{dataset} is not mounted"))?;
             s(sys.set_owner(&path, to.uid, to.gid, to.mode_bits()))
         }
+        Step::DeployWorkload { to, .. } => s(sys.deploy_workload(to)),
+        Step::RemoveWorkload { name } => s(sys.remove_workload(name)),
         Step::SetNfsExports { to, .. } => {
             let mut paths = Vec::new();
             for x in to {

@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 pub use image::{Digest, ImageError, Reference};
 pub use validate::{ValidationError, valid_label, validate};
 pub use workload::{
-    Binding, Capability, Deployment, FileOwner, ID_BASE, Port, Protocol, Workload, WorkloadNetwork,
+    Binding, Capability, Deployment, FileOwner, ID_BASE, Port, Protocol, WantedImage, Workload,
+    WorkloadNetwork,
 };
 
 pub const VERSION: &str = "v1alpha1";

@@ -46,7 +46,7 @@ mod linux {
         pub name: String,
         /// The [`tarn_config::Deployment`]; for root only.
         pub deployment: PathBuf,
-        /// The [`crate::image::Wanted`] image.
+        /// The [`tarn_config::WantedImage`].
         pub wanted: PathBuf,
         /// Where `fetch` downloads to.
         pub fetched: PathBuf,

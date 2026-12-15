@@ -47,6 +47,8 @@ pub struct Observed {
     /// The NFS exports last applied.
     #[serde(default)]
     pub nfs_exports: Vec<tarn_config::NfsExport>,
+    #[serde(default)]
+    pub workloads: Vec<tarn_config::Deployment>,
     /// Owner, group and permission bits of mounted datasets that name an owner.
     #[serde(default)]
     pub owners: BTreeMap<String, (u32, u32, u32)>,
@@ -66,6 +68,8 @@ pub enum ObserveError {
     Logging(std::io::Error),
     #[error("read the NFS exports: {0}")]
     Nfs(std::io::Error),
+    #[error("read the workloads: {0}")]
+    Workloads(std::io::Error),
     #[error("read the owner of {0}: {1}")]
     Owner(String, std::io::Error),
 }
@@ -182,6 +186,7 @@ pub fn observe(
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
         nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
+        workloads: sys.workloads().map_err(ObserveError::Workloads)?,
         owners,
     })
 }
