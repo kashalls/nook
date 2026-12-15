@@ -18,6 +18,8 @@ pub(crate) enum Kind {
         entry: usize,
         size: u64,
     },
+    /// A regular file that Tarn adds.
+    Text(&'static str),
     Symlink(Vec<u8>),
     Fifo,
 }
@@ -33,10 +35,10 @@ pub(crate) struct Inode {
 }
 
 impl Inode {
-    fn implied_dir() -> Self {
+    fn own(kind: Kind, mode: u32) -> Self {
         Self {
-            kind: Kind::Dir,
-            mode: 0o755,
+            kind,
+            mode,
             uid: 0,
             gid: 0,
             mtime: 0,
@@ -133,7 +135,7 @@ impl Tree {
     pub fn new(max_bytes: usize) -> Self {
         let mut t = Self {
             nodes: BTreeMap::new(),
-            inodes: vec![Inode::implied_dir()],
+            inodes: vec![Inode::own(Kind::Dir, 0o755)],
             bytes: 0,
             max_bytes,
         };
@@ -219,7 +221,7 @@ impl Tree {
             at = parent(at);
         }
         for dir in missing.into_iter().rev() {
-            self.put_new(dir, layer, Inode::implied_dir())?;
+            self.put_new(dir, layer, Inode::own(Kind::Dir, 0o755))?;
         }
         Ok(())
     }
@@ -274,8 +276,11 @@ impl Tree {
     /// Add an empty directory for something to be mounted on. `layer` is a
     /// number above the image's own.
     pub fn mount_point(&mut self, path: &str, layer: usize) -> Result<()> {
-        let path = clean(path.as_bytes())?;
-        let mut at = &path[..];
+        self.directory(&clean(path.as_bytes())?, layer)
+    }
+
+    fn directory(&mut self, path: &[u8], layer: usize) -> Result<()> {
+        let mut at = path;
         while !at.is_empty() {
             let what = match self.get(at).map(|(_, inode)| &inode.kind) {
                 None | Some(Kind::Dir) => {
@@ -287,17 +292,26 @@ impl Tree {
             };
             return Err(Error::Invalid(format!(
                 "can't mount at {}: {} is {what} in the image",
-                show(&path),
+                show(path),
                 show(at)
             )));
         }
-        self.make_dirs(&path, layer)
+        self.make_dirs(path, layer)
+    }
+
+    /// Replace whatever is at `path`, which must be in real directories, with a
+    /// file holding `text`.
+    pub fn text_file(&mut self, path: &str, text: &'static str, layer: usize) -> Result<()> {
+        let path = clean(path.as_bytes())?;
+        self.directory(parent(&path), layer)?;
+        self.remove(&path)?;
+        self.put_new(path, layer, Inode::own(Kind::Text(text), 0o644))
     }
 
     /// Replace whatever is at `path` with an empty directory.
     pub fn empty_dir(&mut self, path: &str, layer: usize) -> Result<()> {
         self.remove(path.as_bytes())?;
-        self.put_new(path.into(), layer, Inode::implied_dir())
+        self.put_new(path.into(), layer, Inode::own(Kind::Dir, 0o755))
     }
 
     /// Every path once, parents first: those that define a file, and those that

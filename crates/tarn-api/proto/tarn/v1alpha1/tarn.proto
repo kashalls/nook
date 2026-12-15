@@ -46,8 +46,8 @@ message Workload {
   string image = 2;
   // The digest it runs.
   string digest = 3;
-  // downloading, packing, mounting, running, retrying, stopping, stopped or
-  // failed.
+  // downloading, packing, mounting, connecting, running, retrying, stopping,
+  // stopped or failed.
   string state = 4;
   // Unix seconds since when it has been running; 0 if it isn't.
   uint64 since = 5;

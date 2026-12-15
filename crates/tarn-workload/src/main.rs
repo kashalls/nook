@@ -1,13 +1,15 @@
 //! The steps of running one workload, each a command of its own so that its
 //! systemd unit can give it only what it needs: `fetch` has the network,
-//! `pack` nothing, and only `prepare` and `release`, which mount things and
-//! read nothing the image chose but its config, have root on the host. `run`
-//! gives root up before it starts the container runtime.
+//! `pack` nothing, and only those that mount things and set up its network,
+//! which read nothing the image chose but its config, have root on the host.
+//! `run` gives root up before it starts the container runtime.
 
 #[cfg(target_os = "linux")]
 mod image;
 #[cfg(target_os = "linux")]
 mod mounts;
+#[cfg(target_os = "linux")]
+mod network;
 #[cfg(target_os = "linux")]
 mod run;
 
@@ -36,6 +38,10 @@ mod linux {
         Run { name: String },
         /// Undo `prepare`.
         Release { name: String },
+        /// Give the workload a network, with the ports its config lists.
+        Connect { name: String },
+        /// Undo `connect`.
+        Disconnect { name: String },
         /// Map a process's users, once it says it is ready.
         #[command(hide = true)]
         MapIds { pid: u32, base: u32 },
@@ -82,6 +88,8 @@ mod linux {
             Step::Prepare { name } => crate::mounts::prepare(&Paths::new(name)?),
             Step::Run { name } => crate::run::run(&Paths::new(name)?),
             Step::Release { name } => crate::mounts::release(&Paths::new(name)?),
+            Step::Connect { name } => crate::network::connect(&Paths::new(name)?),
+            Step::Disconnect { name } => crate::network::disconnect(&Paths::new(name)?),
             Step::MapIds { pid, base } => crate::run::map_ids(pid, base),
         }
     }

@@ -20,8 +20,11 @@ install -D -m 0755 "$bin/tarn-health" "$bin/tarn-console" "$bin/tarn-logship" \
     "$bin/tarn-workload" -t extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/tarn-healthy.service ../dist/systemd/tarn-logship.service \
     ../dist/systemd/tarn-fetch@.service ../dist/systemd/tarn-pack@.service \
-    ../dist/systemd/tarn-mount@.service ../dist/systemd/tarn-workload@.service \
+    ../dist/systemd/tarn-mount@.service ../dist/systemd/tarn-network@.service \
+    ../dist/systemd/tarn-workload@.service \
     -t extra/usr/lib/systemd/system/
+install -D -m 0644 ../dist/systemd/resolved-workloads.conf \
+    extra/usr/lib/systemd/resolved.conf.d/tarn-workloads.conf
 
 # Updates: where to fetch them, and the key their SHA256SUMS must be signed
 # with. Without a keyring, sysupdate refuses every download.

@@ -273,7 +273,7 @@ fn the_kernel_mounts_and_verifies_a_packed_image() {
     names.sort();
     assert_eq!(
         names,
-        ["data", "dev", "escape", "proc", "sys", "tmp", "usr"]
+        ["data", "dev", "escape", "etc", "proc", "sys", "tmp", "usr"]
     );
     drop(mounted);
 

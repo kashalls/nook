@@ -577,9 +577,9 @@ impl Planner<'_> {
                     continue;
                 }
             };
-            if w.network == WorkloadNetwork::Host || !w.ports.is_empty() {
+            if w.network == WorkloadNetwork::Host {
                 self.blockers.push(format!(
-                    "workload {}: this version of Tarn can't give workloads a network yet",
+                    "workload {}: this version of Tarn can't give workloads the host's network yet",
                     w.name
                 ));
             }

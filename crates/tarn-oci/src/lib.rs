@@ -17,7 +17,7 @@ mod tree;
 mod user;
 mod verity;
 
-pub use flatten::{Layer, Limits, flatten};
+pub use flatten::{GATEWAY, Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
 pub use registry::{Client, Config, Descriptor, Image, stored};

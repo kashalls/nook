@@ -351,6 +351,13 @@ impl fmt::Display for Step {
                     };
                     write!(f, "; {} at {} {access}", b.dataset, b.path)?;
                 }
+                for p in &w.ports {
+                    let protocol = match p.protocol {
+                        tarn_config::Protocol::Tcp => "tcp",
+                        tarn_config::Protocol::Udp => "udp",
+                    };
+                    write!(f, "; host port {}/{protocol} to {}", p.host, p.container)?;
+                }
                 for c in &w.capabilities {
                     match c {
                         tarn_config::Capability::NetBindService => {

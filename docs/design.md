@@ -174,6 +174,8 @@ The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious imag
 - Root filesystem read-only, no new privileges, a system call filter, and no capabilities unless the config grants them.
 - `crun` is built without checkpoint/restore, libkrun and the WebAssembly handlers, which Tarn doesn't use and which have had bugs of their own.
 - Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is a capability like any other.
+- That namespace belongs to the host, so even the container's root can't change its addresses or firewall. The kernel forwards its traffic, which costs far less than a proxy in user space; a step of its own sets up the link and the nftables rules, and has the right to change the network but none to files.
+- A container can't reach the host's own services, only its DNS resolver.
 
 ## Dataset bindings and the capability model
 

@@ -96,7 +96,8 @@ sudo mount -t nfs4 -o port=2049,ro 127.0.0.1:/tank/media "$work/nfs"
 grep -q hello "$work/nfs/hello.txt" || { echo "the file written over NFS didn't come back" >&2; exit 1; }
 sudo umount "$work/nfs"
 
-# A container from a registry, as a user that owns its dataset.
+# Containers from registries: one as a user that owns its dataset, and one that
+# answers on a port of the host's.
 cat >>"$work/tarn.yaml" <<'YAML'
 identity:
   groups: [ { name: media, gid: 2000 } ]
@@ -106,7 +107,21 @@ workloads:
     image: registry.k8s.io/pause:3.10
     user: media
     bind: [ { dataset: tank/media, path: /media, access: rw } ]
+  - name: web
+    image: ghcr.io/traefik/whoami:v1.11
+    ports: [ { host: 8081, container: 80 } ]
+    capabilities: [net_bind_service]
 YAML
+answers() {
+    for _ in $(seq 60); do
+        curl -sS -m 5 http://127.0.0.1:8081 >"$work/web" 2>/dev/null && grep '^RemoteAddr: 10.0.2.2:' "$work/web" && return
+        sleep 2
+    done
+    c workloads
+    c workload logs web
+    echo "the web container doesn't answer" >&2
+    exit 1
+}
 running() {
     for _ in $(seq 60); do
         c workloads >"$work/workloads"
@@ -120,6 +135,7 @@ running() {
 }
 c apply -f "$work/tarn.yaml"
 running
+answers
 c workload logs pause | tee "$work/logs"
 grep -q 'packing registry.k8s.io/pause:3.10' "$work/logs"
 c workload stop pause
@@ -135,6 +151,7 @@ monitor system_reset
 sleep 5
 up
 running
+answers
 c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
 c plan -f "$work/tarn.yaml" | tee "$work/plan"

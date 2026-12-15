@@ -15,6 +15,7 @@ use nix::sched::{CloneFlags, unshare};
 use nix::unistd::{Gid, Uid, setgroups, setresgid, setresuid};
 
 use crate::linux::Paths;
+use crate::network::CONTAINER_LINK;
 
 /// How many user and group IDs each workload has.
 pub const IDS: u32 = 1 << 16;
@@ -65,6 +66,14 @@ pub fn run(paths: &Paths) -> anyhow::Result<()> {
         "still has another user's IDs; not starting the container"
     );
 
+    // The container gets the network this process has.
+    let dev = fs::read_to_string("/proc/self/net/dev")?;
+    let found = interfaces(&dev);
+    ensure!(
+        found == [CONTAINER_LINK, "lo"],
+        "has the network interfaces {found:?}; not starting the container"
+    );
+
     let error = Command::new("crun")
         .arg(format!("--root={STATE}"))
         .args(["--cgroup-manager=disabled", "run"])
@@ -72,6 +81,17 @@ pub fn run(paths: &Paths) -> anyhow::Result<()> {
         .arg(&paths.name)
         .exec();
     Err(error).context("start crun")
+}
+
+/// The interfaces in a `/proc/PID/net/dev`, sorted.
+fn interfaces(dev: &str) -> Vec<&str> {
+    let mut names: Vec<_> = dev
+        .lines()
+        .skip(2)
+        .filter_map(|l| Some(l.split_once(':')?.0.trim()))
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 /// Whether every user and group ID in a `/proc/PID/status` is 0, with no
@@ -104,6 +124,12 @@ pub fn map_ids(pid: u32, base: u32) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interfaces_are_listed_by_name() {
+        let dev = "Inter-|   Receive\n face |bytes\n    lo:  0 0\n  eth0: 5 1\n";
+        assert_eq!(interfaces(dev), ["eth0", "lo"]);
+    }
 
     #[test]
     fn leftover_ids_are_noticed() {

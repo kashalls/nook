@@ -1,0 +1,33 @@
+[Unit]
+Description=Connect workload %i to the network
+Documentation=https://github.com/kashalls/tarn
+# So that no network is made for a workload that can't be mounted.
+Requires=tarn-mount@%i.service
+After=tarn-mount@%i.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/tarn-workload connect %i
+ExecStopPost=/usr/local/bin/tarn-workload disconnect %i
+Restart=on-failure
+RestartMode=direct
+RestartSec=10
+
+# Root on the host, so it reads nothing but the workload's config. No
+# mount-namespace options: the namespace it makes is a mount, which the
+# workload's unit must see.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+IPAddressDeny=any
+# `ip` changes into the network namespace with a mount namespace of its own.
+RestrictNamespaces=net mnt
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount setns unshare
+SystemCallErrorNumber=EPERM
