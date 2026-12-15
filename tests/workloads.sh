@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run workloads with tarn-workload and its systemd units, on a ZFS pool made of
 # a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
-# cryptsetup-bin, iproute2, nftables, jq, and the units, users and binary
+# cryptsetup-bin, iproute2, nftables, jq, setpriv, and the units, users and binary
 # installed as on a host.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
@@ -237,6 +237,64 @@ logs hostile | grep 'crun\|tarn-workload\[' || true
 stop hostile
 [ -z "$(ls -A "$work/victim")" ] || fail "a container wrote to the host"
 
+echo "--- a workload that acts as several users"
+zfs create tarnwl/shared
+zfs create tarnwl/team
+zfs create tarnwl/foreign
+chown 3001:3100 "$work/pool/shared"
+chown 3001:3200 "$work/pool/team"
+chown 5000:3100 "$work/pool/foreign"
+chmod 770 "$work"/pool/{shared,team,foreign}
+make_tree "$work/users.tree"
+echo 'alice:x:77:77::/:' >>"$work/users.tree/etc/passwd"
+# Uses the C library's own lookups, as a real service does. Busybox has a
+# setpriv too, which its shell prefers unless given a path.
+setpriv=$(command -v setpriv)
+cp "$setpriv" "$work/users.tree/bin/setpriv"
+ldd "$setpriv" | grep -o '/[^ ]*' | while read -r lib; do
+  mkdir -p "$work/users.tree/$(dirname "$lib")"
+  cp -L "$lib" "$work/users.tree/$lib"
+done
+d=$(image users 0 '
+  as() { user=$1; shift; /bin/setpriv --reuid "$user" --regid staff --init-groups "$@"; }
+  [ "$(id -u)" = 0 ]
+  [ "$(as alice id -u):$(as alice id -Gn)" = "3001:staff team" ]
+  [ "$(as bob id -u):$(as bob id -Gn)" = "3002:staff" ]
+  [ "$(as app id -u 2>/dev/null)" = 1000 ]
+  as alice touch /shared/alice /team/alice
+  as bob touch /shared/bob
+  if as bob ls /team; then exit 1; fi
+  if as bob chown bob /shared/alice; then exit 1; fi
+  if touch /shared/root; then exit 1; fi
+  as alice ls /foreign
+  if as alice touch /foreign/alice; then exit 1; fi
+  if echo "eve:x:0:0::/:" >>/etc/passwd; then exit 1; fi
+  ls /shared /team
+  if ls /foreign; then exit 1; fi
+  [ "$(as alice stat -c %U:%G /shared/alice /shared/bob)" = "alice:staff
+bob:staff" ]
+  case $(cat /proc/self/status) in *"CapBnd:	00000000000000c2"*) ;; *) exit 1 ;; esac
+  as alice touch /shared/ready
+  while :; do sleep 1; done
+')
+deploy users ghcr.io/test/users:1 "$d" '{
+  "users": ["alice", "bob"],
+  "bind": [ { "dataset": "tarnwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "tarnwl/team", "path": "/team", "access": "rw" }, { "dataset": "tarnwl/foreign", "path": "/foreign", "access": "rw" } ]
+}'
+jq 'del(.owner) | .accounts = [
+  { name: "alice", uid: 3001, groups: [ { name: "staff", gid: 3100 }, { name: "team", gid: 3200 } ] },
+  { name: "bob", uid: 3002, groups: [ { name: "staff", gid: 3100 } ] }
+]' "$etc/users.json" >"$work/users.json"
+cp "$work/users.json" "$etc/users.json"
+systemctl start tarn-workload@users.service || { logs users; fail "it did not start"; }
+wait_for "$work/pool/shared/ready" users
+check_processes users
+[ "$(stat -c %u:%g "$work"/pool/shared/{alice,bob} "$work/pool/team/alice" | tr '\n' ' ')" = "3001:3100 3002:3100 3001:3100 " ] ||
+  fail "the files have the wrong owners"
+logs users | grep "nothing can be created in tarnwl/foreign itself" || fail "it did not say why /foreign is read-only"
+if logs users | grep -E "nothing can be created in tarnwl/(shared|team)"; then fail "it called a writable folder read-only"; fi
+stop users
+
 echo "--- what the network lets through"
 # A machine on the host's LAN, with a service of its own.
 ip netns add tarntest-lan
@@ -286,8 +344,10 @@ deploy busybox public.ecr.aws/docker/library/busybox:1.37 \
   sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 '{}'
 systemctl start tarn-workload@busybox.service || { logs busybox; fail "it did not start"; }
 [ -s /var/lib/tarn-images/busybox/image.erofs ]
+# More than one if the registry failed at first.
+downloads=$(logs busybox | grep -c 'downloading public.ecr.aws')
 systemctl restart tarn-workload@busybox.service
-[ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = 1 ] || { logs busybox; fail "it was downloaded again"; }
+[ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = "$downloads" ] || { logs busybox; fail "it was downloaded again"; }
 stop busybox
 
 echo "all passed"

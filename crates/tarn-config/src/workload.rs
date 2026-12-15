@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::validate::{Errs, valid_dataset_name, valid_label};
-use crate::{Access, Config, Digest, Reference};
+use crate::{Access, Config, Digest, Group, Reference};
 
 /// A container that runs for as long as the host does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +18,11 @@ pub struct Workload {
     /// datasets. The container sees them as its own user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// For a service that acts as whoever logs in to it, such as a file
+    /// server: the users in `identity.users` it may switch to. It sees them
+    /// under their own names and IDs, and they own their files as on the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
     /// Added to the image's environment, replacing variables it also sets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -94,9 +99,36 @@ pub struct Deployment {
     /// `workload.user`, looked up in `identity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<FileOwner>,
+    /// `workload.users`, looked up in `identity`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
+}
+
+/// A user of the host's that a workload may act as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Account {
+    pub name: String,
+    pub uid: u32,
+    /// Never empty; the first owns new files.
+    pub groups: Vec<Group>,
 }
 
 impl Workload {
+    /// Its `users` and their groups.
+    pub fn accounts(&self, cfg: &Config) -> Vec<Account> {
+        let group = |name: &String| cfg.identity.groups.iter().find(|g| g.name == *name);
+        self.users
+            .iter()
+            .filter_map(|name| cfg.identity.users.iter().find(|u| u.name == *name))
+            .map(|u| Account {
+                name: u.name.clone(),
+                uid: u.uid,
+                groups: u.groups.iter().filter_map(group).cloned().collect(),
+            })
+            .collect()
+    }
+
     /// Its `user` and that user's groups, the first of which owns new files.
     pub fn owner(&self, cfg: &Config) -> Option<FileOwner> {
         let user = self.user.as_ref()?;
@@ -210,12 +242,13 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
                 ),
                 Some(_) => {}
             },
-            None if !w.bind.is_empty() => e.push(
+            None if !w.bind.is_empty() && w.users.is_empty() => e.push(
                 format!("{p}.user"),
                 "needed to own the workload's files in the datasets it binds",
             ),
             _ => {}
         }
+        validate_users(cfg, w, &p, e);
         for (k, v) in &w.env {
             if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
                 e.push(format!("{p}.env"), format!("invalid variable {k:?}"));
@@ -236,6 +269,48 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
                 e.push(
                     &pp,
                     format!("host port {} is already used by {by}", port.host),
+                );
+            }
+        }
+    }
+}
+
+fn validate_users(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
+    if w.user.is_some() && !w.users.is_empty() {
+        e.push(
+            format!("{p}.users"),
+            "a workload has either a user or users, not both",
+        );
+    }
+    for (j, name) in w.users.iter().enumerate() {
+        let up = format!("{p}.users[{j}]");
+        if w.users[..j].contains(name) {
+            e.push(&up, format!("duplicate user {name:?}"));
+            continue;
+        }
+        let Some(user) = cfg.identity.users.iter().find(|u| u.name == *name) else {
+            e.push(
+                &up,
+                format!("user {name:?} is not defined in identity.users"),
+            );
+            continue;
+        };
+        if user.groups.is_empty() {
+            e.push(
+                &up,
+                format!("user {name:?} needs a group: its first owns the files it makes"),
+            );
+        }
+        let gids = cfg
+            .identity
+            .groups
+            .iter()
+            .filter(|g| user.groups.contains(&g.name));
+        for id in gids.map(|g| g.gid).chain([user.uid]) {
+            if id > u32::from(u16::MAX) {
+                e.push(
+                    &up,
+                    format!("has ID {id}, but containers only have IDs up to 65535"),
                 );
             }
         }
@@ -391,6 +466,43 @@ workloads:
             assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
         }
         assert!(!e.iter().any(|m| m.contains("bind[6]")), "{e:#?}");
+    }
+
+    #[test]
+    fn a_workload_can_act_as_several_users() {
+        let yaml = r#"
+  - { name: files, image: "ghcr.io/a/b:1", users: [media], bind: [ { dataset: tank/a, path: /a } ] }
+"#;
+        assert_eq!(errors(yaml), Vec::<String>::new());
+        let cfg = config(yaml);
+        let w = &cfg.workloads[0];
+        assert_eq!(w.owner(&cfg), None);
+        let accounts = w.accounts(&cfg);
+        let groups: Vec<_> = accounts[0]
+            .groups
+            .iter()
+            .map(|g| (&g.name[..], g.gid))
+            .collect();
+        assert_eq!((accounts.len(), accounts[0].uid), (1, 2000));
+        assert_eq!(groups, [("media", 2000), ("apps", 2100)]);
+
+        let mut cfg = config(
+            r#"  - { name: a, image: "ghcr.io/a/b:1", user: media, users: [alone, nope, media, media] }"#,
+        );
+        cfg.identity.groups[1].gid = 70000;
+        let e: Vec<_> = crate::validate(&cfg)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for needle in [
+            "workloads[0].users: a workload has either",
+            "workloads[0].users[0]: user \"alone\" needs a group",
+            "workloads[0].users[1]: user \"nope\" is not defined",
+            "workloads[0].users[2]: has ID 70000",
+            "workloads[0].users[3]: duplicate user",
+        ] {
+            assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
+        }
     }
 
     #[test]

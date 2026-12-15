@@ -13,12 +13,20 @@ const SECCOMP: &str = include_str!("seccomp.json");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     NetBindService,
+    /// Become any user of the container's.
+    SetUid,
+    SetGid,
+    /// Open any file that a user of the container's owns.
+    DacOverride,
 }
 
 impl Capability {
     fn name(self) -> &'static str {
         match self {
             Self::NetBindService => "CAP_NET_BIND_SERVICE",
+            Self::SetUid => "CAP_SETUID",
+            Self::SetGid => "CAP_SETGID",
+            Self::DacOverride => "CAP_DAC_OVERRIDE",
         }
     }
 }

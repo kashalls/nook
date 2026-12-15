@@ -27,6 +27,9 @@ pub struct Packed {
     pub root_hash: Digest,
     pub hash_offset: u64,
     pub user: User,
+    /// The image's `/etc/passwd` and `/etc/group`.
+    pub passwd: String,
+    pub group: String,
     pub config: Config,
 }
 
@@ -85,6 +88,8 @@ pub fn pack(paths: &Paths) -> anyhow::Result<()> {
         root_hash: made.root_hash,
         hash_offset: made.hash_offset,
         user,
+        passwd: String::from_utf8_lossy(&made.accounts.passwd).into_owned(),
+        group: String::from_utf8_lossy(&made.accounts.group).into_owned(),
         config: image.config,
         wanted,
     })?;

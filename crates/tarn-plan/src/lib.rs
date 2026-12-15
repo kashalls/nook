@@ -344,6 +344,9 @@ impl fmt::Display for Step {
                         w.name, w.image, to.digest
                     )?,
                 }
+                if !w.users.is_empty() {
+                    write!(f, "; may act as {}", w.users.join(", "))?;
+                }
                 for b in &w.bind {
                     let access = match b.access {
                         tarn_config::Access::Ro => "ro",

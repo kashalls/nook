@@ -14,8 +14,8 @@ pub struct User {
 /// An image's own `/etc/passwd` and `/etc/group`, empty if it has none.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Accounts {
-    pub(crate) passwd: Vec<u8>,
-    pub(crate) group: Vec<u8>,
+    pub passwd: Vec<u8>,
+    pub group: Vec<u8>,
 }
 
 /// The fields of each line that has at least `N`.

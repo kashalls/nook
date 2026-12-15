@@ -308,6 +308,14 @@ impl Tree {
         self.put_new(path, layer, Inode::own(Kind::Text(text), 0o644))
     }
 
+    /// Add an empty file if there is nothing at `path`.
+    pub fn file_mount_point(&mut self, path: &str, layer: usize) -> Result<()> {
+        if self.get(&clean(path.as_bytes())?).is_some() {
+            return Ok(());
+        }
+        self.text_file(path, "", layer)
+    }
+
     /// Replace whatever is at `path` with an empty directory.
     pub fn empty_dir(&mut self, path: &str, layer: usize) -> Result<()> {
         self.remove(path.as_bytes())?;
