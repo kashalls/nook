@@ -123,6 +123,16 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             same_disk(inv, device, disk)?;
             z(zfs.add_spare(pool, device))
         }
+        Step::ReplaceDisk {
+            pool,
+            old,
+            device,
+            disk,
+            ..
+        } => {
+            same_disk(inv, device, disk)?;
+            z(zfs.replace(pool, old, device))
+        }
         Step::CreateDataset {
             dataset,
             properties,

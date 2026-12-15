@@ -64,6 +64,17 @@ pub enum Step {
         disk: String,
     },
     #[serde(rename_all = "camelCase")]
+    ReplaceDisk {
+        pool: String,
+        /// The pool's name for the device being replaced: a path, or a GUID if
+        /// the device is missing.
+        old: String,
+        /// Kernel name of the disk being replaced, if it is still attached.
+        old_disk: Option<String>,
+        device: PathBuf,
+        disk: String,
+    },
+    #[serde(rename_all = "camelCase")]
     CreateDataset {
         dataset: String,
         properties: BTreeMap<String, String>,
@@ -124,7 +135,10 @@ impl Step {
     /// destructive because properties that can discard data are not accepted.
     pub fn destructive(&self) -> bool {
         match self {
-            Step::WipeDisk { .. } | Step::CreatePool { .. } | Step::AddSpare { .. } => true,
+            Step::WipeDisk { .. }
+            | Step::CreatePool { .. }
+            | Step::AddSpare { .. }
+            | Step::ReplaceDisk { .. } => true,
             Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
                 from.get(ds).is_some_and(|old| {
                     old.kinds()
@@ -184,6 +198,18 @@ impl fmt::Display for Step {
             Step::AddSpare { pool, device, .. } => {
                 write!(f, "add spare {} to pool {pool}", device.display())
             }
+            Step::ReplaceDisk {
+                pool,
+                old,
+                old_disk,
+                device,
+                disk,
+            } => write!(
+                f,
+                "replace {old} ({}) in pool {pool} with {} ({disk})",
+                old_disk.as_deref().unwrap_or("not attached"),
+                device.display()
+            ),
             Step::CreateDataset {
                 dataset,
                 properties,

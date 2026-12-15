@@ -28,7 +28,7 @@ Not built yet: workloads and dataset bindings, SMB shares and replication.
 - Pools are imported by GUID, never forced, never upgraded, and without mounting their datasets.
 - Properties that can discard data, such as `volsize`, are not accepted.
 - Datasets are never destroyed. Datasets that aren't in the config are reported and left alone.
-- Plans that write to disks (wipe, create pool, add spare) need you to approve them by their hash. If the host or config changes after you plan, the hash changes and the apply is refused.
+- Plans that write to disks (wipe, create pool, add spare, replace disk) need you to approve them by their hash. If the host or config changes after you plan, the hash changes and the apply is refused.
 - Every change is signed. `tarnctl apply` signs the plan it shows you with your admin key (ML-DSA-65): the full SHA-256 of its steps, the host's name, and a 10-minute deadline. The host checks that signature itself, against its CA, before it runs anything; a plan that changes nothing needs none. tarnctl also checks that the hash the host shows matches the steps it shows.
 - Every connection is TLS 1.3 with post-quantum protection on both halves: key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768, so traffic recorded today can't be decrypted later by a quantum computer), and every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
 - Client certificates carry a role. `admin` can do everything; `read` can call everything except apply, including plans; `metrics` can only scrape metrics. Every role can scrape.

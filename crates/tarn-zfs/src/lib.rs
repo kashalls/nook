@@ -170,6 +170,9 @@ pub trait Zfs: Send + Sync {
     fn mount(&self, pool: &str) -> Result<()>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
+    /// Start replacing the device `status` calls `old` with `device`. The old
+    /// one leaves the pool once the resilver is done.
+    fn replace(&self, pool: &str, old: &str, device: &std::path::Path) -> Result<()>;
     /// Filesystems and volumes in a pool, the root dataset included.
     fn datasets(&self, pool: &str) -> Result<Vec<String>>;
     /// Values of the requested properties; unset user properties are left out.

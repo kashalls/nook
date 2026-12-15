@@ -280,6 +280,21 @@ impl Zfs for FakeZfs {
         Ok(())
     }
 
+    fn replace(&self, pool: &str, old: &str, device: &Path) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(
+            &mut st,
+            format!("replace {pool} {old} {}", device.display()),
+        )?;
+        let slot = imported(&mut st, pool)?
+            .devices
+            .iter_mut()
+            .find(|d| *d == Path::new(old))
+            .ok_or_else(|| Error::NotFound(format!("{old} is not in pool {pool}")))?;
+        *slot = device.to_path_buf();
+        Ok(())
+    }
+
     fn datasets(&self, pool: &str) -> Result<Vec<String>> {
         let st = self.state.lock().unwrap();
         let prefix = format!("{pool}/");
