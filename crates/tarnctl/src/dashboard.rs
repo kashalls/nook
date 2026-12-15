@@ -35,6 +35,7 @@ async fn fetch(c: &mut TarnClient<Channel>) -> Result<Snapshot, String> {
         pools: pools.pools,
         importable: pools.importable,
         disks: disks.disks,
+        empty_bays: disks.empty_bays,
     })
 }
 
@@ -110,6 +111,7 @@ pub async fn run(
                     KeyCode::Char('q') | KeyCode::Esc => break,
                     KeyCode::Up | KeyCode::Char('k') => dash.select(-1),
                     KeyCode::Down | KeyCode::Char('j') => dash.select(1),
+                    KeyCode::Char('l') => dash.toggle_layout(),
                     KeyCode::Char('r') => tick.reset_immediately(),
                     _ => {}
                 },

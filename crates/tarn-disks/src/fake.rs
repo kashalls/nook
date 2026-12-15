@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use crate::{Bay, Disk, Inventory, Signature};
+use crate::{Bay, Disk, Inventory, Signature, Usage};
 
 #[derive(Default)]
 pub struct FakeInventory {
@@ -107,6 +107,21 @@ impl Inventory for FakeInventory {
 
     fn bay(&self, disk: &str) -> Option<Bay> {
         self.bays.lock().unwrap().get(disk).cloned()
+    }
+
+    fn empty_bays(&self) -> Vec<Bay> {
+        Vec::new()
+    }
+
+    fn usage(&self, disk: &str) -> Usage {
+        let disks = self.disks.lock().unwrap();
+        let sigs = disks.iter().find(|(d, _)| d.name == disk).map(|(_, s)| s);
+        match sigs {
+            Some(s) if s.contains(&Signature::Gpt) || s.contains(&Signature::Mbr) => {
+                Usage::Partitioned
+            }
+            _ => Usage::Unused,
+        }
     }
 }
 

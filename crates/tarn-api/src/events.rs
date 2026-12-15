@@ -219,7 +219,7 @@ pub fn changes(
 }
 
 /// The temperature a disk should stay under, as the alert rules have it.
-fn hot(h: &SmartHealth) -> i64 {
+pub fn hot(h: &SmartHealth) -> i64 {
     if h.nvme { 70 } else { 55 }
 }
 

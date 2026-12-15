@@ -19,7 +19,9 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tarn_api::pki::Role;
 
-use tarn_host::{DiskInfo, ErrorKind, Host, HostError};
+use tarn_api::v1alpha1::DiskUse;
+use tarn_disks::Usage;
+use tarn_host::{BayInfo, DiskInfo, ErrorKind, Host, HostError};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Server, ServerTlsConfig};
@@ -152,6 +154,13 @@ pub async fn serve_metrics(
     }
 }
 
+pub fn bay(b: &BayInfo) -> tarn_api::v1alpha1::Bay {
+    tarn_api::v1alpha1::Bay {
+        enclosure: b.enclosure.clone(),
+        slot: b.slot.clone(),
+    }
+}
+
 /// The API's view of a disk.
 pub fn disk(d: &DiskInfo) -> tarn_api::v1alpha1::Disk {
     tarn_api::v1alpha1::Disk {
@@ -165,10 +174,15 @@ pub fn disk(d: &DiskInfo) -> tarn_api::v1alpha1::Disk {
             nvme_critical_warning: h.nvme.map_or(0, |n| n.0),
             nvme_media_errors: h.nvme.map_or(0, |n| n.1),
         }),
-        bay: d.bay.as_ref().map(|b| tarn_api::v1alpha1::Bay {
-            enclosure: b.enclosure.clone(),
-            slot: b.slot.clone(),
-        }),
+        bay: d.bay.as_ref().map(bay),
+        r#use: match (&d.member_of, d.usage) {
+            (Some(_), _) => DiskUse::Pool,
+            (None, Usage::Host) => DiskUse::Host,
+            (None, Usage::Partitioned) => DiskUse::Partitioned,
+            (None, Usage::Unused) => DiskUse::Unused,
+        }
+        .into(),
+        member_devices: d.member_devices.clone(),
         ..tarn_api::disk(&d.disk, d.member_of.as_deref())
     }
 }

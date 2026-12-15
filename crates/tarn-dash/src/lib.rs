@@ -14,7 +14,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Cell, LineGauge, List, ListItem, Paragraph, Row, Sparkline, Table, TableState,
 };
-use tarn_api::v1alpha1::{Disk, Importable, Pool, SystemResponse, Vdev, VersionResponse};
+use tarn_api::v1alpha1::{Bay, Disk, Importable, Pool, SystemResponse, Vdev, VersionResponse};
+
+mod layout;
+
+pub use layout::usage;
 
 const LOG_LINES: usize = 200;
 const HISTORY: usize = 240;
@@ -28,6 +32,7 @@ pub struct Snapshot {
     pub pools: Vec<Pool>,
     pub importable: Vec<Importable>,
     pub disks: Vec<Disk>,
+    pub empty_bays: Vec<Bay>,
 }
 
 pub use tarn_api::events::bytes;
@@ -56,6 +61,8 @@ pub struct Dashboard {
     /// The host sends its own events, so polls aren't compared for changes.
     server_events: bool,
     selected: usize,
+    /// Show how the disks are laid out instead of the tables.
+    layout: bool,
     cpu: Option<f64>,
     net: BTreeMap<String, (f64, f64)>,
     cpu_history: VecDeque<u64>,
@@ -141,6 +148,10 @@ impl Dashboard {
                 self.error = Some(e);
             }
         }
+    }
+
+    pub fn toggle_layout(&mut self) {
+        self.layout = !self.layout;
     }
 
     pub fn select(&mut self, delta: isize) {
@@ -446,10 +457,13 @@ pub fn draw_remote(f: &mut Frame, d: &Dashboard, endpoint: &str, interval: Durat
     };
     let body = top(f, main, d, status);
     f.render_widget(
-        Line::from(" q quit   up/down select pool   r refresh now").dim(),
+        Line::from(" q quit   up/down select pool   l layout   r refresh now").dim(),
         foot,
     );
 
+    if let (true, Some(snap)) = (d.layout, &d.snap) {
+        return disk_layout(f, body, snap, d.selected);
+    }
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(body);
     let [pools_area, vdevs_area] =
@@ -467,6 +481,23 @@ pub fn draw_remote(f: &mut Frame, d: &Dashboard, endpoint: &str, interval: Durat
     f.render_widget(vdev_table(snap.pools.get(d.selected)), vdevs_area);
     f.render_widget(disks_table(snap), disks_area);
     f.render_widget(log_list(d), log_area);
+}
+
+fn disk_layout(f: &mut Frame, area: Rect, snap: &Snapshot, selected: usize) {
+    let block = titled("Layout");
+    let inner = block.inner(area);
+    let diagram = layout::diagram(snap, selected, inner.width);
+    // From the top for the first pool, so that what is in none shows too.
+    let start = match selected {
+        0 => 0,
+        n => diagram.pools.get(n).copied().unwrap_or(0),
+    };
+    let last = diagram.lines.len().saturating_sub(inner.height.into());
+    let from = u16::try_from(start.min(last)).unwrap_or(u16::MAX);
+    f.render_widget(
+        Paragraph::new(diagram.lines).scroll((from, 0)).block(block),
+        area,
+    );
 }
 
 /// What only the console shows: how to reach the host and check it is the
@@ -505,8 +536,9 @@ pub fn draw_console(f: &mut Frame, d: &Dashboard, c: &Console) {
         Ok(fp) => vec![Line::from(vec![label("SHA-256 "), Span::raw(fp.clone())])],
         Err(e) => vec![Line::from(format!("no certificate: {e}")).red()],
     };
-    let [pools_area, cert_area] = Layout::vertical([
+    let [pools_area, disks_area, cert_area] = Layout::vertical([
         Constraint::Length(pools_height(d)),
+        Constraint::Length(1),
         Constraint::Length(u16::try_from(server.len()).unwrap_or(2) + 2),
     ])
     .areas(body);
@@ -517,6 +549,13 @@ pub fn draw_console(f: &mut Frame, d: &Dashboard, c: &Console) {
         ),
         Some(snap) => f.render_widget(pools_table(snap), pools_area),
         None => f.render_widget(titled("Pools"), pools_area),
+    }
+    if let Some(snap) = d.snap.as_ref().filter(|s| !s.disks.is_empty()) {
+        let text = layout::summary(&snap.disks);
+        f.render_widget(
+            Line::from(vec![label("DISKS "), Span::raw(text)]),
+            disks_area,
+        );
     }
     f.render_widget(
         Paragraph::new(server).block(titled("Server certificate")),
@@ -658,11 +697,7 @@ fn disks_table(snap: &Snapshot) -> Table<'static> {
             bytes(d.size_bytes),
             d.model.clone(),
             id.clone(),
-            if d.member_of.is_empty() {
-                "-".into()
-            } else {
-                d.member_of.clone()
-            },
+            usage(d).unwrap_or_else(|| d.member_of.clone()),
             tarn_api::events::health(d.smart.as_ref()),
         ])
     });
@@ -671,13 +706,13 @@ fn disks_table(snap: &Snapshot) -> Table<'static> {
         [
             Constraint::Length(8),
             Constraint::Length(10),
-            Constraint::Fill(2),
-            Constraint::Fill(2),
             Constraint::Fill(1),
+            Constraint::Fill(2),
+            Constraint::Length(11),
             Constraint::Length(12),
         ],
     )
-    .header(Row::new(["DISK", "SIZE", "MODEL", "SERIAL", "POOL", "HEALTH"]).bold())
+    .header(Row::new(["DISK", "SIZE", "MODEL", "SERIAL", "USE", "HEALTH"]).bold())
     .block(Block::bordered().title(format!(" Disks ({}) ", snap.disks.len())))
 }
 
@@ -713,7 +748,7 @@ fn log_list(state: &Dashboard) -> List<'static> {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use tarn_api::v1alpha1::{Interface, VdevGroup};
+    use tarn_api::v1alpha1::{DiskUse, Interface, SmartHealth, VdevGroup};
 
     use super::*;
 
@@ -960,6 +995,82 @@ mod tests {
         has(&remote(&d), &["reconnected", "not reported by this host"]);
     }
 
+    fn laid_out() -> Snapshot {
+        let bay = |slot: &str| Bay {
+            enclosure: "0x1".into(),
+            slot: slot.into(),
+        };
+        let mut s = snapshot("FAULTED", "DEGRADED", 0, "");
+        for (i, d) in s.disks.iter_mut().enumerate() {
+            d.bay = Some(bay(&(i + 1).to_string()));
+            d.member_of = "tank".into();
+            d.set_use(DiskUse::Pool);
+        }
+        s.disks[0].member_devices = vec!["/dev/disk/by-id/wwn-0x1-part1".into()];
+        s.disks[0].smart = Some(SmartHealth {
+            passed: Some(true),
+            temperature_celsius: Some(38),
+            ..Default::default()
+        });
+        s.pools[0].vdevs[0].children[0].name = "/dev/disk/by-id/wwn-0x1-part1".into();
+        for (name, of) in [
+            ("sdd", DiskUse::Unused),
+            ("sde", DiskUse::Partitioned),
+            ("nvme0n1", DiskUse::Host),
+        ] {
+            let mut d = disk(name, "");
+            d.set_use(of);
+            s.disks.push(d);
+        }
+        s.empty_bays = vec![bay("7"), bay("8")];
+        s
+    }
+
+    #[test]
+    fn the_layout_shows_where_every_disk_is() {
+        let mut d = Dashboard::new();
+        d.update(Ok(laid_out()), UNIX_EPOCH);
+        d.toggle_layout();
+        let s = remote(&d);
+        has(
+            &s,
+            &[
+                "Unused         [sdd 12.0 TiB]",
+                "Has partitions [sde 12.0 TiB]",
+                "Host           [nvme0n1 12.0 TiB]",
+                "Empty          [bay 7] [bay 8]",
+                "tank  DEGRADED  25% of 24.0 TiB used",
+                "mirror-0 [bay 1 sda 12.0 TiB ok 38°C] [bay 2 sdb 12.0 TiB FAULTED]",
+                "spares   [bay 3 sdc 12.0 TiB]",
+            ],
+        );
+        d.toggle_layout();
+        has(&remote(&d), &["SERIAL", "partitioned"]);
+    }
+
+    #[test]
+    fn the_layout_wraps_and_scrolls_to_the_selected_pool() {
+        let mut snap = laid_out();
+        for n in 0..9 {
+            let mut p = snap.pools[0].clone();
+            p.name = format!("pool{n}");
+            snap.pools.push(p);
+        }
+        let mut d = Dashboard::new();
+        d.update(Ok(snap), UNIX_EPOCH);
+        d.toggle_layout();
+        let draw = |d: &Dashboard| {
+            screen(60, 40, |f| {
+                draw_remote(f, d, "nas.lan:51000", Duration::from_secs(2))
+            })
+        };
+        let s = draw(&d);
+        has(&s, &["[sdd 12.0 TiB]", "[bay 2 sdb 12.0 TiB FAULTED]"]);
+        assert!(!s.contains("pool8"), "{s}");
+        d.select(9);
+        has(&draw(&d), &["pool8"]);
+    }
+
     #[test]
     fn the_first_poll_failing_says_so() {
         let mut d = Dashboard::new();
@@ -975,10 +1086,9 @@ mod tests {
         let mut d = Dashboard::new();
         let mut sys = system(1, 2, 0);
         sys.problems = vec!["pool tank isn't imported".into()];
-        d.update(
-            Ok(with_system(snapshot("ONLINE", "ONLINE", 0, ""), sys)),
-            UNIX_EPOCH,
-        );
+        let mut snap = snapshot("ONLINE", "ONLINE", 0, "");
+        snap.disks[2].set_use(DiskUse::Unused);
+        d.update(Ok(with_system(snap, sys)), UNIX_EPOCH);
         let ab = ["AB"; 16].join(":");
         let c = Console {
             api_port: 51000,
@@ -993,6 +1103,7 @@ mod tests {
                 "GW 10.0.10.1 (enp1s0)",
                 "tank",
                 "ONLINE",
+                "DISKS 3 disks: 2 in tank, 1 unused",
                 &format!("SHA-256 {ab}"),
                 &format!("        {ab}"),
             ],

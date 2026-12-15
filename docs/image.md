@@ -154,6 +154,7 @@ The console shows a dashboard instead of a login prompt; there is no getty and n
 - CPU and memory gauges, load, tasks, and CPU and network history;
 - the default gateways and DNS servers, and each interface's state, speed, addresses and traffic;
 - each pool's health and space used;
+- how many disks there are, and how many of them each pool, the host and nothing uses;
 - the SHA-256 fingerprint of the server certificate, in the form `openssl x509 -noout -fingerprint -sha256 -in pki/server.pem` prints, so it can be checked against the one `tarnctl pki init` made.
 
 Its symbols are all in the Linux console's built-in font.

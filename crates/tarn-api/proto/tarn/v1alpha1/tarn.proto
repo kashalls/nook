@@ -209,6 +209,22 @@ message Disk {
   SmartHealth smart = 11;
   // The drive bay the disk is in; unset if the host can't tell.
   Bay bay = 12;
+  DiskUse use = 13;
+  // What the pool it belongs to calls it: the names of its vdevs there.
+  repeated string member_devices = 14;
+}
+
+enum DiskUse {
+  // From a host too old to say.
+  DISK_USE_UNSPECIFIED = 0;
+  DISK_USE_POOL = 1;
+  // The host runs from it, or has something on it mounted.
+  DISK_USE_HOST = 2;
+  // Has partitions, but nothing uses them.
+  DISK_USE_PARTITIONED = 3;
+  // Nothing uses it and it has no partitions. It can still hold data, which
+  // only planning to use it looks for.
+  DISK_USE_UNUSED = 4;
 }
 
 message Bay {
@@ -241,6 +257,8 @@ message SmartHealth {
 
 message DisksResponse {
   repeated Disk disks = 1;
+  // Drive bays the enclosure says nothing is in.
+  repeated Bay empty_bays = 2;
 }
 
 message PoolsRequest {}

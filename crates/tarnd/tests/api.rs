@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
-    ActOnWorkloadRequest, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest,
+    ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
     LocateRequest, PlanRequest, PoolsRequest, SystemRequest, VersionRequest, WorkloadAction,
     WorkloadLogsRequest, WorkloadsRequest,
 };
@@ -418,10 +418,15 @@ async fn plan_approve_apply_roundtrip() {
         .map(|d| (d.name.as_str(), d.member_of.as_str()))
         .collect();
     assert_eq!(member, [("sda", "tank"), ("sdb", "tank"), ("sdc", "")]);
+    let used: Vec<_> = disks.iter().map(|d| d.r#use()).collect();
+    assert_eq!(used, [DiskUse::Pool, DiskUse::Pool, DiskUse::Unused]);
 
     let pools = c.pools(PoolsRequest {}).await.unwrap().into_inner();
     assert_eq!(pools.pools.len(), 1);
     assert_eq!(pools.pools[0].vdevs[0].name, "mirror-0");
+    for (d, v) in disks.iter().zip(&pools.pools[0].vdevs[0].children) {
+        assert_eq!(d.member_devices, std::slice::from_ref(&v.name));
+    }
 
     let again = c
         .apply(ApplyRequest {
