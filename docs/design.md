@@ -148,6 +148,8 @@ A binding is the only way a workload sees host storage. It names:
 
 Capabilities are an allow-list per workload: `net_bind_service`, `host_network`, named devices (`gpu.render`, `disk.<wwn>` for block targets), `zfs.snapshot` on bound datasets. There is no `privileged: true`. A workload that needs raw block devices, such as an NVMe-oF target exporting zvols, gets **zvol device nodes only**, never whole disks.
 
+GPU drivers and their firmware aren't in the base image. `gpu.render` will need an optional, signed extension per vendor, chosen in the config. Each one is built with the kernel, because the kernel only loads modules signed by its own build's key, and an update installs and rolls back the OS and its extensions together.
+
 What bindings enable:
 
 - **Snapshot before update:** with `snapshotBefore`, the supervisor snapshots every rw dataset the workload owns, pulls the new image, starts it, and on `tarnctl rollback workload jellyfin` restores both the previous image digest and the snapshot.
