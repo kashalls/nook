@@ -183,6 +183,10 @@ workloads:                        # containers
 
 Each workload runs as its own systemd units, one per step: `tarn-fetch@NAME` downloads the image, `tarn-pack@NAME` checks it and packs it into one read-only file, `tarn-mount@NAME` mounts that and the datasets, `tarn-network@NAME` gives it a network, and `tarn-workload@NAME` is the container. Nothing in the container, and not `crun` either, runs as root on the host: each workload has 65,536 host IDs of its own, from 1073741824 up. Its `user` owns what it writes to its datasets, with the first of that user's groups. Files of that user and those groups look like the container's own; everyone else's belong to nobody.
 
+A service that acts as whoever logs in to it, such as a file server, takes `users: [alice, bob]` instead of `user`. It finds those users and their groups in its `/etc/passwd` and `/etc/group` under their own names and IDs, can switch to any of them, and what each writes is theirs on the host. The container's root can open their files too, since it could switch to them anyway, but owns nothing in the datasets and can't open anyone else's.
+
+A workload can only write to files and folders whose owner and group it has: its `user` or one of its `users`, and one of their groups. Linux refuses the rest whatever the permission bits say, so a dataset several people share needs one of them as its `owner`, not root. When a dataset's top directory belongs to someone else, the workload's log says so.
+
 A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 
 ```sh

@@ -602,6 +602,7 @@ impl Planner<'_> {
             taken.insert(id_base);
             let to = Deployment {
                 owner: w.owner(cfg),
+                accounts: w.accounts(cfg),
                 workload: Workload {
                     image: name,
                     ..w.clone()

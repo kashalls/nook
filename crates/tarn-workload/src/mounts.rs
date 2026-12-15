@@ -3,16 +3,17 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use tarn_config::{Access, Capability, Deployment, FileOwner, WantedImage};
+use tarn_config::{Access, Account, Capability, Deployment, FileOwner, WantedImage};
 use tarn_oci::{Container, Mount, User};
 
+use crate::accounts;
 use crate::image::{Packed, packed, read};
 use crate::linux::Paths;
 use crate::run::IDS;
@@ -99,7 +100,7 @@ fn mounts() -> anyhow::Result<Vec<MountInfo>> {
 /// How files look through a dataset's mount: those of the workload's user are
 /// the container user's, and its groups' are the container's groups'. Anyone
 /// else's belong to nobody.
-fn id_map(base: u32, user: &User, owner: &FileOwner) -> String {
+fn owner_map(base: u32, user: &User, owner: &FileOwner) -> String {
     let mut map = format!(
         "X-mount.idmap=u:{}:{}:1 g:{}:{}:1",
         owner.uid,
@@ -113,6 +114,18 @@ fn id_map(base: u32, user: &User, owner: &FileOwner) -> String {
     map
 }
 
+/// The same for a workload that acts as several users: they and their groups
+/// have the same IDs in the container.
+fn accounts_map(base: u32, users: &[Account]) -> String {
+    let same = |kind: &str, id: u32| format!("{kind}:{id}:{}:1", base + id);
+    let ids: Vec<_> = users
+        .iter()
+        .map(|u| same("u", u.uid))
+        .chain(accounts::groups(users).iter().map(|g| same("g", g.gid)))
+        .collect();
+    format!("X-mount.idmap={}", ids.join(" "))
+}
+
 /// The owner's further groups, which keep their numbers in the container.
 fn shared_groups<'a>(user: &'a User, owner: &'a FileOwner) -> impl Iterator<Item = u32> + 'a {
     owner
@@ -122,7 +135,13 @@ fn shared_groups<'a>(user: &'a User, owner: &'a FileOwner) -> impl Iterator<Item
         .filter(move |g| *g < IDS && *g != user.gid && *g != owner.gid)
 }
 
-fn bind_dataset(dataset: &str, access: Access, map: &str, at: &Path) -> anyhow::Result<()> {
+fn bind_dataset(
+    dataset: &str,
+    access: Access,
+    base: u32,
+    map: &str,
+    at: &Path,
+) -> anyhow::Result<()> {
     let bundles = Path::new("/run/tarn-workloads");
     let found = mounts()?
         .into_iter()
@@ -159,6 +178,14 @@ fn bind_dataset(dataset: &str, access: Access, map: &str, at: &Path) -> anyhow::
         "{dataset} is mounted with {}",
         made.options.join(",")
     );
+    let top = fs::metadata(at)?;
+    let known = |id: u32| (base..base + IDS).contains(&id);
+    if access == Access::Rw && !(known(top.uid()) && known(top.gid())) {
+        eprintln!(
+            "nothing can be created in {dataset} itself: its owner or group is neither the \
+             workload's user nor one of its groups"
+        );
+    }
     Ok(())
 }
 
@@ -178,6 +205,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
         workload,
         id_base: base,
         owner,
+        accounts: users,
         ..
     } = read(&paths.deployment)?;
     let wanted: WantedImage = read(&paths.wanted)?;
@@ -185,6 +213,8 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
         root_hash,
         hash_offset,
         mut user,
+        passwd,
+        group,
         config: mut image,
         ..
     } = packed(&paths.packed, &wanted).context("its image isn't packed")?;
@@ -233,29 +263,65 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
 
     let mut shown = Vec::new();
     if !workload.bind.is_empty() {
-        let owner = owner.context("it binds datasets but names no owner")?;
-        let map = id_map(base, &user, &owner);
+        let map = if users.is_empty() {
+            let owner = owner.context("it binds datasets but names no owner")?;
+            let map = owner_map(base, &user, &owner);
+            let shared: Vec<_> = shared_groups(&user, &owner).collect();
+            user.groups.extend(shared);
+            user.groups.sort_unstable();
+            user.groups.dedup();
+            map
+        } else {
+            accounts_map(base, &users)
+        };
         for (i, b) in workload.bind.iter().enumerate() {
             let at = dir("data").join(i.to_string());
-            bind_dataset(&b.dataset, b.access, &map, &at)?;
+            bind_dataset(&b.dataset, b.access, base, &map, &at)?;
             shown.push(Mount {
                 source: at,
                 target: b.path.clone(),
                 read_only: b.access == Access::Ro,
             });
         }
-        let shared: Vec<_> = shared_groups(&user, &owner).collect();
-        user.groups.extend(shared);
-        user.groups.sort_unstable();
-        user.groups.dedup();
+    }
+    if !users.is_empty() {
+        for (name, text) in [
+            ("passwd", accounts::passwd(&users, &passwd)),
+            ("group", accounts::group(&users, &group)),
+        ] {
+            let source = dir(name);
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o444)
+                .open(&source)?
+                .write_all(text.as_bytes())?;
+            shown.push(Mount {
+                source,
+                target: format!("/etc/{name}"),
+                read_only: true,
+            });
+        }
     }
     image.env = environment(&image.env, &workload.env);
+    let switching: &[_] = if users.is_empty() {
+        &[]
+    } else {
+        // Samba closes a share as root, even one that only its users can enter.
+        // Opening their files is no more than switching to them allows.
+        &[
+            tarn_oci::Capability::SetUid,
+            tarn_oci::Capability::SetGid,
+            tarn_oci::Capability::DacOverride,
+        ]
+    };
     let capabilities: Vec<_> = workload
         .capabilities
         .iter()
         .map(|c| match c {
             Capability::NetBindService => tarn_oci::Capability::NetBindService,
         })
+        .chain(switching.iter().copied())
         .collect();
     let spec = Container {
         name: &workload.name,
@@ -309,7 +375,7 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
         }
     }
     // Never recursively: a dataset that is still mounted would be emptied.
-    for name in ["config.json", "ids"] {
+    for name in ["config.json", "ids", "passwd", "group"] {
         remove(fs::remove_file(paths.bundle.join(name)))?;
     }
     let data = paths.bundle.join("data");
@@ -339,6 +405,8 @@ fn remove(result: io::Result<()>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use tarn_config::Group;
+
     use super::*;
 
     #[test]
@@ -368,8 +436,29 @@ mod tests {
             groups: vec![2000, 2100, 1001, 70000],
         };
         assert_eq!(
-            id_map(1 << 30, &user, &owner),
+            owner_map(1 << 30, &user, &owner),
             "X-mount.idmap=u:2000:1073742824:1 g:2000:1073742825:1 g:2100:1073743924:1"
+        );
+    }
+
+    #[test]
+    fn several_users_keep_their_ids() {
+        let group = |name: &str, gid| Group {
+            name: name.into(),
+            gid,
+        };
+        let account = |uid, groups| Account {
+            name: format!("u{uid}"),
+            uid,
+            groups,
+        };
+        let users = [
+            account(2001, vec![group("a", 2000), group("b", 2100)]),
+            account(2002, vec![group("a", 2000)]),
+        ];
+        assert_eq!(
+            accounts_map(1 << 30, &users),
+            "X-mount.idmap=u:2001:1073743825:1 u:2002:1073743826:1 g:2000:1073743824:1 g:2100:1073743924:1"
         );
     }
 

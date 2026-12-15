@@ -5,6 +5,8 @@
 //! `run` gives root up before it starts the container runtime.
 
 #[cfg(target_os = "linux")]
+mod accounts;
+#[cfg(target_os = "linux")]
 mod image;
 #[cfg(target_os = "linux")]
 mod mounts;

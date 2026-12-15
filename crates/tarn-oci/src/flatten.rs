@@ -295,6 +295,9 @@ fn merge(layers: &[Layer], mounts: &[&str], limits: &Limits) -> Result<Finished>
     for (path, text) in FILES {
         tree.text_file(path, text, layers.len())?;
     }
+    for path in ["/etc/passwd", "/etc/group"] {
+        tree.file_mount_point(path, layers.len())?;
+    }
     for path in mounts.iter().chain(&["/tmp"]) {
         tree.mount_point(path, layers.len())?;
     }
@@ -340,7 +343,8 @@ impl<W: Write> Output<W> {
 }
 
 /// Merge `layers`, lowest first, into one tar archive without whiteouts, with a
-/// directory at `/tmp` and each of `mounts`, and [`FILES`]. The same input always gives the same bytes.
+/// directory at `/tmp` and each of `mounts`, [`FILES`], and an `/etc/passwd` and
+/// `/etc/group`, empty if it has none. The same input always gives the same bytes.
 /// Nothing is written to `out` until every layer has been read once and matches
 /// its digest.
 pub fn flatten(
@@ -509,6 +513,7 @@ mod tests {
             !["dev/", "proc/", "sys/", "tmp/"].contains(&&e[..])
                 && !e.starts_with("etc/hosts: 127.")
                 && !e.starts_with("etc/resolv.conf: ")
+                && !["etc/group: ", "etc/passwd: "].contains(&&e[..])
         });
         if !all.iter().any(|e| e.starts_with("etc/") && e.len() > 4) {
             all.retain(|e| e != "etc/");
@@ -660,7 +665,9 @@ mod tests {
                 "config/a/",
                 "dev/",
                 "etc/",
+                "etc/group: ",
                 "etc/hosts: 127.0.0.1 localhost\n::1 localhost\n",
+                "etc/passwd: ",
                 "etc/resolv.conf: nameserver 198.18.255.254\n",
                 "proc/",
                 "run -> /host",
