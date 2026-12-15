@@ -111,6 +111,13 @@ fn stop_steps(name: &str) -> io::Result<()> {
     systemctl(&["stop", &units[0], &units[1], &units[2], &units[3]])
 }
 
+/// The unit settings that keep a workload under its memory limit.
+fn limits(memory: u64) -> String {
+    format!(
+        "# Written by Tarn from the host config; it replaces this file on apply.\n[Service]\nMemoryMax={memory}\n"
+    )
+}
+
 /// The networkd files for `net`, by file name, with the interface each is for.
 pub fn network_files(net: &Network) -> BTreeMap<String, (String, String)> {
     net.interfaces
@@ -196,6 +203,25 @@ impl LocalSystem {
 
     fn workload_dir(&self) -> PathBuf {
         self.root.join("etc/tarn/workloads")
+    }
+
+    /// Make a workload's unit keep it under `memory` bytes.
+    fn limit_workload(&self, name: &str, memory: Option<u64>) -> io::Result<()> {
+        let dir = self
+            .root
+            .join(format!("etc/systemd/system/tarn-workload@{name}.service.d"));
+        let file = dir.join("50-tarn-limits.conf");
+        match memory {
+            Some(memory) => {
+                fs::create_dir_all(&dir)?;
+                write_atomic(&file, &limits(memory))?;
+            }
+            None => match fs::remove_file(&file) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                r => r?,
+            },
+        }
+        systemctl(&["daemon-reload"])
     }
 
     fn file(&self, name: &str) -> io::Result<PathBuf> {
@@ -431,6 +457,7 @@ impl System for LocalSystem {
             &format!("{json}\n"),
             0o600,
         )?;
+        self.limit_workload(name, to.workload.memory_limit())?;
         let unit = format!("tarn-workload@{name}.service");
         systemctl(&["enable", &unit])?;
         systemctl(&["restart", "--no-block", &unit])
@@ -463,6 +490,7 @@ impl System for LocalSystem {
                 self.root.join("var/lib").join(dir).join(name),
             ))?;
         }
+        self.limit_workload(name, None)?;
         // Last, so that a removal that fails is planned again.
         let dir = self.workload_dir();
         found(fs::remove_file(dir.join(format!("{name}.image.json"))))?;

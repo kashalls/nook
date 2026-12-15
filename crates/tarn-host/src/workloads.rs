@@ -54,6 +54,8 @@ pub struct Status {
     pub since: Option<u64>,
     /// How often it has been started again since it was last started on purpose.
     pub restarts: u32,
+    /// Bytes in use, its page cache included; unset if it isn't running.
+    pub memory: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,10 +161,12 @@ fn parse_status(show: &str) -> Option<Status> {
     };
     let [steps @ .., workload] = units;
     let restarts = get(workload, "NRestarts").parse().unwrap_or(0);
+    let memory = get(workload, "MemoryCurrent").parse().ok();
     let status = |state, since| Status {
         state,
         since,
         restarts,
+        memory,
     };
     for (unit, state) in units.iter().zip([
         State::Downloading,
@@ -228,7 +232,7 @@ impl Workloads for Systemd {
         let mut args: Vec<String> = [
             "show",
             "--timestamp=unix",
-            "--property=ActiveState,SubState,NRestarts,ActiveEnterTimestamp",
+            "--property=ActiveState,SubState,NRestarts,ActiveEnterTimestamp,MemoryCurrent",
         ]
         .map(String::from)
         .into();
@@ -285,6 +289,7 @@ impl Workloads for FakeWorkloads {
             state,
             since: (state == State::Running).then_some(1_700_000_000),
             restarts: 0,
+            memory: None,
         })
     }
 
@@ -375,7 +380,7 @@ mod tests {
                     idle(),
                     mounted(),
                     mounted(),
-                    unit("active", "running", 2),
+                    unit("active", "running", 2) + "MemoryCurrent=4096\n",
                 ],
                 State::Running,
                 Some(1765800000),
@@ -415,6 +420,7 @@ mod tests {
         ] {
             let got = parse_status(&units.join("\n")).unwrap();
             assert_eq!((got.state, got.since), (state, since), "{units:?}");
+            assert_eq!(got.memory, since.map(|_| 4096), "{units:?}");
         }
         assert_eq!(parse_status(""), None);
     }
