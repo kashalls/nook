@@ -7,7 +7,9 @@
 /extra/usr/lib/systemd/system/tarn-fetch@.service
 /extra/usr/lib/systemd/system/tarn-pack@.service
 /extra/usr/lib/systemd/system/tarn-mount@.service
+/extra/usr/lib/systemd/system/tarn-network@.service
 /extra/usr/lib/systemd/system/tarn-workload@.service
 /extra/usr/lib/sysusers.d/
+/extra/usr/lib/systemd/resolved.conf.d/
 /extra/usr/lib/sysupdate.d/
 /extra/usr/lib/systemd/import-pubring.pgp

@@ -19,7 +19,7 @@ use crate::run::IDS;
 
 const VERITYSETUP: &str = "/usr/lib/systemd/systemd-veritysetup";
 
-fn command(program: &str, args: &[&str]) -> anyhow::Result<()> {
+pub fn command(program: &str, args: &[&str]) -> anyhow::Result<()> {
     let out = Command::new(program)
         .args(args)
         .output()

@@ -33,9 +33,9 @@ DROP = [
 
 # What Tarn's binaries, sysupdate and libzfs run, which no unit names.
 NEEDED = [
-    "bootctl", "crun", "exportfs", "gpg", "journalctl", "mke2fs", "mkfs.erofs",
-    "modprobe", "mount", "smartctl", "systemctl", "systemd-analyze",
-    "systemd-creds", "systemd-run", "umount", "zfs", "zpool",
+    "bootctl", "crun", "exportfs", "gpg", "ip", "journalctl", "mke2fs",
+    "mkfs.erofs", "modprobe", "mount", "nft", "smartctl", "systemctl",
+    "systemd-analyze", "systemd-creds", "systemd-run", "umount", "zfs", "zpool",
 ]
 
 

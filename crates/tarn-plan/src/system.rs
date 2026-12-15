@@ -101,8 +101,9 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
 
 /// Stop the units a workload needs, and the workload with them.
 fn stop_steps(name: &str) -> io::Result<()> {
-    let units = ["fetch", "pack", "mount"].map(|step| format!("tarn-{step}@{name}.service"));
-    systemctl(&["stop", &units[0], &units[1], &units[2]])
+    let units =
+        ["fetch", "pack", "mount", "network"].map(|step| format!("tarn-{step}@{name}.service"));
+    systemctl(&["stop", &units[0], &units[1], &units[2], &units[3]])
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.

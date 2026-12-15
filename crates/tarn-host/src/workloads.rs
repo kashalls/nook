@@ -20,6 +20,8 @@ pub enum State {
     Downloading,
     Packing,
     Mounting,
+    /// Being given its network.
+    Connecting,
     Running,
     /// Stopped by itself or failed to start, and is about to be tried again.
     Retrying,
@@ -90,7 +92,7 @@ pub trait Workloads: Send + Sync {
 }
 
 /// The steps before `run`, in order, each a unit called `tarn-STEP@NAME`.
-const STEPS: [&str; 4] = ["fetch", "pack", "mount", "workload"];
+const STEPS: [&str; 5] = ["fetch", "pack", "mount", "network", "workload"];
 
 pub struct Systemd(Box<dyn Runner>);
 
@@ -120,7 +122,7 @@ impl Systemd {
 /// Read `systemctl show` for the units of [`STEPS`], separated by empty lines.
 fn parse_status(show: &str) -> Option<Status> {
     let units: Vec<_> = show.trim().split("\n\n").collect();
-    let units: [&str; 4] = units.try_into().ok()?;
+    let units: [&str; 5] = units.try_into().ok()?;
     let get = |unit: &str, key: &str| {
         unit.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
@@ -134,10 +136,12 @@ fn parse_status(show: &str) -> Option<Status> {
         since,
         restarts,
     };
-    for (unit, state) in units
-        .iter()
-        .zip([State::Downloading, State::Packing, State::Mounting])
-    {
+    for (unit, state) in units.iter().zip([
+        State::Downloading,
+        State::Packing,
+        State::Mounting,
+        State::Connecting,
+    ]) {
         if get(unit, "SubState").starts_with("auto-restart") {
             return Some(status(State::Retrying, None));
         }
@@ -289,7 +293,13 @@ mod tests {
         let mounted = || unit("active", "exited", 0);
         for (units, state, since) in [
             (
-                [unit("activating", "start", 0), idle(), idle(), idle()],
+                [
+                    unit("activating", "start", 0),
+                    idle(),
+                    idle(),
+                    idle(),
+                    idle(),
+                ],
                 State::Downloading,
                 None,
             ),
@@ -299,17 +309,30 @@ mod tests {
                     idle(),
                     idle(),
                     idle(),
+                    idle(),
                 ],
                 State::Retrying,
                 None,
             ),
             (
-                [idle(), unit("activating", "start", 0), idle(), idle()],
+                [
+                    idle(),
+                    unit("activating", "start", 0),
+                    idle(),
+                    idle(),
+                    idle(),
+                ],
                 State::Packing,
                 None,
             ),
             (
-                [idle(), idle(), mounted(), unit("active", "running", 2)],
+                [
+                    idle(),
+                    idle(),
+                    mounted(),
+                    mounted(),
+                    unit("active", "running", 2),
+                ],
                 State::Running,
                 Some(1765800000),
             ),
@@ -318,12 +341,17 @@ mod tests {
                     idle(),
                     idle(),
                     mounted(),
+                    mounted(),
                     unit("activating", "auto-restart", 2),
                 ],
                 State::Retrying,
                 None,
             ),
-            ([idle(), idle(), idle(), idle()], State::Stopped, None),
+            (
+                [idle(), idle(), idle(), idle(), idle()],
+                State::Stopped,
+                None,
+            ),
         ] {
             let got = parse_status(&units.join("\n")).unwrap();
             assert_eq!((got.state, got.since), (state, since), "{units:?}");

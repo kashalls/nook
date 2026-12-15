@@ -1,7 +1,8 @@
 #!/bin/bash
 # Run workloads with tarn-workload and its systemd units, on a ZFS pool made of
 # a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
-# cryptsetup-bin, jq, and the units, users and binary installed as on a host.
+# cryptsetup-bin, iproute2, nftables, jq, and the units, users and binary
+# installed as on a host.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 
@@ -16,7 +17,9 @@ fail() {
 }
 
 cleanup() {
-  systemctl stop 'tarn-workload@*.service' 'tarn-mount@*.service' 2>/dev/null || true
+  systemctl stop 'tarn-workload@*.service' 'tarn-mount@*.service' 'tarn-network@*.service' 2>/dev/null || true
+  if [ -n "${listener:-}" ]; then kill "$listener" 2>/dev/null || true; fi
+  ip netns delete tarntest-lan 2>/dev/null || true
   rm -rf "$etc" /etc/systemd/system/tarn-fetch@.service.d /var/lib/tarn-fetch /var/lib/tarn-images
   systemctl daemon-reload
   zpool destroy tarnwl 2>/dev/null || true
@@ -69,9 +72,11 @@ image() {
   echo "sha256:$manifest"
 }
 
-# deploy NAME IMAGE DIGEST WORKLOAD: what an apply will write.
+# deploy NAME IMAGE DIGEST WORKLOAD [N]: what an apply will write, with the Nth
+# range of IDs.
 deploy() {
-  jq -n --arg name "$1" --arg image "$2" --arg digest "$3" --argjson more "$4" --argjson base "$base" '{
+  jq -n --arg name "$1" --arg image "$2" --arg digest "$3" --argjson more "$4" \
+    --argjson base "$((base + ${5:-0} * 65536))" '{
     workload: ({ name: $name, image: $image } + $more), digest: $digest, idBase: $base,
     owner: { uid: 3000, gid: 3000, groups: [3000, 3100] }
   }' >"$etc/$1.json"
@@ -118,6 +123,7 @@ stop() {
   done
   [ ! -e "/run/tarn-workloads/$1" ] || { logs "$1"; fail "$1 left its folder behind"; }
   [ ! -e "/dev/mapper/tarn-$1" ] || { logs "$1"; fail "$1 left its device behind"; }
+  [ ! -e "/run/netns/tarn-$1" ] || { logs "$1"; fail "$1 left its network behind"; }
 }
 
 truncate -s 512M "$work/vdev"
@@ -140,7 +146,7 @@ echo secret >"$work/pool/rw/child/secret"
 mkdir -p /etc/systemd/system/tarn-fetch@.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/true\n' >/etc/systemd/system/tarn-fetch@.service.d/local.conf
 systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/tarn-{fetch,pack,mount,workload}@.service
+systemd-analyze verify /etc/systemd/system/tarn-{fetch,pack,mount,network,workload}@.service
 
 echo "--- an ordinary workload"
 make_tree "$work/app.tree"
@@ -230,6 +236,48 @@ logs hostile | grep 'crun\|tarn-workload\[' || true
 ! grep " $work/victim " /proc/mounts || fail "something was mounted on the host"
 stop hostile
 [ -z "$(ls -A "$work/victim")" ] || fail "a container wrote to the host"
+
+echo "--- what the network lets through"
+# A machine on the host's LAN, with a service of its own.
+ip netns add tarntest-lan
+ip link add tarntest0 type veth peer name eth0 netns tarntest-lan
+ip address add 10.99.0.1/24 dev tarntest0
+ip link set tarntest0 up
+ip -n tarntest-lan address add 10.99.0.2/24 dev eth0
+ip -n tarntest-lan link set eth0 up
+ip -n tarntest-lan route add 198.18.0.0/15 via 10.99.0.1
+lan() { ip netns exec tarntest-lan timeout 3 busybox "$@"; }
+mkdir "$work/www"
+echo "a page" >"$work/www/page"
+ip netns exec tarntest-lan busybox httpd -p 9000 -h "$work/www"
+busybox httpd -f -p 9001 -h "$work/www" &
+listener=$!
+make_tree "$work/web.tree"
+for a in httpd wget nslookup timeout; do ln -s busybox "$work/web.tree/bin/$a"; done
+mkdir "$work/web.tree/www"
+echo "from the container" >"$work/web.tree/www/page"
+d=$(image web 0 '
+  get() { timeout 3 wget -qO- "http://$1/page"; }
+  httpd -p 80 -h /www
+  [ "$(get 10.99.0.2:9000)" = "a page" ] && touch /data/out
+  if get 10.99.0.1:9001 || get 198.18.255.254:9001; then touch /data/reached-the-host; fi
+  nslookup example.com && touch /data/dns
+  touch /data/done
+  while :; do sleep 1; done
+')
+deploy web ghcr.io/test/web:1 "$d" '{
+  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ],
+  "ports": [ { "host": 8080, "container": 80 } ], "capabilities": ["net_bind_service"]
+}' 7
+systemctl start tarn-workload@web.service || { logs web; fail "it did not start"; }
+wait_for "$work/pool/rw/done" web
+[ -e "$work/pool/rw/out" ] || { logs web; fail "it can't reach the LAN"; }
+[ -e "$work/pool/rw/dns" ] || { logs web; fail "it can't look names up"; }
+[ ! -e "$work/pool/rw/reached-the-host" ] || fail "it can reach the host's services"
+[ "$(lan wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] || fail "its port doesn't answer"
+if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its port"; fi
+stop web
+if lan wget -qO- http://10.99.0.1:8080/page; then fail "its port still answers"; fi
 
 echo "--- a real download"
 rm -r /etc/systemd/system/tarn-fetch@.service.d

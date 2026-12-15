@@ -413,6 +413,7 @@ impl tarn_api::Tarn for Service {
                     State::Downloading => "downloading",
                     State::Packing => "packing",
                     State::Mounting => "mounting",
+                    State::Connecting => "connecting",
                     State::Running => "running",
                     State::Retrying => "retrying",
                     State::Stopping => "stopping",

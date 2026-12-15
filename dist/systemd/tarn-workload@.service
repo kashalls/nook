@@ -1,8 +1,8 @@
 [Unit]
 Description=Workload %i
 Documentation=https://github.com/kashalls/tarn
-Requires=tarn-mount@%i.service
-After=tarn-mount@%i.service
+Requires=tarn-mount@%i.service tarn-network@%i.service
+After=tarn-mount@%i.service tarn-network@%i.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -21,7 +21,7 @@ TemporaryFileSystem=/:ro /state:mode=1777,size=1m
 MountAPIVFS=yes
 BindReadOnlyPaths=/usr -/bin -/lib -/lib64
 BindPaths=/run/tarn-workloads/%i
-PrivateNetwork=yes
+NetworkNamespacePath=/run/netns/tarn-%i
 
 [Install]
 WantedBy=multi-user.target

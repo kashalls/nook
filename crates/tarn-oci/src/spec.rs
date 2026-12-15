@@ -161,8 +161,9 @@ impl Container<'_> {
                 "options": ["nosuid", "nodev", "mode=1777", "size=64m"],
             }),
             json!({
-                "destination": "/sys", "type": "sysfs", "source": "sysfs",
-                "options": ["nosuid", "noexec", "nodev", "ro"],
+                // Only the owner of the network namespace could mount a new one.
+                "destination": "/sys", "type": "bind", "source": "/sys",
+                "options": ["rbind", "nosuid", "noexec", "nodev", "rro"],
             }),
         ];
         mounts.extend(self.mounts.iter().map(|m| {
@@ -195,13 +196,13 @@ impl Container<'_> {
             "linux": {
                 "namespaces": [
                     { "type": "pid" }, { "type": "mount" }, { "type": "ipc" },
-                    { "type": "uts" }, { "type": "network" },
+                    { "type": "uts" },
                 ],
                 "seccomp": seccomp(self.architecture, &caps)?,
                 "maskedPaths": [
                     "/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore",
                     "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi",
-                    "/proc/timer_list", "/proc/timer_stats", "/sys/firmware",
+                    "/proc/timer_list", "/proc/timer_stats", "/sys/firmware", "/sys/fs/cgroup",
                     "/sys/devices/virtual/powercap",
                 ],
                 "readonlyPaths": [

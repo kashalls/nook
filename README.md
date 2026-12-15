@@ -102,13 +102,15 @@ Tarn itself is two systemd services from [`dist/systemd`](dist/systemd), on a Li
 - `tarn-helper.service` runs as root, limited to the capabilities ZFS and raw disk access need, with no network access.
 - `tarnd.service` runs as `tarn` with no capabilities, a read-only view of the system, and its TLS keys passed in as systemd credentials.
 
-Workloads need `tarn-workload` too, with `crun`, `mkfs.erofs` and systemd's `systemd-veritysetup` on the host.
+Workloads need `tarn-workload` too, with `crun`, `mkfs.erofs`, `ip`, `nft` and systemd's `systemd-veritysetup` on the host. Starting one turns on IPv4 forwarding and blocks all forwarding that isn't for workloads, so don't run them next to Docker or on a router.
 
 ```sh
 install -m 0755 tarnd tarn-helper tarn-workload /usr/local/bin/
 install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
 systemd-sysusers
 install -m 0644 dist/systemd/*.service /etc/systemd/system/
+install -D -m 0644 dist/systemd/resolved-workloads.conf /etc/systemd/resolved.conf.d/tarn-workloads.conf
+systemctl restart systemd-resolved.service
 
 # On your workstation: tarnctl pki init -o ./pki --san nas.lan
 install -d -m 0700 /etc/tarn/pki
@@ -174,14 +176,14 @@ workloads:                        # containers
     bind:                         # the only host storage it can see
       - { dataset: tank/apps/jellyfin, path: /config, access: rw }
       - { dataset: tank/media, path: /media }   # read-only unless access is rw
-    ports: [ { host: 8096, container: 8096 } ]  # tcp, or protocol: udp; not working yet
+    ports: [ { host: 8096, container: 8096 } ]  # tcp, or protocol: udp
 ```
 
 `identity` only says who owns workloads' files so far.
 
-Each workload runs as its own systemd units, one per step: `tarn-fetch@NAME` downloads the image, `tarn-pack@NAME` checks it and packs it into one read-only file, `tarn-mount@NAME` mounts that and the datasets, and `tarn-workload@NAME` is the container. Nothing in the container, and not `crun` either, runs as root on the host: each workload has 65,536 host IDs of its own, from 1073741824 up. Its `user` owns what it writes to its datasets, with the first of that user's groups. Files of that user and those groups look like the container's own; everyone else's belong to nobody.
+Each workload runs as its own systemd units, one per step: `tarn-fetch@NAME` downloads the image, `tarn-pack@NAME` checks it and packs it into one read-only file, `tarn-mount@NAME` mounts that and the datasets, `tarn-network@NAME` gives it a network, and `tarn-workload@NAME` is the container. Nothing in the container, and not `crun` either, runs as root on the host: each workload has 65,536 host IDs of its own, from 1073741824 up. Its `user` owns what it writes to its datasets, with the first of that user's groups. Files of that user and those groups look like the container's own; everyone else's belong to nobody.
 
-A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Containers have no network yet, so a workload with `ports` or `network: host` blocks the plan.
+A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 
 ```sh
 tarnctl workloads                  # what each is doing

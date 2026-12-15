@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::net::Ipv4Addr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,6 +24,13 @@ const MAX_HEADERS: u64 = 1 << 20;
 const MAX_ACCOUNTS: u64 = 1 << 20;
 /// The kernel's own filesystems, mounted over whatever the image has here.
 const KERNEL_DIRS: [&str; 3] = ["dev", "proc", "sys"];
+/// The host's address on every container's network, where its resolver answers.
+pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 18, 255, 254);
+/// What programs need to look names up.
+const FILES: [(&str, &str); 2] = [
+    ("/etc/resolv.conf", "nameserver 198.18.255.254\n"),
+    ("/etc/hosts", "127.0.0.1 localhost\n::1 localhost\n"),
+];
 
 /// A downloaded layer, and the digest of its contents once decompressed.
 pub struct Layer {
@@ -284,6 +292,9 @@ fn merge(layers: &[Layer], mounts: &[&str], limits: &Limits) -> Result<Finished>
     for dir in KERNEL_DIRS {
         tree.empty_dir(dir, layers.len())?;
     }
+    for (path, text) in FILES {
+        tree.text_file(path, text, layers.len())?;
+    }
     for path in mounts.iter().chain(&["/tmp"]) {
         tree.mount_point(path, layers.len())?;
     }
@@ -319,13 +330,17 @@ impl<W: Write> Output<W> {
                 h.set_entry_type(EntryType::Regular);
                 h.set_size(*size);
             }
+            Kind::Text(text) => {
+                h.set_entry_type(EntryType::Regular);
+                h.set_size(text.len() as u64);
+            }
         }
         self.0.append_data(&mut h, path, data)
     }
 }
 
 /// Merge `layers`, lowest first, into one tar archive without whiteouts, with a
-/// directory at `/tmp` and each of `mounts`. The same input always gives the same bytes.
+/// directory at `/tmp` and each of `mounts`, and [`FILES`]. The same input always gives the same bytes.
 /// Nothing is written to `out` until every layer has been read once and matches
 /// its digest.
 pub fn flatten(
@@ -349,6 +364,7 @@ pub fn flatten(
             Kind::File { layer, entry, .. } => {
                 data.insert((layer, entry), (path, inode));
             }
+            Kind::Text(text) => out.add(&path, &inode, text.as_bytes()).map_err(err)?,
             _ => out.add(&path, &inode, io::empty()).map_err(err)?,
         }
     }
@@ -486,10 +502,17 @@ mod tests {
             .collect()
     }
 
-    /// Without the empty directories every image gets.
+    /// Without what every image gets.
     fn own(tar: &[u8]) -> Vec<String> {
         let mut all = list(tar);
-        all.retain(|e| !["dev/", "proc/", "sys/", "tmp/"].contains(&&e[..]));
+        all.retain(|e| {
+            !["dev/", "proc/", "sys/", "tmp/"].contains(&&e[..])
+                && !e.starts_with("etc/hosts: 127.")
+                && !e.starts_with("etc/resolv.conf: ")
+        });
+        if !all.iter().any(|e| e.starts_with("etc/") && e.len() > 4) {
+            all.retain(|e| e != "etc/");
+        }
         all
     }
 
@@ -636,6 +659,9 @@ mod tests {
                 "config/",
                 "config/a/",
                 "dev/",
+                "etc/",
+                "etc/hosts: 127.0.0.1 localhost\n::1 localhost\n",
+                "etc/resolv.conf: nameserver 198.18.255.254\n",
                 "proc/",
                 "run -> /host",
                 "srv/",
@@ -654,6 +680,22 @@ mod tests {
             let err = with_mounts(&layer, &[mount]).unwrap_err().to_string();
             assert!(err.contains(why), "{err}");
         }
+    }
+
+    #[test]
+    fn name_lookups_are_the_hosts_business() {
+        let resolv = format!("etc/resolv.conf: nameserver {GATEWAY}\n");
+        let theirs = tar(|t| {
+            raw(t, EntryType::Symlink, "etc/resolv.conf", "/host", b"");
+            file(t, "etc/kept", "x");
+            raw(t, EntryType::Link, "etc/hosts", "etc/kept", b"");
+        });
+        let (files, _) = with_mounts(&theirs, &[]).unwrap();
+        assert!(files.contains(&resolv), "{files:?}");
+        assert!(files.contains(&"etc/kept: x".into()), "{files:?}");
+        let linked = tar(|t| raw(t, EntryType::Symlink, "etc", "/host", b""));
+        let err = with_mounts(&linked, &[]).unwrap_err().to_string();
+        assert!(err.contains("/etc is a link to /host"), "{err}");
     }
 
     #[test]
