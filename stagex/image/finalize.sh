@@ -24,6 +24,45 @@ rm -f /usr/lib/libncurses++*
 # musl has no ldconfig.
 rm -f /usr/lib/systemd/system/ldconfig.service /usr/lib/systemd/system/*/ldconfig.service
 systemd-hwdb update --usr
+# Only its compiled form is read.
+rm -r /usr/lib/udev/hwdb.d
+
+# What packages install that no host runs. Named one by one, so a package that
+# renames or drops one fails the build.
+(
+    cd /usr/share
+    rm -r zfs/zfs-tests zfs/test-runner zfs/runfiles locale common-lisp \
+        initramfs-tools bash-completion zsh fish tabset
+    rm zfs/*.sh
+)
+(
+    cd /usr/lib
+    rm -r dracut cmake rpm
+    rm ./*.la ./*crt*.o e2initrd_helper
+)
+(
+    cd /usr/sbin
+    rm ztest zinject zhack debugfs e2freefrag e2image e2scrub e2scrub_all \
+        e2undo e4crypt e4defrag filefrag addgnupghome applygnupgdefaults
+    rm /usr/etc/e2scrub.conf
+)
+(
+    cd /usr/bin
+    rm raidz_test sqlite3 compile_et mk_cmds curl-config event_rpcgen.py \
+        ncursesw6-config gpgrt-config yat2m gpgv gpgsm gpgconf gpgscm gpgsplit \
+        gpgtar gpgparsemail gpg-agent gpg-authcode-sign.sh gpg-card \
+        gpg-connect-agent gpg-error gpg-mail-tube gpg-wks-client \
+        gpg-wks-server kbxutil watchgnupg dumpsexp hmac256 mpicalc
+)
+(
+    cd /usr/libexec
+    rm scdaemon gpg-auth gpg-check-pattern gpg-pair-tool gpg-preset-passphrase \
+        gpg-protect-tool gpg-wks-client
+)
+find /usr/share/terminfo -type f ! -name linux ! -name 'vt[12][02][02]' \
+    ! -name xterm ! -name xterm-256color ! -name dumb ! -name ansi -delete
+find /usr/share/terminfo -type l ! -exec test -e {} \; -delete
+find /usr/share/terminfo -mindepth 1 -type d -empty -delete
 
 # The pool features this version's OpenZFS supports, for hosts to check their
 # pools against before booting it: OpenZFS's list for its own major.minor
