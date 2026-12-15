@@ -3,7 +3,8 @@
 # base.config is StageX's linux-server config (user-linux-server
 # sx2026.11.1, /linux.config). tarn.config adds loadable modules, signed
 # with the module_key secret (a PEM private key and its certificate) and
-# enforced, lockdown, erofs and dm-verity root hash signatures.
+# enforced, lockdown, erofs and dm-verity root hash signatures, and turns
+# off what a NAS on ZFS doesn't use.
 #
 # The ZFS modules are built in the same step as the kernel: the key is a
 # secret, which the build cache doesn't track, so building them apart

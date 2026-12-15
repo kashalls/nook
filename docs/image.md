@@ -20,6 +20,8 @@ The image is built from source on **StageX**, with **our own kernel** and **Open
 
 - A distribution kernel under Secure Boot only loads modules its vendor signed, so the ZFS module would need the vendor's key or a shim MOK enrolled at every console. Our kernel signs every module with our own key and refuses any module without a signature it trusts, Secure Boot or not.
 - The config is StageX's server config plus `stagex/packages/linux/tarn.config`: module signing, lockdown, and the hardening Talos uses.
+- `tarn.config` also turns off what a NAS on ZFS doesn't use: cluster and network storage clients, other disk filesystems, other RAID and volume managers, SCTP, IPVS, Open vSwitch, Xen hosts and paravirtual guests, GPU and media drivers, tracing, and 32-bit programs. Built-in code starts on every boot whether it's used or not. The build fails if any line of `tarn.config` didn't take effect.
+- The console needs no GPU driver: it draws on the framebuffer the firmware sets up.
 
 ### ZFS: build it ourselves, bake it into `/usr`
 
