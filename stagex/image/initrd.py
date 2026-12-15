@@ -21,8 +21,8 @@ ROOT, DEST = sys.argv[1], sys.argv[2]
 NAMES = [
     "systemctl", "journalctl", "udevadm", "systemd-tmpfiles", "systemd-repart",
     "systemd-escape", "systemd-ask-password", "systemd-tty-ask-password-agent",
-    "systemd-creds", "kmod", "modprobe", "busybox", "sh", "mount", "umount",
-    "sulogin", "fsck", "mke2fs", "mkfs.ext4", "e2fsck", "fsck.ext4", "dmsetup",
+    "systemd-creds", "kmod", "modprobe", "mount", "umount", "fsck",
+    "mke2fs", "mkfs.ext4", "e2fsck", "fsck.ext4", "dmsetup",
 ]
 BIN_DIRS = ["usr/bin", "usr/sbin", "bin", "sbin"]
 
@@ -237,14 +237,6 @@ for pattern in GLOBS:
         sys.exit(f"nothing matches {pattern}")
     for p in found:
         add(p)
-# busybox's applets are links to it.
-for d in BIN_DIRS:
-    full = os.path.join(ROOT, d)
-    if os.path.isdir(full) and not os.path.islink(full):
-        for n in os.listdir(full):
-            p = os.path.join(full, n)
-            if os.path.islink(p) and os.path.basename(os.readlink(p)) == "busybox":
-                add(os.path.join(d, n))
 for t in TREES:
     add_tree(t)
 

@@ -12,6 +12,8 @@ cert=/run/secrets/image_cert
 kver=$(ls "$root/usr/lib/modules")
 mkdir -p /out /work/initrd
 
+python3 -I /opt/noshell.py "$root"
+
 # The initrd only has to find, verify and mount /usr, and create the root
 # partition on first boot.
 python3 -I /opt/initrd.py "$root" /work/initrd

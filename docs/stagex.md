@@ -52,11 +52,12 @@ All base images are pinned by digest.
 The image stage:
 
 1. **Root filesystem.** Copy every runtime package and Tarn's binaries into one `/usr` tree. Add the files in `image/extra`, and the factory `/etc`.
-2. **Initrd.** `stagex/image/initrd.py` copies from the root only what finds, verifies and mounts `/usr` and creates the root partition: systemd without networking, updates or the boot loader, udev and its rules, mke2fs and e2fsck, busybox for the emergency shell, and every library those link or that systemd's `.note.dlopen` lists. erofs and dm-verity are built into the kernel. The build fails if a listed program is missing, or if a udev rule runs a program the image has and the initrd lacks.
-3. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
-4. **Disk.** Run `systemd-repart` with the definitions in `image/repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
-5. **Sign.** Sign systemd-boot with `systemd-sbsign`.
-6. **Output.** Write `tarn-os_<v>.raw.xz`, the split `usr` partitions, `tarn-os_<v>.efi` and `tarn-os_<v>.zfs-features`, the names sysupdate's transfer definitions match.
+2. **No shell.** `stagex/image/noshell.py` removes BusyBox and every script, then fails the build if a unit, udev rule or modprobe setting still runs one, or if a program Tarn runs is gone.
+3. **Initrd.** `stagex/image/initrd.py` copies from the root only what finds, verifies and mounts `/usr` and creates the root partition: systemd without networking, updates or the boot loader, udev and its rules, mke2fs and e2fsck, and every library those link or that systemd's `.note.dlopen` lists. erofs and dm-verity are built into the kernel. The build fails if a listed program is missing, or if a udev rule runs a program the image has and the initrd lacks.
+4. **UKI.** Build it with `ukify`, run from systemd's source tarball with `pefile` beside it, and sign it with `systemd-sbsign`. The command line carries the `/usr` verity root hash, so `/usr` is built first.
+5. **Disk.** Run `systemd-repart` with the definitions in `image/repart` to build the erofs `/usr`, its verity hash and signature partitions, and the ESP.
+6. **Sign.** Sign systemd-boot with `systemd-sbsign`.
+7. **Output.** Write `tarn-os_<v>.raw.xz`, the split `usr` partitions, `tarn-os_<v>.efi` and `tarn-os_<v>.zfs-features`, the names sysupdate's transfer definitions match.
 
 Signing keys reach the build as BuildKit secrets, never as layers.
 
