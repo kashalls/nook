@@ -164,6 +164,8 @@ curl needs OpenSSL 3.5 or later for the host's ML-DSA certificate. On hardware, 
 
 **Reboots and updates.** `tarnctl reboot` needs the admin certificate. After a reboot the pool is imported again and `tarnctl plan -f tarn.yaml` shows no changes. `tarnctl updates` shows newer releases, and `tarnctl upgrade` installs one into the other slot. A version that doesn't come up healthy is rolled back by itself.
 
+**Losing the boot disk.** The config and the data disks are enough to rebuild a host, so keep a copy of the config off it: `tarnctl config get > saved.yaml`. To rebuild, prepare a fresh image with the same keys or new ones and boot it with the data disks attached. `tarnctl plan -f saved.yaml` refuses to create a pool that's already on the disks and prints the `mode: import` and `guid:` to set. After that, one `tarnctl apply` brings back the pool, its datasets and the shares. CI does this on every image change.
+
 ## Not built yet
 
 - SMB, workloads and dataset bindings; `identity` in the config is checked but not applied, so owners are raw uids and gids.
