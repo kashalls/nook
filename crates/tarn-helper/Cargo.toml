@@ -18,6 +18,9 @@ tarn-zfs = { version = "0.3.0-rc.2", path = "../tarn-zfs" }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 netlink-sys = "0.9.0"
 

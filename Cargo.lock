@@ -2531,6 +2531,7 @@ dependencies = [
  "anyhow",
  "clap",
  "netlink-sys",
+ "rustix",
  "tarn-disks",
  "tarn-host",
  "tarn-pki",

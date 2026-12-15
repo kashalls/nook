@@ -3,4 +3,4 @@ Description=Give up on a trial boot that failed its health check
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/tarn/tarn-unhealthy
+ExecStart=/usr/local/bin/tarn-helper give-up

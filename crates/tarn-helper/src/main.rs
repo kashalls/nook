@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "linux")]
 mod acpi;
+#[cfg(unix)]
+mod boot;
 
 #[cfg(unix)]
 mod unix {
@@ -16,12 +18,12 @@ mod unix {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use anyhow::Context;
-    use clap::{Parser, ValueEnum};
+    use clap::{Parser, Subcommand, ValueEnum};
     use tarn_disks::{Inventory, SysfsInventory};
     use tarn_host::smart::Smart;
     use tarn_host::{Host, Local};
     use tarn_pki::approval::Verifier;
-    use tarn_zfs::{CliZfs, Zfs};
+    use tarn_zfs::{CliZfs, SystemRunner, Zfs};
 
     /// How often to look for pools whose scrub is due.
     const SCRUB_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -39,10 +41,23 @@ mod unix {
         Fake,
     }
 
+    /// What the image's boot units run in place of the service.
+    #[derive(Subcommand)]
+    enum Job {
+        /// Seal the keys `tarnctl image prepare` left on the ESP.
+        #[command(hide = true)]
+        SealKeys,
+        /// Give up on a trial boot that failed its health check.
+        #[command(hide = true)]
+        GiveUp,
+    }
+
     /// The Tarn privileged helper.
     #[derive(Parser)]
-    #[command(version)]
+    #[command(version, args_conflicts_with_subcommands = true)]
     struct Args {
+        #[command(subcommand)]
+        job: Option<Job>,
         /// Where to listen.
         #[arg(
             long,
@@ -151,6 +166,20 @@ mod unix {
             )
             .init();
         let args = Args::parse();
+        match args.job {
+            Some(Job::SealKeys) => {
+                crate::boot::default_hostname(
+                    Path::new("/etc/hostname"),
+                    Path::new("/proc/sys/kernel/hostname"),
+                )
+                .context("set the default hostname")?;
+                let src = crate::boot::provision_dir(&SystemRunner)?;
+                let store = Path::new("/etc/credstore.encrypted");
+                return crate::boot::seal_keys(&SystemRunner, &src, store);
+            }
+            Some(Job::GiveUp) => return crate::boot::give_up(&SystemRunner),
+            None => {}
+        }
 
         let gid = match &args.socket_group {
             None => None,
