@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         # Together these build every package.
-        target: [erofs-utils, linux, nfs-utils, rpcbind, smartmontools, systemd, zfs]
+        target: [crun, erofs-utils, linux, nfs-utils, rpcbind, smartmontools, systemd, zfs]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

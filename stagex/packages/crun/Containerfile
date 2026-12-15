@@ -1,0 +1,46 @@
+# The container runtime. Left out: systemd's cgroup driver, which needs D-Bus
+# (the service that starts crun owns the cgroup instead), checkpoint/restore,
+# and loading handlers such as libkrun and the WebAssembly runtimes.
+FROM stagex/pallet-clang-meson-busybox AS argp
+COPY --from=stagex/core-linux-headers . /
+# musl has no argp.
+ADD --checksum=sha256:c29eae929dfebd575c38174f2c8c315766092cec99a8f987569d0cad3c6d64f6 \
+    https://github.com/argp-standalone/argp-standalone/archive/refs/tags/1.5.0.tar.gz /src/argp.tar.gz
+WORKDIR /src
+RUN tar -xzf argp.tar.gz
+WORKDIR /src/argp-standalone-1.5.0
+RUN --network=none <<-EOF
+	set -eux
+	meson setup build --prefix=/usr --libdir=lib --buildtype=release --default-library=static
+	meson compile -C build
+	install -D -m 0644 build/libargp.a /rootfs/usr/lib/libargp.a
+	install -D -m 0644 argp.h /rootfs/usr/include/argp.h
+EOF
+
+FROM stagex/pallet-clang-gnu-busybox AS build
+COPY --from=stagex/core-libffi . /
+COPY --from=stagex/core-linux-headers . /
+COPY --from=stagex/core-pkgconf . /
+COPY --from=stagex/core-python . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-json-c . /
+COPY --from=stagex/user-libcap . /
+COPY --from=stagex/user-libseccomp . /
+COPY --from=argp /rootfs/ /
+ADD --checksum=sha256:17d04ba159fada1f1300a36b8afe869afb38bf1bbda28da052e83bb4bee20108 \
+    https://github.com/containers/crun/releases/download/1.31/crun-1.31.tar.gz /src/
+WORKDIR /src
+RUN tar -xzf crun-1.31.tar.gz
+WORKDIR /src/crun-1.31
+RUN --network=none <<-EOF
+	set -eux
+	./configure --prefix=/usr --disable-shared --disable-systemd --disable-criu --disable-dl
+	make git-version.h
+	make -j "$(nproc)" crun
+	./crun --version | tee version
+	for f in CAP SECCOMP EBPF; do grep -qw "+$f" version; done
+	if grep -E '[+](SYSTEMD|CRIU|LIBKRUN|WASM)' version; then exit 1; fi
+	install -D -m 0755 crun /rootfs/usr/bin/crun
+EOF
+FROM stagex/core-filesystem AS package
+COPY --from=build /rootfs/ /

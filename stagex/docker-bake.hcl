@@ -24,7 +24,7 @@ variable "TARN_IMAGE_CERT" {
 }
 
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
 }
 
 target "_package" {
@@ -120,6 +120,11 @@ target "nfs-utils" {
 target "smartmontools" {
   inherits = ["_package"]
   context  = "stagex/packages/smartmontools"
+}
+
+target "crun" {
+  inherits = ["_package"]
+  context  = "stagex/packages/crun"
 }
 
 target "binaries" {

@@ -26,6 +26,7 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
 | smartmontools | **Ours.** Only `smartctl`, linked statically, since it is C++ and the image has no C++ runtime. |
 | nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions, the client's `nfsidmap` or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
+| crun | **Ours**, not in the image yet. The container runtime, without systemd's cgroup driver (which needs D-Bus), checkpoint/restore or loadable handlers. It links argp-standalone, since musl has no argp. |
 
 D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as root, so they talk to systemd over its private socket.
 

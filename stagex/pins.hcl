@@ -44,6 +44,7 @@ target "_stagex" {
     "stagex/user-kmod" = "docker-image://docker.io/stagex/user-kmod:sx2026.11.1@sha256:d5d1895e1e6958b02cf4415eea6a40b907824b314d1801041321febf4755e293"
     "stagex/user-libaio" = "docker-image://docker.io/stagex/user-libaio:sx2026.11.1@sha256:a2a4e540d7b4473d25a87523d47acf7acd656534d9d3d300d5e4904d33a7d01b"
     "stagex/user-libassuan" = "docker-image://docker.io/stagex/user-libassuan:sx2026.11.1@sha256:e521bbd82671f50405d8da96feaec8679d7b0d48a0007430da3896646c482058"
+    "stagex/user-libcap" = "docker-image://docker.io/stagex/user-libcap:sx2026.11.1@sha256:ab7a887de5f37b23c83de7718944b2159a0c16ae6924a6577d2f04db53e8f096"
     "stagex/user-libevent" = "docker-image://docker.io/stagex/user-libevent:sx2026.11.1@sha256:60f8237eb11d7cf3101c616fc3bffb4a1275f5bbca553bbf869750b95939d2c9"
     "stagex/user-libgcrypt" = "docker-image://docker.io/stagex/user-libgcrypt:sx2026.11.1@sha256:c5fb7b67115d06b8a1807577669638f2762ae36ab42f06b9b0bc36894094c5e8"
     "stagex/user-libgpg-error" = "docker-image://docker.io/stagex/user-libgpg-error:sx2026.11.1@sha256:de83eeea217f68026514c7b60cc46ae7e1dc63f4b18de0b2bdcf8251bec0fe9c"
