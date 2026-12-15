@@ -169,19 +169,22 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install ZFS
+      - name: Install ZFS and what workloads need
         run: |
           sudo apt-get update
-          sudo apt-get install -y zfsutils-linux
+          sudo apt-get install -y crun erofs-utils systemd-cryptsetup zfsutils-linux
           sudo modprobe zfs
+          sudo modprobe dm-verity
+          # Ubuntu's own limit on who may use user namespaces; Tarn's kernel has none.
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build
-        run: cargo build --locked --bin tarnd --bin tarn-helper --bin tarnctl
+        run: cargo build --locked --bin tarnd --bin tarn-helper --bin tarnctl --bin tarn-workload
       - name: Install the units as shipped
         run: |
-          sudo install -m 0755 target/debug/tarnd target/debug/tarn-helper /usr/local/bin/
+          sudo install -m 0755 target/debug/tarnd target/debug/tarn-helper target/debug/tarn-workload /usr/local/bin/
           sudo install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
           sudo systemd-sysusers
-          sudo install -m 0644 dist/systemd/tarn-helper.service dist/systemd/tarnd.service /etc/systemd/system/
+          sudo install -m 0644 dist/systemd/tarn-helper.service dist/systemd/tarnd.service dist/systemd/tarn-{fetch,pack,mount,workload}@.service /etc/systemd/system/
           systemd-analyze verify /etc/systemd/system/tarn-helper.service /etc/systemd/system/tarnd.service
           # File-backed vdevs stand in for disks.
           sudo mkdir -p /etc/systemd/system/tarn-helper.service.d /var/tmp/tarn-vdevs
@@ -225,6 +228,50 @@ jobs:
           test "$(sudo zfs get -H -o value compression tarnci/media)" = zstd
           # Mounted by the helper, and visible outside its service.
           findmnt -n /tarnci/media
+      - name: Run a workload
+        run: |
+          set -x
+          tarnctl=target/debug/tarnctl
+          state() {
+            for _ in $(seq 60); do
+              if $tarnctl workloads | grep -qE "^pause +$1 "; then return; fi
+              sleep 1
+            done
+            $tarnctl workloads
+            return 1
+          }
+          cp import.yaml workload.yaml
+          cat >> workload.yaml <<EOF
+          identity:
+            groups: [ { name: media, gid: 2000 } ]
+            users: [ { name: media, uid: 2000, groups: [media] } ]
+          workloads:
+            - name: pause
+              image: registry.k8s.io/pause:3.10
+              user: media
+              bind: [ { dataset: tarnci/media, path: /media } ]
+          EOF
+          $tarnctl plan -f workload.yaml | tee plan
+          grep 'run workload pause from registry.k8s.io/pause:3.10 (sha256:' plan
+          $tarnctl apply -f workload.yaml
+          state running
+          test "$(ps -o uid= -C pause)" -ge 1073741824
+          $tarnctl plan -f workload.yaml | grep 'No changes'
+          $tarnctl workload logs pause | tee log
+          grep 'packing registry.k8s.io/pause:3.10' log
+          $tarnctl workload stop pause
+          state stopped
+          test -z "$(pgrep -x pause)"
+          $tarnctl workload logs pause | grep 'Shutting down'
+          $tarnctl workload start pause
+          state running
+          $tarnctl workload restart pause
+          state running
+          $tarnctl apply -f import.yaml
+          $tarnctl workloads | grep 'no workloads'
+          test -z "$(pgrep -x pause)"
+          sudo test ! -e /var/lib/tarn-images/pause
+          findmnt -n /tarnci/media
       - name: The tarn user can't change anything without a signature
         run: |
           out=$(sudo -u tarn env GUID="$GUID" python3 - <<'EOF'
@@ -247,7 +294,7 @@ jobs:
         run: systemd-analyze security --no-pager tarnd.service tarn-helper.service || true
       - name: Logs
         if: always()
-        run: sudo journalctl -u tarn-helper.service -u tarnd.service --no-pager
+        run: sudo journalctl -u tarn-helper.service -u tarnd.service -u 'tarn-*@pause.service' --no-pager
 
   build:
     needs: [lint, test, zfs, systemd]

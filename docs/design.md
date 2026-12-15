@@ -152,7 +152,7 @@ SMB, S3, replication, the web UI, metrics exporters beyond the host's own, and e
 
 ### Running them
 
-There is no container daemon. Each workload is a systemd service that starts `crun`, which sets the container up and then gets out of the way. systemd handles ordering, restarts, resource limits and logs, so workload logs reach the journal and log shipping like the host's own.
+There is no container daemon. Each workload is a systemd service that starts `crun`, which sets the container up and then gets out of the way. The steps before it are services too, so each has only the rights it needs: downloading has the network but sees no disk or dataset, packing has neither, and mounting has root but reads nothing an image can shape except its description. systemd handles ordering, restarts, resource limits and logs, so workload logs reach the journal and log shipping like the host's own.
 
 containerd and Podman do more than Tarn needs: building images, managing volumes and networks, and an API of their own, with root on the host. The cost of leaving them out is that fetching and storing images is our code.
 
@@ -169,12 +169,11 @@ Containers can't change their image. Scratch space is a size-limited tmpfs, and 
 The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious image tricks them, through symlinks in its filesystem, into touching host files while they run as root. So the runtime gets nothing worth stealing:
 
 - `crun` itself runs inside the workload's user namespace, as an unprivileged user on the host, in a mount namespace that holds only the image and the bound datasets.
+- A small launcher of Tarn's makes that namespace, becomes its root and checks that it did before it starts `crun`. systemd can enter a namespace for a service, but 259 ignored the setting without a word and ran `crun` as the host's root.
 - Each workload has its own range of host UIDs. Datasets are bound with ID-mapped mounts, so files keep their real owner on disk while the container sees the user it runs as.
 - Root filesystem read-only, no new privileges, a system call filter, and no capabilities unless the config grants them.
 - `crun` is built without checkpoint/restore, libkrun and the WebAssembly handlers, which Tarn doesn't use and which have had bugs of their own.
 - Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is a capability like any other.
-
-To prove first: starting `crun` without root while still mapping a whole range of UIDs, which images with several users need.
 
 ## Dataset bindings and the capability model
 

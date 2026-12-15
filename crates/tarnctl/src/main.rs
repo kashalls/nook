@@ -3,6 +3,7 @@ mod dashboard;
 mod image;
 mod output;
 mod upgrade;
+mod workload;
 
 use std::fs;
 use std::io::Write as _;
@@ -15,7 +16,7 @@ use context::{Context, Overrides, TarnConfig};
 use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
     self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
-    PoolsRequest, VersionRequest,
+    PoolsRequest, VersionRequest, WorkloadAction,
 };
 use tarn_api::{TarnClient, pki};
 use tarn_config::Config;
@@ -112,6 +113,11 @@ enum Cmd {
     },
     /// Reboot the host.
     Reboot,
+    /// List the host's workloads and what each is doing.
+    Workloads,
+    /// Start, stop or restart a workload, or read its log.
+    #[command(subcommand)]
+    Workload(WorkloadCmd),
     /// Applied configuration.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -146,6 +152,27 @@ enum DisksCmd {
         /// Turn the light off again.
         #[arg(long)]
         off: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkloadCmd {
+    /// Start a workload that was stopped.
+    Start { name: String },
+    /// Stop a workload until it is started again, changed or the host reboots.
+    /// To stop it for good, take it out of the config.
+    Stop { name: String },
+    /// Stop a workload and start it again, with the same image.
+    Restart { name: String },
+    /// Show what a workload wrote, and how getting its image went.
+    Logs {
+        name: String,
+        /// How many of the latest lines to show.
+        #[arg(long, short = 'n', default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        lines: u32,
+        /// Keep running and show new lines as they come.
+        #[arg(long, short = 'f')]
+        follow: bool,
     },
 }
 
@@ -408,6 +435,21 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::Reboot => {
             let ctx = resolve(&cli.conn)?;
             upgrade::reboot(&cli.conn, &ctx).await?;
+        }
+        Cmd::Workloads => workload::list(&cli.conn).await?,
+        Cmd::Workload(WorkloadCmd::Logs {
+            name,
+            lines,
+            follow,
+        }) => workload::logs(&cli.conn, name, lines, follow).await?,
+        Cmd::Workload(cmd) => {
+            let (name, action) = match cmd {
+                WorkloadCmd::Start { name } => (name, WorkloadAction::Start),
+                WorkloadCmd::Stop { name } => (name, WorkloadAction::Stop),
+                WorkloadCmd::Restart { name } => (name, WorkloadAction::Restart),
+                WorkloadCmd::Logs { .. } => unreachable!("handled above"),
+            };
+            workload::act(&cli.conn, &resolve(&cli.conn)?, name, action).await?;
         }
         Cmd::Apply { file, approve } => {
             let yaml = read_config(&file)?;

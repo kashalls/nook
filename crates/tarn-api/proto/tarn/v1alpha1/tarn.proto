@@ -29,6 +29,66 @@ service Tarn {
   // upgrades and reboots. Sends the recent events after `after`, then, with
   // `follow`, each new one as it happens.
   rpc Events(EventsRequest) returns (stream Event);
+  // The workloads last applied, and what each is doing.
+  rpc Workloads(WorkloadsRequest) returns (WorkloadsResponse);
+  // Start, stop or restart a workload. Needs an admin's approval of exactly
+  // that for the current boot. Returns before it is done.
+  rpc ActOnWorkload(ActOnWorkloadRequest) returns (ActOnWorkloadResponse);
+  // A workload's output, and what its image's download and packing said.
+  rpc WorkloadLogs(WorkloadLogsRequest) returns (stream LogLine);
+}
+
+message WorkloadsRequest {}
+
+message Workload {
+  string name = 1;
+  // As the config names it.
+  string image = 2;
+  // The digest it runs.
+  string digest = 3;
+  // downloading, packing, mounting, running, retrying, stopping, stopped or
+  // failed.
+  string state = 4;
+  // Unix seconds since when it has been running; 0 if it isn't.
+  uint64 since = 5;
+  // How often it has been started again since it was last started on purpose.
+  uint32 restarts = 6;
+}
+
+message WorkloadsResponse {
+  repeated Workload workloads = 1;
+  // Changes with every boot. Approvals to act on a workload name it.
+  string boot_id = 2;
+}
+
+enum WorkloadAction {
+  WORKLOAD_ACTION_UNSPECIFIED = 0;
+  WORKLOAD_ACTION_START = 1;
+  // Until the next start, apply that changes it, or boot.
+  WORKLOAD_ACTION_STOP = 2;
+  WORKLOAD_ACTION_RESTART = 3;
+}
+
+message ActOnWorkloadRequest {
+  string name = 1;
+  WorkloadAction action = 2;
+  Approval approval = 3;
+}
+
+message ActOnWorkloadResponse {}
+
+message WorkloadLogsRequest {
+  string name = 1;
+  // How many of the latest lines to start with, at most 1000; 0 means 100.
+  uint32 lines = 2;
+  // Keep sending new lines as they come.
+  bool follow = 3;
+}
+
+message LogLine {
+  // Unix microseconds.
+  uint64 time = 1;
+  string message = 2;
 }
 
 message EventsRequest {

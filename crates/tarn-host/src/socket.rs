@@ -14,7 +14,10 @@ use tarn_config::Config;
 use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
 
-use crate::{Applied, DiskInfo, ErrorKind, Host, HostError, PoolsInfo, Updates};
+use crate::{
+    Action, Applied, DiskInfo, ErrorKind, Host, HostError, LogLine, PoolsInfo, Updates,
+    WorkloadList,
+};
 
 /// Longest request the helper reads. Configs are small; this bounds what a
 /// misbehaving client can make the helper buffer.
@@ -47,6 +50,18 @@ enum Request {
     Reboot {
         approval: Option<Approval>,
         caller: String,
+    },
+    Workloads {},
+    ActOnWorkload {
+        name: String,
+        action: Action,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    WorkloadLogs {
+        name: String,
+        after: Option<String>,
+        lines: u32,
     },
 }
 
@@ -90,6 +105,16 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             caller,
         } => reply(host.upgrade(&version, approval.as_ref(), &caller)),
         Request::Reboot { approval, caller } => reply(host.reboot(approval.as_ref(), &caller)),
+        Request::Workloads {} => reply(host.workloads()),
+        Request::ActOnWorkload {
+            name,
+            action,
+            approval,
+            caller,
+        } => reply(host.act_on_workload(&name, action, approval.as_ref(), &caller)),
+        Request::WorkloadLogs { name, after, lines } => {
+            reply(host.workload_logs(&name, after.as_deref(), lines))
+        }
     }
 }
 
@@ -218,6 +243,38 @@ impl Host for Remote {
         self.call(&Request::Reboot {
             approval: approval.cloned(),
             caller: caller.into(),
+        })
+    }
+
+    fn workloads(&self) -> Result<WorkloadList, HostError> {
+        self.call(&Request::Workloads {})
+    }
+
+    fn act_on_workload(
+        &self,
+        name: &str,
+        action: Action,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::ActOnWorkload {
+            name: name.into(),
+            action,
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn workload_logs(
+        &self,
+        name: &str,
+        after: Option<&str>,
+        lines: u32,
+    ) -> Result<Vec<LogLine>, HostError> {
+        self.call(&Request::WorkloadLogs {
+            name: name.into(),
+            after: after.map(Into::into),
+            lines,
         })
     }
 }

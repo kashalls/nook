@@ -79,6 +79,12 @@ pub fn reboot_digest(boot_id: &str) -> String {
     action_digest(&format!("reboot\nboot {boot_id}\n"))
 }
 
+/// What an admin approves to `start`, `stop` or `restart` the workload `name`
+/// during the boot `boot_id`.
+pub fn workload_digest(verb: &str, name: &str, boot_id: &str) -> String {
+    action_digest(&format!("{verb} workload {name}\nboot {boot_id}\n"))
+}
+
 fn action_digest(action: &str) -> String {
     let d = aws_lc_rs::digest::digest(
         &aws_lc_rs::digest::SHA256,

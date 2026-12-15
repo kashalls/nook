@@ -2749,6 +2749,7 @@ dependencies = [
  "tarn-dash",
  "tarn-disks",
  "tarn-host",
+ "tarn-oci",
  "tarn-plan",
  "tarn-zfs",
  "tempfile",

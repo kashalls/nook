@@ -97,13 +97,15 @@ A Prometheus scrape job for a host. Prometheus must be built with Go 1.27 or lat
 
 ## Run it on a host
 
-Tarn runs as two systemd services from [`dist/systemd`](dist/systemd), on a Linux host with the ZFS module loaded:
+Tarn itself is two systemd services from [`dist/systemd`](dist/systemd), on a Linux host with the ZFS module loaded:
 
 - `tarn-helper.service` runs as root, limited to the capabilities ZFS and raw disk access need, with no network access.
 - `tarnd.service` runs as `tarn` with no capabilities, a read-only view of the system, and its TLS keys passed in as systemd credentials.
 
+Workloads need `tarn-workload` too, with `crun`, `mkfs.erofs` and systemd's `systemd-veritysetup` on the host.
+
 ```sh
-install -m 0755 tarnd tarn-helper /usr/local/bin/
+install -m 0755 tarnd tarn-helper tarn-workload /usr/local/bin/
 install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
 systemd-sysusers
 install -m 0644 dist/systemd/*.service /etc/systemd/system/
@@ -164,7 +166,7 @@ shares:
       clients:
         - { hosts: 10.0.10.0/24, access: rw }   # squash: root (default), none or all
         - { hosts: "*", access: ro }
-workloads:                        # checked, but this version can't run them yet
+workloads:                        # containers; not in the Tarn OS image yet
   - name: jellyfin
     image: docker.io/jellyfin/jellyfin:10.11   # the registry is always spelled out
     user: media                   # owns the files it writes to its datasets
@@ -172,10 +174,22 @@ workloads:                        # checked, but this version can't run them yet
     bind:                         # the only host storage it can see
       - { dataset: tank/apps/jellyfin, path: /config, access: rw }
       - { dataset: tank/media, path: /media }   # read-only unless access is rw
-    ports: [ { host: 8096, container: 8096 } ]  # tcp, or protocol: udp
+    ports: [ { host: 8096, container: 8096 } ]  # tcp, or protocol: udp; not working yet
 ```
 
-`identity` is validated but not acted on yet.
+`identity` only says who owns workloads' files so far.
+
+Each workload runs as its own systemd units, one per step: `tarn-fetch@NAME` downloads the image, `tarn-pack@NAME` checks it and packs it into one read-only file, `tarn-mount@NAME` mounts that and the datasets, and `tarn-workload@NAME` is the container. Nothing in the container, and not `crun` either, runs as root on the host: each workload has 65,536 host IDs of its own, from 1073741824 up. Its `user` owns what it writes to its datasets, with the first of that user's groups. Files of that user and those groups look like the container's own; everyone else's belong to nobody.
+
+A tag is looked up when planning, and the plan shows the digest it would run. Applying the same config again after the tag moved therefore updates the workload. Containers have no network yet, so a workload with `ports` or `network: host` blocks the plan.
+
+```sh
+tarnctl workloads                  # what each is doing
+tarnctl workload logs jellyfin -f
+tarnctl workload restart jellyfin  # or stop, start
+```
+
+`stop` lasts until the next start, change or boot. Taking a workload out of the config removes it and its image; its datasets always stay.
 
 Log destinations go to `/etc/tarn/logging.json`, and `tarn-logship` restarts to use them. It follows the journal (system logs, kernel messages and audit records) and sends each entry as RFC 5424 syslog, framed by octet counting, or as a line of JSON. Each destination keeps its own position in the journal, so one that is down gets what it missed when it comes back; the first time, it gets everything since boot. The position is saved every second, so after a crash the last second can be sent twice. `tls://` checks the server's certificate against `ca`; client certificates aren't supported yet. There is no UDP.
 
