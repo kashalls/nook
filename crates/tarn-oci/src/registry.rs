@@ -1,0 +1,502 @@
+//! The parts of the OCI distribution protocol that pulling needs.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::{self, Read};
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::digest::Hashing;
+use crate::{Digest, Error, Http, Reference, Response, Result};
+
+const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+const DOCKER_LIST: &str = "application/vnd.docker.distribution.manifest.list.v2+json";
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
+
+/// Manifests and configs are small JSON documents.
+const MAX_JSON: u64 = 4 << 20;
+const MAX_TOKEN: u64 = 64 << 10;
+/// The runtime's specification allows any number; overlayfs images stop at 127.
+const MAX_LAYERS: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Descriptor {
+    pub media_type: String,
+    pub digest: Digest,
+    pub size: u64,
+    #[serde(default)]
+    platform: Option<Platform>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Platform {
+    architecture: String,
+    os: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    #[serde(default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    manifests: Vec<Descriptor>,
+    config: Option<Descriptor>,
+    #[serde(default)]
+    layers: Vec<Descriptor>,
+}
+
+/// What the image says about running it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Config {
+    pub user: String,
+    pub env: Vec<String>,
+    pub entrypoint: Option<Vec<String>>,
+    pub cmd: Option<Vec<String>>,
+    pub working_dir: String,
+    pub stop_signal: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RootFs {
+    diff_ids: Vec<Digest>,
+}
+
+#[derive(Deserialize)]
+struct ImageConfig {
+    architecture: String,
+    os: String,
+    #[serde(default)]
+    config: Option<Config>,
+    rootfs: RootFs,
+}
+
+/// An image for this platform, checked against its digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// The digest of the image's own manifest.
+    pub manifest: Digest,
+    pub config: Config,
+    /// Compressed layers, lowest first, each with the digest of its contents
+    /// once decompressed.
+    pub layers: Vec<(Descriptor, Digest)>,
+}
+
+pub struct Client<'a> {
+    http: &'a dyn Http,
+    image: Reference,
+    architecture: &'a str,
+    token: RefCell<Option<String>>,
+}
+
+fn io_err(what: &str) -> impl Fn(io::Error) -> Error + '_ {
+    move |e| Error::Io(what.to_string(), e)
+}
+
+fn read_limited(body: impl Read, limit: u64, what: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    body.take(limit + 1)
+        .read_to_end(&mut out)
+        .map_err(io_err(what))?;
+    if out.len() as u64 > limit {
+        return Err(Error::TooBig(what.to_string(), limit));
+    }
+    Ok(out)
+}
+
+fn check(what: &str, want: &Digest, got: &Digest) -> Result<()> {
+    if want == got {
+        return Ok(());
+    }
+    Err(Error::Mismatch {
+        what: what.to_string(),
+        want: want.to_string(),
+        got: got.to_string(),
+    })
+}
+
+fn json<'de, T: Deserialize<'de>>(what: &str, data: &'de [u8]) -> Result<T> {
+    serde_json::from_slice(data).map_err(|e| Error::Invalid(format!("{what}: {e}")))
+}
+
+/// The parameters of a `Bearer key="value",...` challenge.
+fn challenge(header: &str) -> Option<Vec<(&str, &str)>> {
+    let (scheme, mut rest) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let mut out = Vec::new();
+    while let Some((key, after)) = rest.split_once("=\"") {
+        let (value, after) = after.split_once('"')?;
+        out.push((key.trim_matches([' ', ',']), value));
+        rest = after;
+    }
+    Some(out)
+}
+
+fn query_value(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+impl<'a> Client<'a> {
+    /// Pull `image` for Linux on `architecture`, in OCI's spelling: `amd64`.
+    pub fn new(http: &'a dyn Http, image: Reference, architecture: &'a str) -> Self {
+        Self {
+            http,
+            image,
+            architecture,
+            token: RefCell::new(None),
+        }
+    }
+
+    fn url(&self, kind: &str, id: &str) -> String {
+        let host = match self.image.registry.as_str() {
+            "docker.io" => "registry-1.docker.io",
+            r => r,
+        };
+        format!("https://{host}/v2/{}/{kind}/{id}", self.image.repository)
+    }
+
+    /// An anonymous token from the service the registry names.
+    fn login(&self, www_authenticate: &str) -> Result<String> {
+        let refused = || {
+            Error::Invalid(format!(
+                "{} refused the request and offered no anonymous login",
+                self.image.registry
+            ))
+        };
+        let params = challenge(www_authenticate).ok_or_else(refused)?;
+        let get = |k: &str| params.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let realm = get("realm")
+            .filter(|r| r.starts_with("https://") && !r.contains(['?', '#']))
+            .ok_or_else(refused)?;
+        let mut url = format!(
+            "{realm}?scope={}",
+            query_value(&format!("repository:{}:pull", self.image.repository))
+        );
+        if let Some(s) = get("service") {
+            url += &format!("&service={}", query_value(s));
+        }
+        let res = self.http.get(&url, "application/json", None)?;
+        if res.status != 200 {
+            return Err(Error::Http(url, format!("status {}", res.status)));
+        }
+        #[derive(Deserialize)]
+        struct Token {
+            token: Option<String>,
+            access_token: Option<String>,
+        }
+        let body = read_limited(res.body, MAX_TOKEN, "the registry's token")?;
+        let t: Token = json("the registry's token", &body)?;
+        t.token
+            .or(t.access_token)
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or_else(refused)
+    }
+
+    fn get(&self, url: &str, accept: &str) -> Result<Response> {
+        let token = self.token.borrow().clone();
+        let mut res = self.http.get(url, accept, token.as_deref())?;
+        if res.status == 401 {
+            let token = self.login(&res.www_authenticate)?;
+            res = self.http.get(url, accept, Some(&token))?;
+            *self.token.borrow_mut() = Some(token);
+        }
+        if res.status != 200 {
+            return Err(Error::Http(
+                url.to_string(),
+                format!("status {}", res.status),
+            ));
+        }
+        Ok(res)
+    }
+
+    fn manifest(&self, id: &str, want: Option<&Digest>) -> Result<(Digest, Manifest)> {
+        let accept = [OCI_INDEX, DOCKER_LIST, OCI_MANIFEST, DOCKER_MANIFEST].join(", ");
+        let res = self.get(&self.url("manifests", id), &accept)?;
+        let what = format!("the manifest of {}", self.image);
+        let body = read_limited(res.body, MAX_JSON, &what)?;
+        let digest = Digest::of(&body);
+        if let Some(want) = want {
+            check(&what, want, &digest)?;
+        }
+        let m: Manifest = json(&what, &body)?;
+        // The type is part of what the digest covers, where the header isn't.
+        if let Some(t) = &m.media_type
+            && *t
+                != res
+                    .content_type
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+        {
+            return Err(Error::Invalid(format!(
+                "{what} says it is {t}, but the registry sent it as {}",
+                res.content_type
+            )));
+        }
+        Ok((digest, m))
+    }
+
+    /// The digest the reference stands for now. A tag can move; a digest can't.
+    pub fn resolve(&self) -> Result<Digest> {
+        match (&self.image.digest, &self.image.tag) {
+            (Some(d), _) => Ok(d.clone()),
+            (None, Some(t)) => Ok(self.manifest(t, None)?.0),
+            (None, None) => unreachable!("a reference has a tag or a digest"),
+        }
+    }
+
+    /// Read the manifest and config of the image with `digest`.
+    pub fn image(&self, digest: &Digest) -> Result<Image> {
+        let (mut digest, mut m) = self.manifest(&digest.to_string(), Some(digest))?;
+        if !m.manifests.is_empty() {
+            if m.config.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{} is both an index and an image",
+                    self.image
+                )));
+            }
+            let d = m
+                .manifests
+                .iter()
+                .find(|d| {
+                    d.platform
+                        .as_ref()
+                        .is_some_and(|p| p.os == "linux" && p.architecture == self.architecture)
+                })
+                .ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "{} has no image for linux/{}",
+                        self.image, self.architecture
+                    ))
+                })?;
+            (digest, m) = self.manifest(&d.digest.to_string(), Some(&d.digest))?;
+        }
+        let config = m
+            .config
+            .ok_or_else(|| Error::Invalid(format!("{} is not an image", self.image)))?;
+        if m.layers.len() > MAX_LAYERS {
+            return Err(Error::TooBig(
+                "the number of layers".into(),
+                MAX_LAYERS as u64,
+            ));
+        }
+        let what = format!("the config of {}", self.image);
+        if config.size > MAX_JSON {
+            return Err(Error::TooBig(what, MAX_JSON));
+        }
+        let res = self.get(&self.url("blobs", &config.digest.to_string()), "*/*")?;
+        let body = read_limited(res.body, config.size, &what)?;
+        check(&what, &config.digest, &Digest::of(&body))?;
+        let c: ImageConfig = json(&what, &body)?;
+        if c.os != "linux" || c.architecture != self.architecture {
+            return Err(Error::Invalid(format!(
+                "{} is for {}/{}, not linux/{}",
+                self.image, c.os, c.architecture, self.architecture
+            )));
+        }
+        if c.rootfs.diff_ids.len() != m.layers.len() {
+            return Err(Error::Invalid(format!(
+                "{what} lists {} layers, but the image has {}",
+                c.rootfs.diff_ids.len(),
+                m.layers.len()
+            )));
+        }
+        Ok(Image {
+            manifest: digest,
+            config: c.config.unwrap_or_default(),
+            layers: m.layers.into_iter().zip(c.rootfs.diff_ids).collect(),
+        })
+    }
+
+    /// Download `blob` to `dir`, named by its digest, unless it is there. A file
+    /// gets that name only once it is complete and matches.
+    pub fn download(&self, blob: &Descriptor, dir: &Path) -> Result<()> {
+        let path = dir.join(blob.digest.hex());
+        if path.exists() {
+            return Ok(());
+        }
+        let what = format!("blob {}", blob.digest);
+        let res = self.get(&self.url("blobs", &blob.digest.to_string()), "*/*")?;
+        let part = dir.join(format!("{}.part", blob.digest.hex()));
+        let mut file = fs::File::create(&part).map_err(io_err(&what))?;
+        let mut body = Hashing::new(res.body, blob.size);
+        let done = io::copy(&mut body, &mut file)
+            .and_then(|_| file.sync_all())
+            .map_err(io_err(&what))
+            .and_then(|()| check(&what, &blob.digest, &body.finish().0))
+            .and_then(|()| fs::rename(&part, &path).map_err(io_err(&what)));
+        if done.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// A registry that wants a token and serves fixed answers.
+    #[derive(Default)]
+    struct Registry {
+        answers: BTreeMap<String, (String, Vec<u8>)>,
+        realm: &'static str,
+        calls: RefCell<Vec<String>>,
+    }
+
+    const REPO: &str = "https://ghcr.io/v2/a/b";
+
+    impl Http for Registry {
+        fn get(&self, url: &str, _: &str, token: Option<&str>) -> Result<Response> {
+            self.calls.borrow_mut().push(url.to_string());
+            let res = |status, content_type: &str, auth: String, body: Vec<u8>| Response {
+                status,
+                content_type: content_type.into(),
+                www_authenticate: auth,
+                body: Box::new(io::Cursor::new(body)),
+            };
+            if url.starts_with("https://auth.example/token?") {
+                return Ok(res(200, "", String::new(), b"{\"token\":\"t0k\"}".to_vec()));
+            }
+            if token != Some("t0k") {
+                let auth = format!("Bearer realm=\"{}\",service=\"a b\"", self.realm);
+                return Ok(res(401, "", auth, vec![]));
+            }
+            Ok(match self.answers.get(url) {
+                Some((t, body)) => res(200, t, String::new(), body.clone()),
+                None => res(404, "", String::new(), vec![]),
+            })
+        }
+    }
+
+    impl Registry {
+        fn add(&mut self, kind: &str, media: &str, body: &[u8]) -> serde_json::Value {
+            let d = Digest::of(body);
+            self.answers
+                .insert(format!("{REPO}/{kind}/{d}"), (media.into(), body.into()));
+            json!({ "mediaType": media, "digest": d.to_string(), "size": body.len() })
+        }
+
+        /// An index tagged v1 with an amd64 image of one layer.
+        fn with_image(layer: &[u8]) -> Self {
+            let mut r = Self {
+                realm: "https://auth.example/token",
+                ..Self::default()
+            };
+            let layer = r.add("blobs", "layer", layer);
+            let config = json!({
+                "architecture": "amd64", "os": "linux",
+                "config": { "User": "1000", "Cmd": ["run"], "Labels": { "x": "y" } },
+                "rootfs": { "type": "layers", "diff_ids": [Digest::of(b"tar").to_string()] }
+            });
+            let config = r.add("blobs", "config", config.to_string().as_bytes());
+            let m = json!({ "mediaType": OCI_MANIFEST, "config": config, "layers": [layer] });
+            let mut m = r.add("manifests", OCI_MANIFEST, m.to_string().as_bytes());
+            m["platform"] = json!({ "architecture": "amd64", "os": "linux" });
+            let mut arm = m.clone();
+            arm["platform"]["architecture"] = json!("arm64");
+            let index = json!({ "mediaType": OCI_INDEX, "manifests": [arm, m] }).to_string();
+            r.add("manifests", OCI_INDEX, index.as_bytes());
+            r.answers.insert(
+                format!("{REPO}/manifests/v1"),
+                (OCI_INDEX.into(), index.into_bytes()),
+            );
+            r
+        }
+
+        fn client(&self) -> Client<'_> {
+            Client::new(self, "ghcr.io/a/b:v1".parse().unwrap(), "amd64")
+        }
+    }
+
+    #[test]
+    fn pulls_the_image_for_its_platform() {
+        let r = Registry::with_image(b"layer");
+        let c = r.client();
+        let image = c.image(&c.resolve().unwrap()).unwrap();
+        assert_eq!(image.config.user, "1000");
+        assert_eq!(image.config.cmd, Some(vec!["run".to_string()]));
+        assert_eq!(image.layers[0].1, Digest::of(b"tar"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let (layer, _) = &image.layers[0];
+        c.download(layer, dir.path()).unwrap();
+        let path = dir.path().join(layer.digest.hex());
+        assert_eq!(fs::read(path).unwrap(), b"layer");
+
+        let logins = r.calls.borrow();
+        let logins: Vec<_> = logins.iter().filter(|u| u.contains("token")).collect();
+        assert_eq!(
+            logins,
+            ["https://auth.example/token?scope=repository%3Aa%2Fb%3Apull&service=a%20b"]
+        );
+    }
+
+    #[test]
+    fn changed_content_is_refused() {
+        for kind in ["manifests", "blobs"] {
+            let mut r = Registry::with_image(b"layer");
+            let resolved = r.client().resolve().unwrap();
+            for (url, (_, body)) in &mut r.answers {
+                if url.contains(kind) {
+                    body.push(b' ');
+                }
+            }
+            let err = r.client().image(&resolved).unwrap_err();
+            assert!(
+                matches!(err, Error::Mismatch { .. } | Error::TooBig(..)),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_or_oversized_blob_leaves_nothing_behind() {
+        for served in [&b"evil!"[..], b"layer and more", b"lay"] {
+            let mut r = Registry::with_image(b"layer");
+            let c = r.client();
+            let image = c.image(&c.resolve().unwrap()).unwrap();
+            let (layer, _) = image.layers[0].clone();
+            r.answers
+                .get_mut(&format!("{REPO}/blobs/{}", layer.digest))
+                .unwrap()
+                .1 = served.to_vec();
+            let dir = tempfile::tempdir().unwrap();
+            r.client().download(&layer, dir.path()).unwrap_err();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn tokens_are_only_asked_for_over_https() {
+        for realm in [
+            "http://auth.example/token",
+            "https://auth.example/token?x=",
+            "",
+        ] {
+            let mut r = Registry::with_image(b"layer");
+            r.realm = realm;
+            let err = r.client().resolve().unwrap_err();
+            assert!(err.to_string().contains("no anonymous login"), "{err}");
+            assert_eq!(r.calls.borrow().len(), 1);
+        }
+    }
+}
