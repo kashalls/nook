@@ -185,10 +185,17 @@ impl Systemd {
             "--service-type=oneshot".to_string(),
             format!("--property=StandardOutput=truncate:{}", out.display()),
             format!("--property=StandardError=truncate:{}", err.display()),
+        ];
+        // systemd 262's check-new exits 1 when nothing newer is offered, after
+        // printing {"available":null}.
+        if args.first() == Some(&"check-new") {
+            a.push("--property=SuccessExitStatus=1".to_string());
+        }
+        a.extend([
             "--".to_string(),
             SYSUPDATE.to_string(),
             "--json=short".to_string(),
-        ];
+        ]);
         a.extend(args.iter().map(|s| s.to_string()));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let ran = self.run("systemd-run", &a);
@@ -197,24 +204,16 @@ impl Systemd {
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&err);
         if let Err(e) = ran {
-            // systemd 262's check-new exits 1 when nothing newer is offered,
-            // after printing {"available":null}.
-            if let Some(v) = stdout
-                .as_deref()
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .filter(|v| v.get("available").is_some_and(serde_json::Value::is_null))
-            {
-                return Ok(v);
-            }
             return Err(match stderr.trim() {
                 "" => e,
                 why => format!("systemd-sysupdate {}: {why}", args.join(" ")),
             });
         }
         let stdout = stdout.map_err(|e| format!("read {}: {e}", out.display()))?;
-        serde_json::from_str(&stdout)
-            .map_err(|e| format!("systemd-sysupdate printed something unexpected: {e}"))
+        serde_json::from_str(&stdout).map_err(|e| match stderr.trim() {
+            "" => format!("systemd-sysupdate printed something unexpected: {e}"),
+            why => format!("systemd-sysupdate {}: {why}", args.join(" ")),
+        })
     }
 
     fn unit(version: &str) -> String {
@@ -477,8 +476,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|n| line.contains(n));
+            let succeeded = line.contains("--property=SuccessExitStatus=1");
             Ok(Output {
-                code: Some(if failed { 1 } else { 0 }),
+                code: Some(if failed && !succeeded { 1 } else { 0 }),
                 stdout,
                 stderr: String::new(),
             })
@@ -593,6 +593,13 @@ mod tests {
         )
         .with_run_dir(dir.path());
         assert_eq!(os.updates().unwrap().available, None);
+        for call in script.calls.lock().unwrap().iter() {
+            assert_eq!(
+                call.contains("SuccessExitStatus=1"),
+                call.ends_with(" check-new"),
+                "{call}"
+            );
+        }
 
         script
             .replies
