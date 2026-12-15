@@ -131,10 +131,10 @@ jobs:
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:nfs-utils
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:rpcbind
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:smartmontools
-      - name: Build 0.2.0
+      - name: Build 0.2.0-rc.1
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
-          IMAGE_VERSION: 0.2.0
+          IMAGE_VERSION: 0.2.0-rc.1
           TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
           TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
           TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
@@ -226,7 +226,7 @@ jobs:
           path: |
             ${{ runner.temp }}/console.png
             ${{ runner.temp }}/console/
-      - name: Update to 0.2.0, then fall back from a broken 0.3.0
+      - name: Update to 0.2.0-rc.1, then fall back from a broken 0.3.0
         env:
           TARNCTL: ${{ runner.temp }}/bin/tarnctl
-        run: image/update-test.sh "$PWD"/image/output/{0.1.0,0.2.0,0.3.0}
+        run: image/update-test.sh "$PWD"/image/output/{0.1.0,0.2.0-rc.1,0.3.0}

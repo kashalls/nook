@@ -162,11 +162,12 @@ It runs as `tarn` and gets only the server certificate, not its key. The kernel 
   - builds the image with throwaway keys and checks that systemd-boot and the UKI verify against them;
   - boots it in QEMU with an emulated TPM and two extra virtual disks, prepares its PKI with `tarnctl image prepare`, and checks the credentials were sealed and the plain key is gone;
   - drives it from outside with `tarnctl`: a mirror, a dataset, and the pool coming back after a hard reset;
-  - builds three versions, updates the first to the second with `tarnctl upgrade --reboot`, checks the boot was blessed, an NFS share kept its file and the new version's first boot had no failures, then installs a third whose tarnd never starts and checks the host falls back to the second.
+  - builds three versions, the second a release candidate, updates the first to the second with `tarnctl upgrade --reboot`, checks the boot was blessed, an NFS share kept its file and the new version's first boot had no failures, then installs a third whose tarnd never starts and checks the host falls back to the second.
 - **Releases:** a `v*` tag builds the image in the `release` environment, without the build cache, since BuildKit doesn't key it on secrets. It signs with the three keys above, refuses keys that don't match the public halves in `image/keys/`, attests build provenance, and attaches to the GitHub release, which is sysupdate's `url-file` source:
   - the disk image;
   - the sysupdate artifacts: the `usr`, verity and signature partition images, the UKI and the ZFS feature list;
   - `SHA256SUMS` and `SHA256SUMS.gpg`.
+- **Release candidates:** a tag with a suffix, like `v0.3.0-rc.1`, is published as a pre-release. Hosts update from the latest release, which is never a pre-release, so only a host installed from the candidate's disk image runs it. sysupdate sorts `0.3.0-rc.1` above `0.3.0`, since only a `~` segment sorts lower and GitHub renames `~` in release files to `.`. A candidate's hosts are therefore never offered that version's final release: they reinstall, or wait for the next version.
 - Release files are named `tarn-os_<v>…`. Releases up to v0.2.0, built on Debian, named them `tarn_<v>…`, and their hosts' transfer definitions match only that, so they are never offered a StageX release: they reinstall. On a host, partitions and UKIs keep their `tarn_<v>` names.
 - systemd's download code tells curl to follow redirects, over HTTP and HTTPS only, so GitHub's release-asset redirects should work. A live test waits on the first signed release.
 - x86_64 only: StageX builds amd64 only.
