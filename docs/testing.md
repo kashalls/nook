@@ -135,6 +135,8 @@ Creating a pool destroys what is on its disks, so it needs approval. If a disk h
 
 **A pulled disk.** In QEMU's monitor, `device_del` one data disk; in Proxmox, detach it; on hardware, pull it. Within about 10 seconds `tarnctl events -f` shows the disk removed from the pool and the device REMOVED, both critical, and the pool going DEGRADED. The dashboard shows it too. Put the disk back and use `tarnctl pools` to watch the pool.
 
+**Drive bays.** On hardware whose bays the kernel knows, `tarnctl disks` shows each disk's bay, and `tarnctl disks locate <disk>` turns on its locate light until you run it again with `--off`. The fault light of a disk that fails its SMART check or that ZFS reports as faulted comes on within about 15 seconds. It stays on if the disk disappears, and goes off when the disk recovers, is replaced, or another disk is put in the bay.
+
 **Replacing a disk.** Attach the new disk, find its serial with `tarnctl disks`, and put it in the old one's place in the pool's `disks` list. `tarnctl plan -f tarn.yaml` shows which device it replaces, and applying that needs approval. A new disk that already holds data also has to be named in `storage.wipe`. `tarnctl pools` shows the resilver, and the old disk leaves the pool when it finishes. With several disks swapped at once, they pair up in order.
 
 **NFS.** Mount the share and write to it as yourself:

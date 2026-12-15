@@ -24,6 +24,10 @@ pub const MAX_REQUEST: u64 = 1 << 20;
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     Disks {},
+    Locate {
+        disk: String,
+        on: bool,
+    },
     Pools {},
     Plan {
         config: Config,
@@ -70,6 +74,7 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
     };
     match req {
         Request::Disks {} => reply(host.disks()),
+        Request::Locate { disk, on } => reply(host.locate(&disk, on)),
         Request::Pools {} => reply(host.pools()),
         Request::Plan { config } => reply(validated(config).and_then(|c| host.plan(&c))),
         Request::Apply {
@@ -158,6 +163,13 @@ impl Host for Remote {
         self.call(&Request::Disks {})
     }
 
+    fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {
+        self.call(&Request::Locate {
+            disk: disk.into(),
+            on,
+        })
+    }
+
     fn pools(&self) -> Result<PoolsInfo, HostError> {
         self.call(&Request::Pools {})
     }
@@ -244,6 +256,10 @@ mod tests {
         let cfg = Config::from_yaml(MIRROR).unwrap();
 
         assert_eq!(remote.disks().unwrap().len(), 4);
+        let err = remote.locate("FAKE0000", true).unwrap_err();
+        assert!(err.message.contains("sda has no locate light"), "{err}");
+        let err = remote.locate("sdz", true).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
         assert!(remote.pools().unwrap().pools.is_empty());
         let plan = remote.plan(&cfg).unwrap();
         assert!(plan.needs_approval());

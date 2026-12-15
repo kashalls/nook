@@ -64,6 +64,17 @@ pub fn event(e: &v1alpha1::Event) -> String {
 }
 
 pub fn disks(disks: &[Disk]) -> String {
+    let enclosures: std::collections::BTreeSet<&str> = disks
+        .iter()
+        .filter_map(|d| Some(d.bay.as_ref()?.enclosure.as_str()))
+        .collect();
+    let bay = |d: &Disk| match &d.bay {
+        Some(b) if enclosures.len() > 1 && !b.enclosure.is_empty() => {
+            format!("{}/{}", b.enclosure, b.slot)
+        }
+        Some(b) => b.slot.clone(),
+        None => String::new(),
+    };
     let rows: Vec<Vec<String>> = disks
         .iter()
         .map(|d| {
@@ -74,12 +85,15 @@ pub fn disks(disks: &[Disk]) -> String {
                 dash(&d.serial),
                 dash(&d.model),
                 dash(&d.member_of),
+                dash(&bay(d)),
                 tarn_api::events::health(d.smart.as_ref()),
             ]
         })
         .collect();
     table(
-        &["NAME", "SIZE", "WWN", "SERIAL", "MODEL", "POOL", "HEALTH"],
+        &[
+            "NAME", "SIZE", "WWN", "SERIAL", "MODEL", "POOL", "BAY", "HEALTH",
+        ],
         &rows,
     )
 }

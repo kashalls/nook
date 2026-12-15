@@ -131,6 +131,7 @@ pub fn disk(d: &tarn_disks::Disk, member_of: Option<&str>) -> v1alpha1::Disk {
         removable: d.removable,
         member_of: member_of.unwrap_or_default().to_string(),
         smart: None,
+        bay: None,
     }
 }
 
