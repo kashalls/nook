@@ -15,10 +15,10 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde_json = "1.0.157"
 sha2 = "0.11.0"
-tarn-api = { version = "0.3.0-rc.1", path = "../tarn-api" }
-tarn-config = { version = "0.3.0-rc.1", path = "../tarn-config" }
-tarn-host = { version = "0.3.0-rc.1", path = "../tarn-host" }
-tarn-plan = { version = "0.3.0-rc.1", path = "../tarn-plan" }
+tarn-api = { version = "0.3.0-rc.2", path = "../tarn-api" }
+tarn-config = { version = "0.3.0-rc.2", path = "../tarn-config" }
+tarn-host = { version = "0.3.0-rc.2", path = "../tarn-host" }
+tarn-plan = { version = "0.3.0-rc.2", path = "../tarn-plan" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
@@ -30,7 +30,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 [target.'cfg(unix)'.dependencies]
 if-addrs = "0.16.0"
 ratatui = "0.30.0"
-tarn-dash = { version = "0.3.0-rc.1", path = "../tarn-dash" }
+tarn-dash = { version = "0.3.0-rc.2", path = "../tarn-dash" }
 
 [lints]
 workspace = true
