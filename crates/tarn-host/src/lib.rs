@@ -23,11 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use tarn_config::Config;
+use tarn_config::{Config, Password};
 use tarn_disks::fake::FakeInventory;
 use tarn_disks::{Disk, Inventory, Usage};
 use tarn_pki::approval::{
-    Approval, Refused, Verifier, reboot_digest, upgrade_digest, workload_digest,
+    Approval, Refused, Verifier, password_digest, reboot_digest, upgrade_digest, workload_digest,
 };
 use tarn_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use tarn_zfs::fake::FakeZfs;
@@ -166,6 +166,18 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// Whose SMB passwords are set, but never the passwords.
+    fn passwords(&self) -> Result<PasswordList, HostError>;
+    /// Set the SMB password of the user `name` to the one with the NT hash
+    /// `nt_hash`, in hex, or remove it if that is empty. Needs an admin's
+    /// approval for this boot.
+    fn set_password(
+        &self,
+        name: &str,
+        nt_hash: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// A workload's last `lines` log lines, or the first that many after the
     /// line with the cursor `after`.
     fn workload_logs(
@@ -177,7 +189,7 @@ pub trait Host: Send + Sync {
 }
 
 pub use os::{Updates, Upgrade, UpgradeState};
-pub use workloads::{Action, LogLine, WorkloadInfo, WorkloadList};
+pub use workloads::{Action, LogLine, PasswordList, WorkloadInfo, WorkloadList};
 
 /// The host itself, or fakes of it.
 pub struct Local {
@@ -618,6 +630,64 @@ impl Host for Local {
         Ok(())
     }
 
+    fn passwords(&self) -> Result<PasswordList, HostError> {
+        let set = self.sys.passwords().map_err(unavailable)?;
+        Ok(PasswordList {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            set: set.into_iter().map(|(n, p)| (n, p.set_at)).collect(),
+        })
+    }
+
+    fn set_password(
+        &self,
+        name: &str,
+        nt_hash: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        let is_hash = nt_hash.len() == 32 && nt_hash.bytes().all(hex);
+        if !tarn_config::valid_account_name(name) || !(nt_hash.is_empty() || is_hash) {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                "not a user name and an NT hash",
+            ));
+        }
+        let _guard = self.guard();
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let signer = self.approve(
+            "setting a password",
+            &password_digest(name, nt_hash, &boot_id),
+            approval,
+            caller,
+        )?;
+        let mut all = self.sys.passwords().map_err(unavailable)?;
+        if nt_hash.is_empty() {
+            all.remove(name);
+        } else {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let password = Password {
+                nt_hash: nt_hash.into(),
+                set_at: now.unwrap_or_default().as_secs(),
+            };
+            all.insert(name.into(), password);
+        }
+        self.sys.set_passwords(&all).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, user = %name, removed = nt_hash.is_empty(), "password changed");
+        for d in self.sys.workloads().map_err(unavailable)? {
+            let w = &d.workload;
+            if w.reads_passwords() && w.users.iter().any(|u| u == name) {
+                self.workloads.reload_passwords(&w.name).map_err(|e| {
+                    unavailable(format!(
+                        "the password is saved, but workload {} still has the old one: {e}",
+                        w.name
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn workload_logs(
         &self,
         name: &str,
@@ -708,6 +778,46 @@ pub(crate) mod tests {
             host.reboot(Some(&reboot), "t").unwrap_err().kind,
             ErrorKind::Precondition
         );
+    }
+
+    #[test]
+    fn passwords_are_set_with_approval_and_never_shown() {
+        let pki = pki();
+        let host = fake(&pki);
+        let boot = host.passwords().unwrap().boot_id;
+        let hash = "0123456789abcdef".repeat(2);
+        let set = |name: &str, hash: &str, approval: Option<&Approval>| {
+            host.set_password(name, hash, approval, "t")
+                .map_err(|e| e.kind)
+        };
+        assert_eq!(set("alice", &hash, None), Err(ErrorKind::Precondition));
+        let other = approve_digest(&pki, &password_digest("bob", &hash, &boot));
+        assert_eq!(
+            set("alice", &hash, Some(&other)),
+            Err(ErrorKind::Precondition)
+        );
+        for (name, hash) in [
+            ("alice", "AB"),
+            ("Alice\n", &hash[..]),
+            ("alice", &hash[1..]),
+        ] {
+            assert_eq!(
+                set(name, hash, None),
+                Err(ErrorKind::Invalid),
+                "{name} {hash}"
+            );
+        }
+
+        let ok = approve_digest(&pki, &password_digest("alice", &hash, &boot));
+        set("alice", &hash, Some(&ok)).unwrap();
+        let list = host.passwords().unwrap();
+        assert!(list.set["alice"] > 1_700_000_000);
+        assert!(!serde_json::to_string(&list).unwrap().contains(&hash));
+        assert_eq!(host.sys.passwords().unwrap()["alice"].nt_hash, hash);
+
+        let gone = approve_digest(&pki, &password_digest("alice", "", &boot));
+        set("alice", "", Some(&gone)).unwrap();
+        assert!(host.passwords().unwrap().set.is_empty());
     }
 
     #[test]

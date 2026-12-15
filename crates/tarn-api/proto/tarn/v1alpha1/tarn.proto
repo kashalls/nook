@@ -34,9 +34,39 @@ service Tarn {
   // Start, stop or restart a workload. Needs an admin's approval of exactly
   // that for the current boot. Returns before it is done.
   rpc ActOnWorkload(ActOnWorkloadRequest) returns (ActOnWorkloadResponse);
+  // The users the config names, and whose SMB passwords are set.
+  rpc Users(UsersRequest) returns (UsersResponse);
+  // Set or remove a user's SMB password. Needs an admin's approval of exactly
+  // that for the current boot.
+  rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
   // A workload's output, and what its image's download and packing said.
   rpc WorkloadLogs(WorkloadLogsRequest) returns (stream LogLine);
 }
+
+message UsersRequest {}
+
+message User {
+  string name = 1;
+  // 0 if only its password is left, because the config no longer names it.
+  uint32 uid = 2;
+  // Unix seconds; 0 if it has none.
+  uint64 password_set = 3;
+}
+
+message UsersResponse {
+  repeated User users = 1;
+  // Changes with every boot. Approvals to set a password name it.
+  string boot_id = 2;
+}
+
+message SetPasswordRequest {
+  string name = 1;
+  // The password's NT hash in lowercase hex; empty to remove it.
+  string nt_hash = 2;
+  Approval approval = 3;
+}
+
+message SetPasswordResponse {}
 
 message WorkloadsRequest {}
 

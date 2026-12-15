@@ -10,7 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use tarn_config::{Access, Account, Capability, Deployment, FileOwner, WantedImage};
+use tarn_config::{
+    Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, WantedImage,
+};
 use tarn_oci::{Container, Mount, User};
 
 use crate::accounts;
@@ -18,6 +20,8 @@ use crate::image::{Packed, packed, read};
 use crate::linux::Paths;
 use crate::run::IDS;
 
+/// Where the helper keeps every user's password.
+const PASSWORDS: &str = "/etc/tarn/passwords.json";
 const VERITYSETUP: &str = "/usr/lib/systemd/systemd-veritysetup";
 
 pub fn command(program: &str, args: &[&str]) -> anyhow::Result<()> {
@@ -303,6 +307,20 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             });
         }
     }
+    if workload.reads_passwords() {
+        fs::create_dir(dir("passwords"))?;
+        passwords(paths)?;
+        shown.push(Mount {
+            source: dir("passwords"),
+            target: text(
+                Path::new(PASSWORD_FILE)
+                    .parent()
+                    .expect("it is in a folder"),
+            )?
+            .into(),
+            read_only: true,
+        });
+    }
     image.env = environment(&image.env, &workload.env);
     let switching: &[_] = if users.is_empty() {
         &[]
@@ -318,8 +336,9 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     let capabilities: Vec<_> = workload
         .capabilities
         .iter()
-        .map(|c| match c {
-            Capability::NetBindService => tarn_oci::Capability::NetBindService,
+        .filter_map(|c| match c {
+            Capability::NetBindService => Some(tarn_oci::Capability::NetBindService),
+            Capability::SmbPasswords => None,
         })
         .chain(switching.iter().copied())
         .collect();
@@ -347,6 +366,33 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     for entry in fs::read_dir(&paths.fetched).into_iter().flatten() {
         fs::remove_file(entry?.path())?;
     }
+    Ok(())
+}
+
+/// Write the container's [`PASSWORD_FILE`], which only its root can read.
+pub fn passwords(paths: &Paths) -> anyhow::Result<()> {
+    let d: Deployment = read(&paths.deployment)?;
+    if !d.workload.reads_passwords() {
+        return Ok(());
+    }
+    let all = match fs::read(PASSWORDS) {
+        Ok(json) => serde_json::from_slice(&json).context(PASSWORDS)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Passwords::new(),
+        Err(e) => return Err(e).context(PASSWORDS),
+    };
+    let dir = paths.bundle.join("passwords");
+    let new = dir.join("new");
+    remove(fs::remove_file(&new))?;
+    // Samba refuses the file with any other mode, even a stricter one.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?
+        .write_all(accounts::smbpasswd(&d.accounts, &all).as_bytes())?;
+    std::os::unix::fs::chown(&new, Some(d.id_base), Some(d.id_base))?;
+    let name = Path::new(PASSWORD_FILE).file_name().expect("it is a file");
+    fs::rename(&new, dir.join(name))?;
     Ok(())
 }
 
@@ -378,12 +424,17 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
     for name in ["config.json", "ids", "passwd", "group"] {
         remove(fs::remove_file(paths.bundle.join(name)))?;
     }
+    let passwords = paths.bundle.join("passwords");
+    for name in ["new", "smbpasswd"] {
+        remove(fs::remove_file(passwords.join(name)))?;
+    }
     let data = paths.bundle.join("data");
     for entry in fs::read_dir(&data).into_iter().flatten() {
         remove(fs::remove_dir(entry?.path()))?;
     }
     for dir in [
         data,
+        passwords,
         paths.bundle.join("rootfs"),
         paths.bundle.join("image"),
         paths.bundle.clone(),

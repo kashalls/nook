@@ -184,6 +184,7 @@ A binding is the only way a workload sees host storage. It names:
 - **dataset:** existing, or created on demand under a parent the workload is allowed to create in.
 - **access:** `ro` (the default) or `rw`. Read-only is enforced by a read-only bind mount, not trust.
 - **identity:** the workload runs as a named Tarn user; there are no raw UIDs in workload specs. A service that acts as whoever logs in to it, such as Samba, names `users` instead: it sees them under their own IDs, may switch to any of them, and gets no right over anyone else's files.
+- **passwords:** set over the API with a signed approval and kept out of the config, which any admin can read back. Only a workload granted `smb_passwords` sees them, as hashes, and only those of its `users`.
 - **properties and quota:** a workload may request properties (recordsize, compression) on datasets it owns, never on shared ones.
 
 Capabilities are an allow-list per workload: `net_bind_service`, `host_network`, named devices (`gpu.render`, `disk.<wwn>` for block targets), `zfs.snapshot` on bound datasets. There is no `privileged: true`. A workload that needs raw block devices, such as an NVMe-oF target exporting zvols, gets **zvol device nodes only**, never whole disks.

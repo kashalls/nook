@@ -3,6 +3,7 @@ mod dashboard;
 mod image;
 mod output;
 mod upgrade;
+mod user;
 mod workload;
 
 use std::fs;
@@ -118,6 +119,11 @@ enum Cmd {
     /// Start, stop or restart a workload, or read its log.
     #[command(subcommand)]
     Workload(WorkloadCmd),
+    /// List the users the host's config names, and who has a password.
+    Users,
+    /// Set the passwords users log in to file shares with.
+    #[command(subcommand)]
+    User(UserCmd),
     /// Applied configuration.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -152,6 +158,18 @@ enum DisksCmd {
         /// Turn the light off again.
         #[arg(long)]
         off: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Ask for a user's new SMB password, or read it from standard input. Only
+    /// its hash is sent to the host.
+    Password {
+        name: String,
+        /// Remove the password, so that the user can't log in.
+        #[arg(long)]
+        remove: bool,
     },
 }
 
@@ -435,6 +453,10 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::Reboot => {
             let ctx = resolve(&cli.conn)?;
             upgrade::reboot(&cli.conn, &ctx).await?;
+        }
+        Cmd::Users => user::list(&cli.conn).await?,
+        Cmd::User(UserCmd::Password { name, remove }) => {
+            user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;
         }
         Cmd::Workloads => workload::list(&cli.conn).await?,
         Cmd::Workload(WorkloadCmd::Logs {

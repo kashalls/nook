@@ -1,6 +1,7 @@
 //! What workloads are doing, and starting and stopping them. Everything that
 //! knows systemd runs them is behind [`Workloads`].
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -73,6 +74,15 @@ impl Action {
     }
 }
 
+/// Whose passwords are set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordList {
+    /// The running boot, which approvals to set a password name.
+    pub boot_id: String,
+    /// When each was set, in Unix seconds, by user name.
+    pub set: BTreeMap<String, u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogLine {
     /// Ask for what comes after this line with it.
@@ -87,6 +97,8 @@ pub trait Workloads: Send + Sync {
     fn status(&self, name: &str) -> Result<Status, String>;
     /// Returns once asked for, not once done.
     fn act(&self, name: &str, action: Action) -> Result<(), String>;
+    /// Have a running workload see a change of its users' passwords.
+    fn reload_passwords(&self, name: &str) -> Result<(), String>;
     /// The last `lines` lines, or the first that many after `after`.
     fn logs(&self, name: &str, after: Option<&str>, lines: u32) -> Result<Vec<LogLine>, String>;
 }
@@ -213,6 +225,12 @@ impl Workloads for Systemd {
         self.run("systemctl", args).map(drop)
     }
 
+    fn reload_passwords(&self, name: &str) -> Result<(), String> {
+        // Does nothing unless the unit is active.
+        let args = vec!["try-reload-or-restart".into(), unit("mount", name)];
+        self.run("systemctl", args).map(drop)
+    }
+
     fn logs(&self, name: &str, after: Option<&str>, lines: u32) -> Result<Vec<LogLine>, String> {
         let lines = lines.min(MAX_LINES);
         let mut args: Vec<String> = ["--output=json", "--quiet", "--no-pager"]
@@ -231,7 +249,7 @@ impl Workloads for Systemd {
 
 /// Workloads that do at once what they are told.
 #[derive(Default)]
-pub struct FakeWorkloads(Mutex<std::collections::BTreeMap<String, (State, u32)>>);
+pub struct FakeWorkloads(Mutex<BTreeMap<String, (State, u32)>>);
 
 impl Workloads for FakeWorkloads {
     fn boot_id(&self) -> Result<String, String> {
@@ -256,6 +274,10 @@ impl Workloads for FakeWorkloads {
             Action::Stop => State::Stopped,
             Action::Start | Action::Restart => State::Running,
         };
+        Ok(())
+    }
+
+    fn reload_passwords(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
 
