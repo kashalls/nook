@@ -44,7 +44,7 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 
 ### Host image
 
-- Read-only root (squashfs) with kernel, ZFS module and userspace, containerd and the Tarn daemons, built together and versioned as one unit. **The kernel and ZFS module always ship in lockstep**; there is no way to update one alone.
+- Read-only root (squashfs) with kernel, ZFS module and userspace, `crun` and the Tarn daemons, built together and versioned as one unit. **The kernel and ZFS module always ship in lockstep**; there is no way to update one alone.
 - Boot device partitions: two system slots (A/B), a small `STATE` partition holding the config and host identity, and an `EPHEMERAL` partition for container images and logs. Losing `EPHEMERAL` costs a re-pull, never data.
 - Data pools never live on the boot device.
 
@@ -56,7 +56,7 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 | `configd` | Validates config, computes a plan, applies changes in order, records generations for rollback. |
 | `storaged` | Disk inventory and claiming, pool import/create, datasets, zvols, snapshots, send/receive, dataset bindings. Talks to ZFS through libzfs/ioctls, not by shelling out. |
 | `healthd` | SMART polling, scrub scheduling and results, pool and capacity state, disk temperatures. Emits events and Prometheus metrics. |
-| `supervisor` | Runs workloads on containerd: pulls, starts, restarts, applies the capability model, mounts bound datasets. |
+| `supervisor` | Turns each workload into a systemd service that runs `crun`: fetches and packs images, applies the capability model, mounts bound datasets. See Containers. |
 | `identityd` | Users, groups and UID/GID allocation shared by every workload; optional directory join. |
 
 `knfsd` (the kernel NFS server) runs on the host as a deliberate exception: see Shares.
@@ -64,7 +64,7 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 ### Request paths
 
 - **Config change:** `tarnctl apply` sends the full config; `configd` diffs it against the live state, produces a plan, and refuses destructive steps unless the plan was approved (see Safety).
-- **Workload start:** `supervisor` asks `storaged` to resolve each binding, then starts the container with exactly those mounts, the mapped UID/GID and the granted capabilities. Nothing else from the host is visible.
+- **Workload start:** `supervisor` asks `storaged` to resolve each binding, then writes the container's OCI config with exactly those mounts, the mapped UID/GID and the granted capabilities, and systemd starts it. Nothing else from the host is visible.
 - **Health:** `healthd` reads SMART and ZFS events, exports metrics on one endpoint and streams events over `apid` for alerting.
 
 ## Config model
@@ -136,6 +136,44 @@ workloads:
     ports: [{ host: 8096, container: 8096 }]
     update: { snapshotBefore: true }
 ```
+
+## Containers
+
+**Every service a user talks to is a container, unless the kernel itself provides it.** First-party services get no privileges that an image you bring can't have.
+
+| On the host | Why |
+| --- | --- |
+| `tarnd`, `tarn-helper` and the console | They manage the host, containers included |
+| NFS (`knfsd`) | It is part of the kernel; see Shares |
+| Loading the iSCSI and NVMe-oF target modules | Only the host can load modules; a container configures the target |
+
+SMB, S3, replication, the web UI, metrics exporters beyond the host's own, and everything you bring are containers.
+
+### Running them
+
+There is no container daemon. Each workload is a systemd service that starts `crun`, which sets the container up and then gets out of the way. systemd handles ordering, restarts, resource limits and logs, so workload logs reach the journal and log shipping like the host's own.
+
+containerd and Podman do more than Tarn needs: building images, managing volumes and networks, and an API of their own, with root on the host. The cost of leaving them out is that fetching and storing images is our code.
+
+### Images
+
+1. **Fetch.** An unprivileged process with network access but no access to disks or ZFS downloads the image. Images are always run by digest: a tag in the config is resolved when planning, and the plan shows the digest it would run. First-party images must be signed with Tarn's key. Any other workload can name the public key its image must be signed with.
+2. **Pack.** A second unprivileged process, with no network, checks every layer against its digest and writes one read-only EROFS file plus its dm-verity hash tree. `mkfs.erofs` reads layers as tar files, so nothing downloaded is ever unpacked as root. The image's own `/dev`, `/proc` and `/sys` are replaced with empty directories.
+3. **Mount.** The host mounts that file through dm-verity, so the kernel checks every block it reads, and a damaged or changed image fails instead of running.
+
+Containers can't change their image. Scratch space is a size-limited tmpfs, and anything that has to last lives in a bound dataset. An image is one file, so deleting it frees all of its space, but two images never share layers on disk.
+
+### Isolation
+
+The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious image tricks them, through symlinks in its filesystem, into touching host files while they run as root. So the runtime gets nothing worth stealing:
+
+- `crun` itself runs inside the workload's user namespace, as an unprivileged user on the host, in a mount namespace that holds only the image and the bound datasets.
+- Each workload has its own range of host UIDs. Datasets are bound with ID-mapped mounts, so files keep their real owner on disk while the container sees the user it runs as.
+- Root filesystem read-only, no new privileges, a system call filter, and no capabilities unless the config grants them.
+- `crun` is built without checkpoint/restore, libkrun and the WebAssembly handlers, which Tarn doesn't use and which have had bugs of their own.
+- Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is a capability like any other.
+
+To prove first: starting `crun` without root while still mapping a whole range of UIDs, which images with several users need.
 
 ## Dataset bindings and the capability model
 
@@ -222,7 +260,7 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 | | Scope | Done when |
 | --- | --- | --- |
 | M0 | Image builds and boots; `apid`, `storaged` read-only; import an existing pool by GUID | Existing pool imports read-only and `tarnctl pool status` matches `zpool status` |
-| M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset |
+| M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset; a test image full of hostile symlinks can't touch the host |
 | M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `tarnctl dashboard`; alert rules; log shipping | A pulled disk raises an event within a minute and shows in `tarnctl dashboard`; scrub results are visible as metrics; the host's logs and events reach a syslog endpoint over TLS |
 | M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
 | M4 | Pool create/replace/spare with plan approval; replication image | Disk replacement end to end through the API on real hardware |
@@ -244,5 +282,6 @@ Questions 1 to 3 are answered in [image.md](image.md): StageX with our own kerne
 - **Data-loss bugs** are fatal to trust. Mitigation: read-only first milestone, plan approval, never touching unclaimed disks, a fault-injection test rig (power loss during resilver, disks dropping mid-write) before M4 ships.
 - **Kernel/ZFS lockstep** means every kernel security fix waits on OpenZFS compatibility.
 - **Hardware variety** (HBAs, enclosure LEDs, bay mapping) is unbounded. Support a short, tested list.
+- **Our own image handling** parses untrusted input: registry answers, manifests and layers. It runs unprivileged and is fuzzed. `crun` fixes have to ship quickly, as an OS update.
 - **SMB and identity** can absorb unlimited effort. Keep it scoped.
 - **Solo maintenance.** The project is only viable if the core stays small; most features should be images, not host code.

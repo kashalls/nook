@@ -62,7 +62,7 @@
     <text x="690" y="130" font-weight="600">your app</text>
     <text x="270" y="276" font-weight="600">knfsd</text>
     <text x="410" y="268" font-weight="600">supervisor</text>
-    <text x="410" y="285" font-size="11">containerd</text>
+    <text x="410" y="285" font-size="11">crun, via systemd</text>
     <text x="550" y="268" font-weight="600">storaged</text>
     <text x="550" y="285" font-size="11">pools, datasets</text>
     <text x="690" y="268" font-weight="600">healthd</text>
