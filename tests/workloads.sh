@@ -341,6 +341,7 @@ d=$(image web 0 '
   [ "$(get 10.99.0.2:9000)" = "a page" ] && touch /data/out
   if get 10.99.0.1:9001 || get 198.18.255.254:9001; then touch /data/reached-the-host; fi
   nslookup example.com && touch /data/dns
+  [ "$(get web)" = "from the container" ] && touch /data/own-name
   touch /data/done
   while :; do sleep 1; done
 ')
@@ -352,6 +353,7 @@ systemctl start tarn-workload@web.service || { logs web; fail "it did not start"
 wait_for "$work/pool/rw/done" web
 [ -e "$work/pool/rw/out" ] || { logs web; fail "it can't reach the LAN"; }
 [ -e "$work/pool/rw/dns" ] || { logs web; fail "it can't look names up"; }
+[ -e "$work/pool/rw/own-name" ] || { logs web; fail "it can't look its own name up"; }
 [ ! -e "$work/pool/rw/reached-the-host" ] || fail "it can reach the host's services"
 [ "$(lan wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] || fail "its port doesn't answer"
 if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its port"; fi
