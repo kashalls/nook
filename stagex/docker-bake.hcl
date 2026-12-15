@@ -154,6 +154,7 @@ target "image" {
     "tarn/linux"      = "target:linux"
     "tarn/lz4"        = "target:lz4"
     "tarn/erofs-utils" = "target:erofs-utils"
+    "tarn/crun"        = "target:crun"
     "tarn/libnl"       = "target:libnl"
     "tarn/rpcbind"     = "target:rpcbind"
     "tarn/nfs-utils"   = "target:nfs-utils"
