@@ -207,3 +207,33 @@ tests:
           - exp_labels: { severity: warning, instance: nas, disk: nvme0n1 }
             exp_annotations:
               summary: "NVMe drive nvme0n1 on nas had media errors in the last day"
+
+  - interval: 1m
+    input_series:
+      - series: 'tarn_workload_running{instance="nas",workload="files"}'
+        values: "1 0x20"
+      - series: 'tarn_workload_info{instance="nas",workload="files",image="i",digest="d",state="failed"}'
+        values: "_ 1x20"
+      - series: 'tarn_workload_running{instance="nas",workload="web"}'
+        values: "0x21"
+      - series: 'tarn_workload_info{instance="nas",workload="web",image="i",digest="d",state="stopped"}'
+        values: "1x21"
+      - series: 'tarn_workload_restarts{instance="nas",workload="files"}'
+        values: "0x21"
+      - series: 'tarn_workload_restarts{instance="nas",workload="web"}'
+        values: "0+1x21"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TarnWorkloadDown
+      - eval_time: 18m
+        alertname: TarnWorkloadDown
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, workload: files }
+            exp_annotations:
+              summary: "Workload files on nas has been down for 15 minutes"
+      - eval_time: 18m
+        alertname: TarnWorkloadRestarting
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, workload: web }
+            exp_annotations:
+              summary: "Workload web on nas keeps stopping by itself"

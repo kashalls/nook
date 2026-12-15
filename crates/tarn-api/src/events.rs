@@ -1,8 +1,8 @@
-//! Events: what changed between two looks at a host's pools and disks.
+//! Events: what changed between looks at a host's pools, disks and workloads.
 
 use std::collections::BTreeMap;
 
-use crate::v1alpha1::{Disk, Event, Pool, Severity, SmartHealth, Vdev};
+use crate::v1alpha1::{Disk, Event, Pool, Severity, SmartHealth, Vdev, Workload};
 
 /// An event not yet published: no sequence number or time.
 pub fn event(severity: Severity, kind: &str, subject: &str, message: String) -> Event {
@@ -218,6 +218,71 @@ pub fn changes(
     out
 }
 
+/// How long a workload has to run, in seconds, to count as working again.
+const SETTLED: u64 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Trouble {
+    Retrying,
+    Failed,
+}
+
+/// Says when a workload gets into trouble and when that is over, but not each
+/// time it is started again in between.
+#[derive(Default)]
+pub struct WorkloadWatch(BTreeMap<String, Trouble>);
+
+impl WorkloadWatch {
+    /// What changed since the last look, at the Unix time `now`.
+    pub fn look(&mut self, workloads: &[Workload], now: u64) -> Vec<Event> {
+        // One that was stopped or removed on purpose is nobody's trouble.
+        self.0.retain(|name, _| {
+            workloads
+                .iter()
+                .any(|w| w.name == *name && w.state != "stopped")
+        });
+        let mut out = Vec::new();
+        for w in workloads {
+            let name = &w.name;
+            let settled = w.state == "running" && now.saturating_sub(w.since) >= SETTLED;
+            let trouble = match w.state.as_str() {
+                "failed" => Trouble::Failed,
+                "retrying" => Trouble::Retrying,
+                "running" if w.restarts > 0 && !settled => Trouble::Retrying,
+                _ => {
+                    if settled && self.0.remove(name).is_some() {
+                        out.push(event(
+                            Severity::Info,
+                            "workload.running",
+                            name,
+                            format!("workload {name} is running again"),
+                        ));
+                    }
+                    continue;
+                }
+            };
+            if self.0.get(name).is_some_and(|known| *known >= trouble) {
+                continue;
+            }
+            self.0.insert(name.clone(), trouble);
+            let (severity, what) = match trouble {
+                Trouble::Retrying => (
+                    Severity::Warning,
+                    "stopped by itself or can't start, and is being tried again",
+                ),
+                Trouble::Failed => (Severity::Critical, "failed and won't be tried again"),
+            };
+            out.push(event(
+                severity,
+                "workload.failing",
+                name,
+                format!("workload {name} {what}; see tarnctl workload logs {name}"),
+            ));
+        }
+        out
+    }
+}
+
 /// The temperature a disk should stay under, as the alert rules have it.
 pub fn hot(h: &SmartHealth) -> i64 {
     if h.nvme { 70 } else { 55 }
@@ -429,6 +494,42 @@ mod tests {
             e[4].message,
             "disk sda removed from bay 5; it was in pool tank"
         );
+    }
+
+    #[test]
+    fn a_crashing_workload_is_reported_once_until_it_recovers() {
+        let mut watch = WorkloadWatch::default();
+        let mut look = |now: u64, state: &str, since: u64, restarts: u32| {
+            let w = Workload {
+                name: "web".into(),
+                state: state.into(),
+                since,
+                restarts,
+                ..Workload::default()
+            };
+            let events = watch.look(&[w], now);
+            assert!(events.len() < 2, "{events:?}");
+            events.first().map(|e| (e.severity(), e.kind.clone()))
+        };
+        let failing = |s| Some((s, "workload.failing".to_string()));
+        let running = Some((Severity::Info, "workload.running".to_string()));
+
+        assert_eq!(look(1000, "downloading", 0, 0), None);
+        assert_eq!(look(1010, "running", 1005, 0), None);
+        assert_eq!(look(1100, "retrying", 0, 0), failing(Severity::Warning));
+        assert_eq!(look(1110, "running", 1108, 1), None);
+        assert_eq!(look(1120, "retrying", 0, 1), None);
+        assert_eq!(look(1130, "running", 1128, 2), None);
+        assert_eq!(look(1190, "running", 1128, 2), running);
+        assert_eq!(look(1200, "running", 1128, 2), None);
+
+        // Down and up again between two looks.
+        assert_eq!(look(1300, "running", 1295, 3), failing(Severity::Warning));
+        assert_eq!(look(1310, "failed", 0, 3), failing(Severity::Critical));
+        assert_eq!(look(1320, "failed", 0, 3), None);
+        // Stopped on purpose, so starting it isn't a recovery.
+        assert_eq!(look(1330, "stopped", 0, 0), None);
+        assert_eq!(look(1400, "running", 1335, 0), None);
     }
 
     #[test]

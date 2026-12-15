@@ -5,13 +5,19 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tarn_api::events::changes;
-use tarn_api::v1alpha1::{Disk, Event, Pool, Severity};
+use tarn_api::events::{WorkloadWatch, changes};
+use tarn_api::v1alpha1::{Disk, Event, Pool, Severity, Workload};
 use tarn_host::Host;
 use tokio::sync::broadcast;
 
 /// How many recent events a client can ask for.
 const KEEP: usize = 1000;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -42,9 +48,7 @@ impl Hub {
 
     /// Number, stamp, keep, log and send `e`.
     pub fn publish(&self, mut e: Event) {
-        e.time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        e.time = now();
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         e.seq = inner.next;
         inner.next += 1;
@@ -81,30 +85,43 @@ impl Hub {
     }
 }
 
-fn look(host: &dyn Host) -> Result<(Vec<Pool>, Vec<Disk>), String> {
-    let disks = host.disks().map_err(|e| e.message)?;
-    let pools = host.pools().map_err(|e| e.message)?;
-    Ok((
-        pools.pools.iter().map(tarn_api::pool).collect(),
-        disks.iter().map(crate::disk).collect(),
-    ))
+struct Look {
+    pools: Vec<Pool>,
+    disks: Vec<Disk>,
+    /// `None` if they can't be listed, which `tarn_collector_error` reports.
+    workloads: Option<Vec<Workload>>,
 }
 
-/// Look at the host's pools and disks every `every` and publish what changed.
+fn look(host: &dyn Host) -> Result<Look, String> {
+    let disks = host.disks().map_err(|e| e.message)?;
+    let pools = host.pools().map_err(|e| e.message)?;
+    Ok(Look {
+        pools: pools.pools.iter().map(tarn_api::pool).collect(),
+        disks: disks.iter().map(crate::disk).collect(),
+        workloads: host
+            .workloads()
+            .ok()
+            .map(|l| l.workloads.iter().map(crate::workload).collect()),
+    })
+}
+
+/// Look at the host's pools, disks and workloads every `every` and publish
+/// what changed.
 pub async fn watch(host: Arc<dyn Host>, hub: Arc<Hub>, every: Duration) {
-    let mut last: Option<(Vec<Pool>, Vec<Disk>)> = None;
+    let mut last: Option<Look> = None;
+    let mut workloads = WorkloadWatch::default();
     let mut failing = false;
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         let h = host.clone();
-        let now = match tokio::task::spawn_blocking(move || look(h.as_ref())).await {
+        let seen = match tokio::task::spawn_blocking(move || look(h.as_ref())).await {
             Ok(r) => r,
             Err(e) => Err(e.to_string()),
         };
-        match now {
-            Ok(now) => {
+        match seen {
+            Ok(seen) => {
                 if failing {
                     failing = false;
                     hub.publish(tarn_api::events::event(
@@ -114,12 +131,17 @@ pub async fn watch(host: Arc<dyn Host>, hub: Arc<Hub>, every: Duration) {
                         "tarn-helper answers again".into(),
                     ));
                 }
-                if let Some((pools, disks)) = &last {
-                    for e in changes(pools, disks, &now.0, &now.1) {
+                if let Some(old) = &last {
+                    for e in changes(&old.pools, &old.disks, &seen.pools, &seen.disks) {
                         hub.publish(e);
                     }
                 }
-                last = Some(now);
+                if let Some(w) = &seen.workloads {
+                    for e in workloads.look(w, now()) {
+                        hub.publish(e);
+                    }
+                }
+                last = Some(seen);
             }
             Err(e) if !failing => {
                 failing = true;

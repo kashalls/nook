@@ -21,7 +21,7 @@ use tarn_api::pki::Role;
 
 use tarn_api::v1alpha1::DiskUse;
 use tarn_disks::Usage;
-use tarn_host::{BayInfo, DiskInfo, ErrorKind, Host, HostError};
+use tarn_host::{BayInfo, DiskInfo, ErrorKind, Host, HostError, WorkloadInfo};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Server, ServerTlsConfig};
@@ -162,6 +162,17 @@ pub fn bay(b: &BayInfo) -> tarn_api::v1alpha1::Bay {
 }
 
 /// The API's view of a disk.
+pub fn workload(w: &WorkloadInfo) -> tarn_api::v1alpha1::Workload {
+    tarn_api::v1alpha1::Workload {
+        name: w.name.clone(),
+        image: w.image.clone(),
+        digest: w.digest.clone(),
+        state: w.status.state.name().into(),
+        since: w.status.since.unwrap_or_default(),
+        restarts: w.status.restarts,
+    }
+}
+
 pub fn disk(d: &DiskInfo) -> tarn_api::v1alpha1::Disk {
     tarn_api::v1alpha1::Disk {
         smart: d.smart.as_ref().map(|h| tarn_api::v1alpha1::SmartHealth {

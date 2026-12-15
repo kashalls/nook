@@ -1,4 +1,4 @@
-//! Prometheus text exposition of pool and disk health.
+//! Prometheus text exposition of pool, disk and workload health.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -7,6 +7,7 @@ use tarn_disks::Inventory;
 use tarn_zfs::{Vdev, Zfs};
 
 use crate::smart::Reading;
+use crate::workloads::{State, WorkloadInfo};
 
 fn esc(v: &str) -> String {
     v.replace('\\', "\\\\")
@@ -45,18 +46,25 @@ fn leaf_rows<'a>(pool: &'a str, v: &'a Vdev, out: &mut Vec<(&'a str, &'a Vdev)>)
     }
 }
 
-/// Render metrics. Never fails: collection errors become `tarn_collector_error`.
+/// Render metrics. Never fails: collection errors, and `workloads` being
+/// `None`, become `tarn_collector_error`.
 pub fn render(
     inv: &dyn Inventory,
     zfs: &dyn Zfs,
     smart: &BTreeMap<String, Reading>,
+    workloads: Option<&[WorkloadInfo]>,
     version: &str,
 ) -> String {
     let mut o = Out(String::new());
     o.help("tarn_build_info", "Build information.");
     o.sample("tarn_build_info", &[("version", version)], 1);
 
-    let mut errors: BTreeMap<&str, u8> = [("zfs", 0), ("disks", 0)].into();
+    let mut errors: BTreeMap<&str, u8> = [
+        ("zfs", 0),
+        ("disks", 0),
+        ("workloads", u8::from(workloads.is_none())),
+    ]
+    .into();
 
     let pools = zfs.pools().unwrap_or_else(|e| {
         tracing::warn!("metrics: list pools: {e}");
@@ -351,6 +359,40 @@ pub fn render(
         }
     }
 
+    let workloads = workloads.unwrap_or_default();
+    o.help("tarn_workload_info", "Workloads and what each is doing.");
+    for w in workloads {
+        o.sample(
+            "tarn_workload_info",
+            &[
+                ("workload", &w.name),
+                ("image", &w.image),
+                ("digest", &w.digest),
+                ("state", w.status.state.name()),
+            ],
+            1,
+        );
+    }
+    o.help("tarn_workload_running", "1 if the workload is running.");
+    for w in workloads {
+        o.sample(
+            "tarn_workload_running",
+            &[("workload", &w.name)],
+            u8::from(w.status.state == State::Running),
+        );
+    }
+    o.help(
+        "tarn_workload_restarts",
+        "How often the workload was started again after it stopped by itself. Starts over when it is started on purpose.",
+    );
+    for w in workloads {
+        o.sample(
+            "tarn_workload_restarts",
+            &[("workload", &w.name)],
+            w.status.restarts,
+        );
+    }
+
     o.help(
         "tarn_collector_error",
         "1 if collecting from this source failed on this scrape.",
@@ -386,7 +428,7 @@ mod tests {
         })
         .unwrap();
         zfs.set_health("tank", "DEGRADED");
-        let m = render(&inv, &zfs, &BTreeMap::new(), "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), "0.1.0");
         for line in [
             "tarn_pool_healthy{pool=\"tank\"} 0",
             "tarn_pool_spares_available{pool=\"tank\"} 1",
@@ -429,7 +471,7 @@ mod tests {
         };
         zfs.set_scan("tank", Some(scan("SCRUB", "FINISHED", 1_800_000_000, 400)));
         zfs.set_scan("busy", Some(scan("RESILVER", "SCANNING", 0, 100)));
-        let m = render(&inv, &zfs, &BTreeMap::new(), "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), "0.1.0");
         for line in [
             "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"tank\"} 1800000000",
             "tarn_pool_scrub_in_progress{pool=\"tank\"} 0",
@@ -482,7 +524,7 @@ mod tests {
                 },
             ),
         ]);
-        let m = render(&inv, &zfs, &smart, "0.1.0");
+        let m = render(&inv, &zfs, &smart, Some(&[]), "0.1.0");
         for line in [
             "tarn_disk_smart_available{disk=\"sda\"} 1",
             "tarn_disk_smart_available{disk=\"sdc\"} 0",
@@ -495,5 +537,36 @@ mod tests {
             assert!(m.contains(line), "missing {line}\n{m}");
         }
         assert!(!m.contains("tarn_disk_temperature_celsius{disk=\"sdc\"}"));
+    }
+
+    #[test]
+    fn renders_workloads() {
+        let (inv, zfs) = (FakeInventory::new(vec![]), FakeZfs::new());
+        let workload = |name: &str, state, restarts| WorkloadInfo {
+            name: name.into(),
+            image: "ghcr.io/a/b:1".into(),
+            digest: "sha256:1".into(),
+            status: crate::workloads::Status {
+                state,
+                since: None,
+                restarts,
+            },
+        };
+        let all = [
+            workload("web", State::Running, 0),
+            workload("files", State::Retrying, 3),
+        ];
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&all), "0.1.0");
+        for line in [
+            "tarn_workload_info{workload=\"files\",image=\"ghcr.io/a/b:1\",digest=\"sha256:1\",state=\"retrying\"} 1",
+            "tarn_workload_running{workload=\"web\"} 1",
+            "tarn_workload_running{workload=\"files\"} 0",
+            "tarn_workload_restarts{workload=\"files\"} 3",
+            "tarn_collector_error{source=\"workloads\"} 0",
+        ] {
+            assert!(m.contains(line), "missing {line}\n{m}");
+        }
+        let m = render(&inv, &zfs, &BTreeMap::new(), None, "0.1.0");
+        assert!(m.contains("tarn_collector_error{source=\"workloads\"} 1"));
     }
 }

@@ -148,3 +148,20 @@ groups:
           severity: warning
         annotations:
           summary: "Disk {{ $labels.disk }} on {{ $labels.instance }} is at {{ $value }}C"
+
+      - alert: TarnWorkloadDown
+        expr: >
+          tarn_workload_running == 0
+          unless on (instance, workload) tarn_workload_info{state="stopped"}
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workload {{ $labels.workload }} on {{ $labels.instance }} has been down for 15 minutes"
+
+      - alert: TarnWorkloadRestarting
+        expr: increase(tarn_workload_restarts[30m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workload {{ $labels.workload }} on {{ $labels.instance }} keeps stopping by itself"
