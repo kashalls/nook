@@ -1,7 +1,14 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tarn_config::Deployment;
 use tarn_disks::Inventory;
 use tarn_zfs::{CreatePool, Zfs};
 
+use crate::time::stamp;
 use crate::{Plan, Step, System};
+
+/// How many snapshots from before updates each workload keeps of a dataset.
+const KEEP: usize = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
@@ -155,7 +162,21 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
                 .ok_or_else(|| format!("{dataset} is not mounted"))?;
             s(sys.set_owner(&path, to.uid, to.gid, to.mode_bits()))
         }
-        Step::DeployWorkload { to, .. } => s(sys.deploy_workload(to)),
+        Step::DeployWorkload { from, to } => {
+            let datasets = from
+                .as_ref()
+                .map(|from| to.snapshots_after(from))
+                .unwrap_or_default();
+            if !datasets.is_empty() {
+                snapshot_stopped(to, &datasets, zfs, sys)?;
+            }
+            s(sys.deploy_workload(to))?;
+            for ds in datasets {
+                // One that can't be destroyed now goes after the next update.
+                let _ = prune(&to.workload.name, ds, zfs);
+            }
+            Ok(())
+        }
         Step::RemoveWorkload { name } => s(sys.remove_workload(name)),
         Step::SetNfsExports { to, .. } => {
             let mut paths = Vec::new();
@@ -177,6 +198,53 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             s(sys.set_nfs_exports(to, &crate::system::exports_file(&paths)))
         }
     }
+}
+
+fn update_prefix(workload: &str, dataset: &str) -> String {
+    format!("{dataset}@tarn-update-{workload}-")
+}
+
+/// Stop a workload and snapshot `datasets`. If that fails, it runs again as it was.
+fn snapshot_stopped(
+    to: &Deployment,
+    datasets: &[&str],
+    zfs: &dyn Zfs,
+    sys: &dyn System,
+) -> Result<(), String> {
+    let name = &to.workload.name;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let taken = sys
+        .stop_workload(name)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            datasets.iter().try_for_each(|ds| {
+                zfs.snapshot(&format!("{}{}", update_prefix(name, ds), stamp(now)))
+                    .map_err(|e| e.to_string())
+            })
+        });
+    taken.map_err(|e| match sys.start_workload(name) {
+        Ok(()) => format!("{e}; {name} runs as before"),
+        Err(start) => format!("{e}; and {name} couldn't be started again: {start}"),
+    })
+}
+
+/// Destroy all but the newest snapshots from before a workload's updates.
+fn prune(workload: &str, dataset: &str, zfs: &dyn Zfs) -> tarn_zfs::Result<()> {
+    let prefix = update_prefix(workload, dataset);
+    let ours: Vec<String> = zfs
+        .snapshots(dataset)?
+        .into_iter()
+        .map(|s| s.name)
+        // The time has no hyphen, but the name of another workload can go on
+        // with one after this workload's.
+        .filter(|n| n.strip_prefix(&prefix).is_some_and(|t| !t.contains('-')))
+        .collect();
+    let excess = ours.len().saturating_sub(KEEP);
+    ours.iter()
+        .take(excess)
+        .try_for_each(|n| zfs.destroy_snapshot(n))
 }
 
 /// Check that a device path still leads to the disk it did when planned:

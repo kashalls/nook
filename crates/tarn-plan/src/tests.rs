@@ -903,3 +903,46 @@ fn workloads_only_get_datasets_that_exist() {
         ["workload app: dataset tank/typo doesn't exist; add it to storage.datasets to create it"]
     );
 }
+
+#[test]
+fn an_update_is_preceded_by_snapshots_of_a_stopped_workload() {
+    let h = Host::new();
+    let with = |image: u8, memory: &str, flagged: &str| {
+        format!(
+            "{CREATE}identity:\n  groups: [ {{ name: media, gid: 2000 }} ]\n  users: [ {{ name: media, uid: 2000, groups: [media] }} ]\nworkloads:\n  - name: app\n    image: ghcr.io/a/b@sha256:{image:064}\n    user: media\n    memory: {memory}\n    bind: [ {{ dataset: tank/media, path: /a, access: rw }}, {{ dataset: {flagged}, path: /b, access: rw, snapshotBeforeUpdate: true }} ]\n"
+        )
+    };
+    let ours = || -> Vec<String> {
+        let all = h.zfs.snapshots("tank/apps").unwrap();
+        all.into_iter().map(|s| s.name).collect()
+    };
+    h.apply_approved(&with(1, "1G", "tank/apps"));
+    h.apply_approved(&with(1, "2G", "tank/apps"));
+    assert!(ours().is_empty(), "the image is the same");
+
+    for (i, name) in ["a", "b", "c"].iter().enumerate() {
+        h.zfs
+            .add_snapshot(&format!("tank/apps@tarn-update-app-{name}"), i as u64);
+    }
+    for other in ["tarn-update-app-2-a", "tarn-daily-a", "mine"] {
+        h.zfs.add_snapshot(&format!("tank/apps@{other}"), 0);
+    }
+    let update = with(2, "2G", "tank/apps");
+    let step = h.plan(&update).steps[0].to_string();
+    assert!(step.contains("; snapshot tank/apps first"), "{step}");
+    assert!(!step.contains("snapshot tank/media"), "{step}");
+    h.apply_approved(&update);
+    assert!(h.sys.runs("app"));
+    assert!(h.zfs.snapshots("tank/media").unwrap().is_empty());
+    let left = ours();
+    assert_eq!(left.len(), 6, "{left:?}");
+    assert!(!has(&left, "tarn-update-app-a"), "{left:?}");
+    assert!(has(&left, "tarn-update-app-2-a"), "{left:?}");
+
+    h.zfs.fail_next("snapshot");
+    let p = h.plan(&with(3, "2G", "tank/apps"));
+    let e = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
+    assert!(e.to_string().contains("app runs as before"), "{e}");
+    assert!(h.sys.runs("app"));
+    assert_eq!(h.plan(&update).steps.len(), 0, "still the old image");
+}

@@ -237,7 +237,7 @@ jobs:
               image: registry.k8s.io/pause:3.10
               user: media
               memory: 64M
-              bind: [ { dataset: tarnci/media, path: /media } ]
+              bind: [ { dataset: tarnci/media, path: /media, access: rw, snapshotBeforeUpdate: true } ]
           EOF
           $tarnctl plan -f workload.yaml | tee plan
           grep 'run workload pause from registry.k8s.io/pause:3.10 (sha256:' plan
@@ -270,6 +270,13 @@ jobs:
           grep -qx 'tarn_workload_running{workload="pause"} 1' metrics
           grep -qx 'tarn_workload_restarts{workload="pause"} 1' metrics
           grep -qE '^tarn_workload_memory_bytes\{workload="pause"\} [1-9]' metrics
+          test -z "$(sudo zfs list -H -o name -t snapshot tarnci/media)"
+          sed -i 's/pause:3.10/pause:3.9/' workload.yaml
+          $tarnctl plan -f workload.yaml | grep 'snapshot tarnci/media first'
+          $tarnctl apply -f workload.yaml
+          state running
+          $tarnctl workload logs pause | grep 'packing registry.k8s.io/pause:3.9'
+          sudo zfs list -H -o name -t snapshot tarnci/media | grep '@tarn-update-pause-'
           $tarnctl apply -f import.yaml
           $tarnctl workloads | grep 'no workloads'
           test -z "$(pgrep -x pause)"

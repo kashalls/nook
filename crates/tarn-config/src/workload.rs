@@ -63,6 +63,10 @@ pub struct Binding {
     pub path: String,
     #[serde(default)]
     pub access: Access,
+    /// Snapshot the dataset each time the workload gets another image, while
+    /// nothing in the workload writes to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshot_before_update: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +204,16 @@ impl Workload {
 }
 
 impl Deployment {
+    /// The datasets to snapshot before this replaces `from`.
+    pub fn snapshots_after(&self, from: &Self) -> Vec<&str> {
+        self.workload
+            .bind
+            .iter()
+            .filter(|b| b.snapshot_before_update && self.digest != from.digest)
+            .map(|b| b.dataset.as_str())
+            .collect()
+    }
+
     /// What the steps that get its image work from, which see nothing else.
     pub fn wanted(&self) -> WantedImage {
         WantedImage {
@@ -421,6 +435,12 @@ fn validate_bindings(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
                 Some(_) => {}
             }
         }
+        if b.snapshot_before_update && b.access == Access::Ro {
+            e.push(
+                format!("{bp}.snapshotBeforeUpdate"),
+                "the workload can't change a dataset it only reads",
+            );
+        }
         if !valid_path(&b.path) {
             e.push(
                 format!("{bp}.path"),
@@ -578,7 +598,7 @@ workloads:
       - { dataset: tank/x, path: /proc/1 }
       - { dataset: tank/x, path: / }
       - { dataset: tank/x, path: /x/y }
-      - { dataset: tank/x, path: /tmpfiles }
+      - { dataset: tank/x, path: /tmpfiles, snapshotBeforeUpdate: true }
   - { name: d, image: "ghcr.io/a/b:1", user: alone, memory: lots }
   - { name: e, image: "ghcr.io/a/b:1", memory: "512" }
   - { name: f, image: "ghcr.io/a/b:1", memory: 1.5G }
@@ -609,7 +629,11 @@ workloads:
         ] {
             assert!(e.iter().any(|m| m.contains(needle)), "{needle}: {e:#?}");
         }
-        assert!(!e.iter().any(|m| m.contains("bind[6]")), "{e:#?}");
+        let other: Vec<_> = e.iter().filter(|m| m.contains("bind[6]")).collect();
+        assert!(
+            other.len() == 1 && other[0].contains("snapshotBeforeUpdate: the workload can't"),
+            "{e:#?}"
+        );
     }
 
     #[test]

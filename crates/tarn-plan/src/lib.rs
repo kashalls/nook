@@ -13,6 +13,7 @@ mod apply;
 mod observe;
 mod planner;
 mod system;
+pub mod time;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -343,6 +344,11 @@ impl fmt::Display for Step {
                         "run workload {} from {} ({})",
                         w.name, w.image, to.digest
                     )?,
+                }
+                if let Some(from) = from {
+                    for ds in to.snapshots_after(from) {
+                        write!(f, "; snapshot {ds} first")?;
+                    }
                 }
                 if !w.users.is_empty() {
                     write!(f, "; may act as {}", w.users.join(", "))?;
