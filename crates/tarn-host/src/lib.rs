@@ -15,6 +15,7 @@ pub mod smart;
 pub mod snapshots;
 #[cfg(unix)]
 mod socket;
+pub mod workloads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use tarn_config::Config;
 use tarn_disks::fake::FakeInventory;
 use tarn_disks::{Disk, Inventory};
-use tarn_pki::approval::{Approval, Refused, Verifier, reboot_digest, upgrade_digest};
+use tarn_pki::approval::{
+    Approval, Refused, Verifier, reboot_digest, upgrade_digest, workload_digest,
+};
 use tarn_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use tarn_zfs::fake::FakeZfs;
 use tarn_zfs::{Importable, Pool, Zfs};
@@ -138,9 +141,28 @@ pub trait Host: Send + Sync {
     ) -> Result<(), HostError>;
     /// Reboot, with an admin's approval for this boot.
     fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError>;
+    /// The workloads last applied, and what each is doing.
+    fn workloads(&self) -> Result<WorkloadList, HostError>;
+    /// Start, stop or restart a workload, with an admin's approval for this boot.
+    fn act_on_workload(
+        &self,
+        name: &str,
+        action: Action,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// A workload's last `lines` log lines, or the first that many after the
+    /// line with the cursor `after`.
+    fn workload_logs(
+        &self,
+        name: &str,
+        after: Option<&str>,
+        lines: u32,
+    ) -> Result<Vec<LogLine>, HostError>;
 }
 
 pub use os::{Updates, Upgrade, UpgradeState};
+pub use workloads::{Action, LogLine, WorkloadInfo, WorkloadList};
 
 /// The host itself, or fakes of it.
 pub struct Local {
@@ -148,6 +170,7 @@ pub struct Local {
     zfs: Arc<dyn Zfs>,
     sys: Arc<dyn System>,
     os: Arc<dyn os::Os>,
+    workloads: Arc<dyn workloads::Workloads>,
     /// Where sysupdate puts each version's list of supported ZFS pool features.
     zfs_features: PathBuf,
     approvals: Verifier,
@@ -164,6 +187,7 @@ impl Local {
             zfs,
             sys: Arc::new(LocalSystem::new("/")),
             os: Arc::new(os::Systemd::default()),
+            workloads: Arc::new(workloads::Systemd::default()),
             zfs_features: PathBuf::from("/var/lib/tarn-zfs-features"),
             approvals,
             smart: None,
@@ -178,6 +202,11 @@ impl Local {
 
     pub fn with_os(mut self, os: Arc<dyn os::Os>) -> Self {
         self.os = os;
+        self
+    }
+
+    pub fn with_workloads(mut self, workloads: Arc<dyn workloads::Workloads>) -> Self {
+        self.workloads = workloads;
         self
     }
 
@@ -248,6 +277,7 @@ impl Local {
         )
         .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
         .with_system(Arc::new(FakeSystem::new("nas")))
+        .with_workloads(Arc::new(workloads::FakeWorkloads::default()))
     }
 
     /// Check `approval` covers `digest`, for an action described as `what`.
@@ -274,6 +304,19 @@ impl Local {
                 };
                 HostError::new(kind, e)
             })
+    }
+
+    /// Only names that were applied reach systemd or the journal.
+    fn applied_workload(&self, name: &str) -> Result<(), HostError> {
+        let found = self
+            .sys
+            .workloads()
+            .map_err(unavailable)?
+            .iter()
+            .any(|d| d.workload.name == name);
+        found.then_some(()).ok_or_else(|| {
+            HostError::new(ErrorKind::Invalid, format!("there is no workload {name:?}"))
+        })
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -503,6 +546,62 @@ impl Host for Local {
         tracing::info!(%caller, %signer, "rebooting");
         self.os.reboot().map_err(unavailable)
     }
+
+    fn workloads(&self) -> Result<WorkloadList, HostError> {
+        let workloads = self
+            .sys
+            .workloads()
+            .map_err(unavailable)?
+            .into_iter()
+            .map(|d| {
+                Ok(WorkloadInfo {
+                    status: self
+                        .workloads
+                        .status(&d.workload.name)
+                        .map_err(unavailable)?,
+                    name: d.workload.name,
+                    image: d.workload.image,
+                    digest: d.digest.to_string(),
+                })
+            })
+            .collect::<Result<_, HostError>>()?;
+        Ok(WorkloadList {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            workloads,
+        })
+    }
+
+    fn act_on_workload(
+        &self,
+        name: &str,
+        action: Action,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let _guard = self.guard();
+        self.applied_workload(name)?;
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let verb = action.verb();
+        let signer = self.approve(
+            &format!("a workload's {verb}"),
+            &workload_digest(verb, name, &boot_id),
+            approval,
+            caller,
+        )?;
+        self.workloads.act(name, action).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, workload = %name, "{verb}");
+        Ok(())
+    }
+
+    fn workload_logs(
+        &self,
+        name: &str,
+        after: Option<&str>,
+        lines: u32,
+    ) -> Result<Vec<LogLine>, HostError> {
+        self.applied_workload(name)?;
+        self.workloads.logs(name, after, lines).map_err(unavailable)
+    }
 }
 
 #[cfg(test)]
@@ -584,6 +683,43 @@ pub(crate) mod tests {
             host.reboot(Some(&reboot), "t").unwrap_err().kind,
             ErrorKind::Precondition
         );
+    }
+
+    #[test]
+    fn workloads_are_restarted_only_with_a_signature_for_that() {
+        let pki = pki();
+        let host = fake(&pki);
+        let cfg = Config::from_yaml(&format!(
+            "version: v1alpha1\nworkloads: [ {{ name: web, image: \"ghcr.io/a/b:1@sha256:{:064}\" }} ]\n",
+            1
+        ))
+        .unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        assert!(host.workloads().unwrap().workloads.is_empty());
+        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
+        let state = |h: &Local| h.workloads().unwrap().workloads[0].status.state;
+        assert_eq!(state(&host), workloads::State::Running);
+
+        let boot = host.workloads().unwrap().boot_id;
+        let stop = approve_digest(&pki, &workload_digest("stop", "web", &boot));
+        for (name, action, approval, kind) in [
+            ("web", Action::Stop, None, ErrorKind::Precondition),
+            ("web", Action::Restart, Some(&stop), ErrorKind::Precondition),
+            ("other", Action::Stop, Some(&stop), ErrorKind::Invalid),
+        ] {
+            let err = host
+                .act_on_workload(name, action, approval, "t")
+                .unwrap_err();
+            assert_eq!(err.kind, kind, "{name} {action:?}: {err}");
+        }
+        assert_eq!(state(&host), workloads::State::Running);
+        host.act_on_workload("web", Action::Stop, Some(&stop), "t")
+            .unwrap();
+        assert_eq!(state(&host), workloads::State::Stopped);
+
+        let lines = host.workload_logs("web", None, 1).unwrap();
+        assert_eq!(lines[0].message, "web line 1");
+        assert!(host.workload_logs("--file=/x", None, 1).is_err());
     }
 
     #[test]

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
-    ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
-    PoolsRequest, SystemRequest, VersionRequest,
+    ActOnWorkloadRequest, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest,
+    LocateRequest, PlanRequest, PoolsRequest, SystemRequest, VersionRequest, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -49,7 +50,11 @@ fn inventory() -> Arc<FakeInventory> {
 /// these tests cover the privilege split too.
 fn host(dir: &std::path::Path, ca_pem: &str) -> Arc<dyn Host> {
     let approvals = Verifier::new(ca_pem.as_bytes(), "test-host").unwrap();
-    let local = Arc::new(Local::new(inventory(), Arc::new(FakeZfs::new()), approvals));
+    let local = Arc::new(
+        Local::new(inventory(), Arc::new(FakeZfs::new()), approvals)
+            .with_system(Arc::new(tarn_plan::FakeSystem::new("test-host")))
+            .with_workloads(Arc::new(tarn_host::workloads::FakeWorkloads::default())),
+    );
     #[cfg(unix)]
     {
         let path = dir.join("helper.sock");
@@ -627,4 +632,77 @@ async fn metrics_certificates_cannot_use_the_api() {
     .unwrap();
     let err = c.version(VersionRequest {}).await.unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "{err}");
+}
+
+#[tokio::test]
+async fn workloads_are_listed_stopped_and_read() {
+    let s = start().await;
+    let mut c = client(&s).await;
+    let yaml = format!(
+        "version: v1alpha1\nworkloads: [ {{ name: web, image: \"ghcr.io/a/b:1@sha256:{:064}\" }} ]\n",
+        1
+    );
+    let plan = c
+        .plan(PlanRequest {
+            config_yaml: yaml.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+    c.apply(ApplyRequest {
+        config_yaml: yaml,
+        approval: Some(approve(&s.pki.client.key, &plan.digest(), "test-host")),
+    })
+    .await
+    .unwrap();
+
+    let boot_id = c
+        .workloads(WorkloadsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .boot_id;
+    let digest = approval::workload_digest("stop", "web", &boot_id);
+    let mut stop = ActOnWorkloadRequest {
+        name: "web".into(),
+        action: WorkloadAction::Stop.into(),
+        approval: None,
+    };
+    let err = c.act_on_workload(stop.clone()).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    stop.approval = Some(approve(&s.pki.client.key, &digest, "test-host"));
+    c.act_on_workload(stop).await.unwrap();
+    let w = c
+        .workloads(WorkloadsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .workloads;
+    assert_eq!(
+        (&w[0].name[..], &w[0].image[..], &w[0].state[..]),
+        ("web", "ghcr.io/a/b:1", "stopped")
+    );
+
+    // Following shows each line once, the new ones as they come.
+    let mut logs = c
+        .workload_logs(WorkloadLogsRequest {
+            name: "web".into(),
+            lines: 1,
+            follow: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut next = async || logs.message().await.unwrap().unwrap().message;
+    assert_eq!(next().await, "web line 1");
+    let digest = approval::workload_digest("start", "web", &boot_id);
+    c.act_on_workload(ActOnWorkloadRequest {
+        name: "web".into(),
+        action: WorkloadAction::Start.into(),
+        approval: Some(approve(&s.pki.client.key, &digest, "test-host")),
+    })
+    .await
+    .unwrap();
+    assert_eq!(next().await, "web line 2");
 }

@@ -45,7 +45,7 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-fn dash(s: &str) -> String {
+pub fn dash(s: &str) -> String {
     if s.is_empty() { "-".into() } else { s.into() }
 }
 

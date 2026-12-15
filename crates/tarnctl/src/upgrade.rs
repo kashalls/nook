@@ -17,7 +17,7 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const REBOOT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(3);
 
-fn signed(ctx: &Context, host: &str, digest: String) -> anyhow::Result<v1alpha1::Approval> {
+pub fn signed(ctx: &Context, host: &str, digest: String) -> anyhow::Result<v1alpha1::Approval> {
     let key =
         fs::read_to_string(&ctx.key).with_context(|| format!("read {}", ctx.key.display()))?;
     let not_after = approval::deadline(approval::LIFETIME);

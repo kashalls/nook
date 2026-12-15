@@ -3,6 +3,8 @@
 pub mod console;
 pub mod events;
 pub mod health;
+#[cfg(unix)]
+mod images;
 pub mod logship;
 pub mod service;
 pub mod store;

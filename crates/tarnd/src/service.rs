@@ -1,18 +1,21 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tarn_api::events::event;
 use tarn_api::pki::Role;
 use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
-    ApplyRequest, ApplyResponse, DisksRequest, DisksResponse, Event, EventsRequest,
-    GetConfigRequest, GetConfigResponse, LocateRequest, LocateResponse, PlanRequest, PlanResponse,
-    PoolsRequest, PoolsResponse, RebootRequest, RebootResponse, Severity, SystemRequest,
-    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse,
-    VersionRequest, VersionResponse,
+    ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, DisksRequest,
+    DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
+    LocateResponse, LogLine, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest,
+    RebootResponse, Severity, SystemRequest, SystemResponse, UpdatesRequest, UpdatesResponse,
+    UpgradeRequest, UpgradeResponse, VersionRequest, VersionResponse, Workload, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
 };
 use tarn_config::Config;
-use tarn_host::{ErrorKind, Host, HostError};
+use tarn_host::workloads::{MAX_LINES, State};
+use tarn_host::{Action, ErrorKind, Host, HostError};
 use tarn_plan::Plan;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_stream::wrappers::ReceiverStream;
@@ -20,6 +23,9 @@ use tonic::{Request, Response, Status};
 
 use crate::events::Hub;
 use crate::store::Store;
+
+/// How often a client following a workload's log gets what is new.
+const LOG_CHECK: Duration = Duration::from_secs(1);
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = match option_env!("TARN_COMMIT") {
@@ -108,6 +114,14 @@ fn parse(yaml: &str) -> Result<Config, Status> {
     Config::from_yaml(yaml).map_err(|e| Status::invalid_argument(e.to_string()))
 }
 
+#[cfg(unix)]
+use crate::images::pin as pin_images;
+
+#[cfg(not(unix))]
+fn pin_images(_: &mut Config) -> Vec<String> {
+    Vec::new()
+}
+
 fn plan_json(p: &Plan) -> String {
     serde_json::to_string(p).expect("plan always serializes")
 }
@@ -115,6 +129,7 @@ fn plan_json(p: &Plan) -> String {
 #[tonic::async_trait]
 impl tarn_api::Tarn for Service {
     type EventsStream = ReceiverStream<Result<Event, Status>>;
+    type WorkloadLogsStream = ReceiverStream<Result<LogLine, Status>>;
 
     async fn events(
         &self,
@@ -226,8 +241,15 @@ impl tarn_api::Tarn for Service {
     async fn plan(&self, req: Request<PlanRequest>) -> Result<Response<PlanResponse>, Status> {
         allow(&req, Role::Read)?;
         let who = caller(&req);
-        let cfg = parse(&req.get_ref().config_yaml)?;
-        let plan = self.blocking(move |h| h.plan(&cfg)).await?;
+        let mut cfg = parse(&req.get_ref().config_yaml)?;
+        let plan = self
+            .blocking(move |h| {
+                let problems = pin_images(&mut cfg);
+                let mut plan = h.plan(&cfg)?;
+                plan.warnings.extend(problems);
+                Ok(plan)
+            })
+            .await?;
         tracing::info!(
             caller = %who,
             plan = %plan.hash,
@@ -246,9 +268,12 @@ impl tarn_api::Tarn for Service {
         let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
         let cfg = parse(&req.into_inner().config_yaml)?;
 
-        let (c, w) = (cfg.clone(), who.clone());
+        let (mut c, w) = (cfg.clone(), who.clone());
         let result = self
-            .blocking(move |h| h.apply(&c, approval.as_ref(), &w))
+            .blocking(move |h| {
+                pin_images(&mut c);
+                h.apply(&c, approval.as_ref(), &w)
+            })
             .await;
         let applied = match result {
             Ok(a) => a,
@@ -369,5 +394,126 @@ impl tarn_api::Tarn for Service {
             format!("reboot requested by {who}"),
         ));
         Ok(Response::new(RebootResponse {}))
+    }
+
+    async fn workloads(
+        &self,
+        req: Request<WorkloadsRequest>,
+    ) -> Result<Response<WorkloadsResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let list = self.blocking(|h| h.workloads()).await?;
+        let workloads = list
+            .workloads
+            .into_iter()
+            .map(|w| Workload {
+                name: w.name,
+                image: w.image,
+                digest: w.digest,
+                state: match w.status.state {
+                    State::Downloading => "downloading",
+                    State::Packing => "packing",
+                    State::Mounting => "mounting",
+                    State::Running => "running",
+                    State::Retrying => "retrying",
+                    State::Stopping => "stopping",
+                    State::Stopped => "stopped",
+                    State::Failed => "failed",
+                }
+                .into(),
+                since: w.status.since.unwrap_or_default(),
+                restarts: w.status.restarts,
+            })
+            .collect();
+        Ok(Response::new(WorkloadsResponse {
+            workloads,
+            boot_id: list.boot_id,
+        }))
+    }
+
+    async fn act_on_workload(
+        &self,
+        req: Request<ActOnWorkloadRequest>,
+    ) -> Result<Response<ActOnWorkloadResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let action = match req.get_ref().action() {
+            WorkloadAction::Start => Action::Start,
+            WorkloadAction::Stop => Action::Stop,
+            WorkloadAction::Restart => Action::Restart,
+            WorkloadAction::Unspecified => {
+                return Err(Status::invalid_argument("no action was given"));
+            }
+        };
+        let name = req.into_inner().name;
+        let (n, w) = (name.clone(), who.clone());
+        self.blocking(move |h| h.act_on_workload(&n, action, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Info,
+            "workload.action",
+            &name,
+            format!("{} of workload {name} asked for by {who}", action.verb()),
+        ));
+        Ok(Response::new(ActOnWorkloadResponse {}))
+    }
+
+    async fn workload_logs(
+        &self,
+        req: Request<WorkloadLogsRequest>,
+    ) -> Result<Response<Self::WorkloadLogsStream>, Status> {
+        allow(&req, Role::Read)?;
+        let WorkloadLogsRequest {
+            name,
+            lines,
+            follow,
+        } = req.into_inner();
+        let lines = match lines {
+            0 => 100,
+            n => n.min(MAX_LINES),
+        };
+        let n = name.clone();
+        let mut batch = self
+            .blocking(move |h| h.workload_logs(&n, None, lines))
+            .await?;
+        let host = self.host.clone();
+        let (tx, out) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut last = None;
+            loop {
+                for l in std::mem::take(&mut batch) {
+                    last = Some(l.cursor);
+                    let line = LogLine {
+                        time: l.time,
+                        message: l.message,
+                    };
+                    if tx.send(Ok(line)).await.is_err() {
+                        return;
+                    }
+                }
+                if !follow {
+                    return;
+                }
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    () = tokio::time::sleep(LOG_CHECK) => {}
+                }
+                let (host, name, after) = (host.clone(), name.clone(), last.clone());
+                let next = tokio::task::spawn_blocking(move || {
+                    // Without a line to go on from, anything there is new.
+                    host.workload_logs(&name, after.as_deref(), MAX_LINES)
+                })
+                .await;
+                batch = match next {
+                    Ok(Ok(b)) => b,
+                    Ok(Err(e)) => {
+                        let _ = tx.send(Err(status(e))).await;
+                        return;
+                    }
+                    Err(_) => return,
+                };
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(out)))
     }
 }
