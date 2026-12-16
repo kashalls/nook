@@ -300,6 +300,7 @@ jobs:
           $tarnctl plan -f workload.yaml | grep 'No changes'
           test "$(sudo zfs list -H -o name -t snapshot tarnci/media | wc -l)" = 1
           sudo zfs list -H -o name -t snapshot tarnci/media | grep '@tarn-update-pause-'
+          $tarnctl snapshots tarnci/media | grep -E '^tarnci/media@tarn-update-pause-.* update of pause$'
           # Undo the update, with what was written and snapshotted since.
           echo new | sudo tee /tarnci/media/data
           sudo zfs snapshot tarnci/media@later
@@ -327,6 +328,32 @@ jobs:
           sudo test ! -e /var/lib/tarn-fetch/pause.next
           test "$(systemctl show -P MemoryMax tarn-workload@pause.service)" = infinity
           findmnt -n /tarnci/media
+      - name: Take snapshots by policy
+        run: |
+          set -x
+          tarnctl=target/debug/tarnctl
+          cp import.yaml policy.yaml
+          cat >> policy.yaml <<EOF
+            snapshotPolicies:
+              - { name: media, datasets: [tarnci/media, tarnci/gone], keep: { hourly: 1 } }
+          EOF
+          $tarnctl apply -f policy.yaml
+          # The helper looks every minute, and tarnd at the helper every 10 seconds.
+          for _ in $(seq 90); do
+            if $tarnctl events | grep 'snapshot policies are failing'; then break; fi
+            sleep 1
+          done
+          $tarnctl events | tee events
+          test "$(grep -c 'INFO .* the snapshot policies took 1 and deleted 0 snapshot(s)' events)" = 1
+          test "$(grep -c 'WARNING .* policies are failing: dataset tarnci/gone does not exist' events)" = 1
+          $tarnctl snapshots | tee snapshots
+          grep -E '^tarnci/media@tarn-hourly-.* hourly policy$' snapshots
+          test "$($tarnctl snapshots tarnci)" = 'no snapshots'
+          if $tarnctl snapshots tarnci/gone; then exit 1; fi
+          if $tarnctl snapshots -- -r; then exit 1; fi
+          curl -sS --cacert pki/ca.pem --cert pki/client.pem --key pki/client-key.pem https://127.0.0.1:9273/metrics >metrics
+          grep -x 'tarn_snapshot_policy_failures 1' metrics
+          $tarnctl apply -f import.yaml
       - name: The tarn user can't change anything without a signature
         run: |
           out=$(sudo -u tarn env GUID="$GUID" python3 - <<'EOF'

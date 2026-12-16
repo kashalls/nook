@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use tarn_config::Config;
 use tarn_pki::approval::Approval;
 use tarn_plan::Plan;
+use tarn_zfs::Snapshot;
 
+use crate::snapshots::Report;
 use crate::{
     Action, Applied, BayInfo, DiskInfo, ErrorKind, Host, HostError, LogLine, PasswordList,
     PoolsInfo, Updates, WorkloadList,
@@ -33,6 +35,10 @@ enum Request {
         on: bool,
     },
     Pools {},
+    Snapshots {
+        dataset: Option<String>,
+    },
+    SnapshotReport {},
     Plan {
         config: Config,
     },
@@ -108,6 +114,8 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
         Request::EmptyBays {} => reply(host.empty_bays()),
         Request::Locate { disk, on } => reply(host.locate(&disk, on)),
         Request::Pools {} => reply(host.pools()),
+        Request::Snapshots { dataset } => reply(host.snapshots(dataset.as_deref())),
+        Request::SnapshotReport {} => reply(host.snapshot_report()),
         Request::Plan { config } => reply(validated(config).and_then(|c| host.plan(&c))),
         Request::Apply {
             config,
@@ -231,6 +239,16 @@ impl Host for Remote {
 
     fn pools(&self) -> Result<PoolsInfo, HostError> {
         self.call(&Request::Pools {})
+    }
+
+    fn snapshots(&self, dataset: Option<&str>) -> Result<Vec<Snapshot>, HostError> {
+        self.call(&Request::Snapshots {
+            dataset: dataset.map(Into::into),
+        })
+    }
+
+    fn snapshot_report(&self) -> Result<Report, HostError> {
+        self.call(&Request::SnapshotReport {})
     }
 
     fn plan(&self, cfg: &Config) -> Result<Plan, HostError> {
@@ -400,6 +418,13 @@ mod tests {
             .unwrap();
         assert_eq!((done.steps_run, &done.plan), (1, &plan));
         assert_eq!(remote.pools().unwrap().pools[0].name, "tank");
+        assert!(remote.snapshots(None).unwrap().is_empty());
+        assert!(remote.snapshots(Some("tank")).unwrap().is_empty());
+        for bad in ["-r", "tank/gone", "tank@x", ""] {
+            let err = remote.snapshots(Some(bad)).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Invalid, "{bad}: {err}");
+        }
+        assert_eq!(remote.snapshot_report().unwrap(), Report::default());
         assert!(remote.metrics().unwrap().contains("tarn_pool_info"));
     }
 

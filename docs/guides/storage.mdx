@@ -161,9 +161,31 @@ Each kind is taken once a period, in UTC, and named `<dataset>@tarn-<kind>-<time
 - Snapshots are per dataset, not recursive.
 - Keeping fewer of a kind destroys the oldest, so it needs approval.
 - A kind you leave out, or a dataset you drop from every policy, stops being snapshotted. The snapshots it has stay.
-- `tarnctl` can't list snapshots yet.
+- If taking or deleting one fails, it is tried again every minute. An [event](/guides/monitoring#dashboard-and-events) and an [alert](/reference/metrics#alert-rules) say so.
 
 Workloads can also take a [snapshot before each update](/guides/workloads#snapshot-before-an-update).
+
+### List snapshots
+
+```sh
+tarnctl snapshots              # every imported pool's
+tarnctl snapshots tank/apps    # this dataset's own, not its children's
+```
+
+```text
+NAME                                             CREATED               USED       REFERENCED  MADE BY
+tank/apps@before-move                            2026-12-01 18:20:11Z  1.2 GiB    40.1 GiB    -
+tank/apps@tarn-daily-20261213T000012Z            2026-12-13 00:00:12Z  310.0 MiB  41.0 GiB    daily policy
+tank/apps@tarn-update-jellyfin-20261213T043107Z  2026-12-13 04:31:07Z  0 B        41.2 GiB    update of jellyfin
+```
+
+They are sorted by dataset, then oldest first.
+
+- **USED** is what deleting only that snapshot would free. Space it shares with another snapshot isn't counted in either, so deleting both can free more than the two numbers add up to.
+- **REFERENCED** is how much data the snapshot gives access to.
+- **MADE BY** comes from the name: a policy, or a workload's update. Anything else shows `-`.
+
+With tens of thousands of snapshots, listing them all can take longer than the minute a ZFS query may run. Name a dataset then.
 
 ## Scrubs
 

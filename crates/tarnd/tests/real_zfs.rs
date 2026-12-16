@@ -428,3 +428,45 @@ fn expands_a_mirror_and_a_raidz_pool() {
         assert!(again.steps.is_empty(), "{:?}", again.steps);
     }
 }
+
+#[test]
+fn lists_snapshots_with_their_sizes() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("tarnsnap{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    zpool(&["create", &pool, h.vdev(0).to_str().unwrap()]);
+    let (a, b) = (format!("{pool}/a"), format!("{pool}/a/b"));
+    h.zfs.create_dataset(&b, &Default::default()).unwrap();
+
+    // 1 MiB that only the first snapshot of `a` holds, and names against their age.
+    let mut data = vec![0; 1 << 20];
+    let mut random = std::fs::File::open("/dev/urandom").unwrap();
+    std::io::Read::read_exact(&mut random, &mut data).unwrap();
+    let file = format!("/{a}/data");
+    std::fs::write(&file, &data).unwrap();
+    h.zfs.snapshot(&format!("{b}@x")).unwrap();
+    h.zfs.snapshot(&format!("{a}@z")).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    h.zfs.snapshot(&format!("{a}@y")).unwrap();
+
+    let names = |all: &[tarn_zfs::Snapshot]| -> Vec<String> {
+        all.iter()
+            .filter_map(|s| s.name.strip_prefix(&format!("{pool}/")))
+            .map(String::from)
+            .collect()
+    };
+    let own = h.zfs.snapshots(&a).unwrap();
+    assert_eq!(names(&own), ["a@z", "a@y"]);
+    assert!(own[0].used >= 1 << 20, "{own:?}");
+    assert!(own[0].referenced >= own[0].used, "{own:?}");
+    assert!(own[1].referenced < 1 << 20, "{own:?}");
+    assert!(own[0].created > 1_700_000_000, "{own:?}");
+    let all = h.zfs.all_snapshots().unwrap();
+    assert_eq!(names(&all), ["a@z", "a@y", "a/b@x"]);
+
+    let gone = h.zfs.snapshots(&format!("{pool}/gone")).unwrap_err();
+    assert!(matches!(gone, tarn_zfs::Error::NotFound(_)), "{gone}");
+}

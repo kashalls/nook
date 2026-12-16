@@ -85,6 +85,14 @@ groups:
         annotations:
           summary: "Pool {{ $labels.pool }} on {{ $labels.instance }} is over 90% full"
 
+      - alert: TarnSnapshotsFailing
+        expr: tarn_snapshot_policy_failures > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} can't follow its snapshot policies for {{ $value }} dataset(s); tarnctl events says why"
+
       - alert: TarnDiskSmartFailing
         expr: tarn_disk_smart_passed == 0
         labels:

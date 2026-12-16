@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use image::{Digest, ImageError, PublicKey, Reference};
-pub use validate::{ValidationError, valid_account_name, valid_label, validate};
+pub use validate::{
+    ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,
+};
 pub use workload::{
     Account, Binding, Capability, Deployment, FileOwner, ID_BASE, NEXT, PASSWORD_FILE, Password,
     Passwords, Port, Previous, Protocol, SHARES_FILE, Share, WantedImage, Workload,

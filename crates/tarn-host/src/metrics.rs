@@ -16,6 +16,9 @@ fn esc(v: &str) -> String {
 }
 
 fn labels(pairs: &[(&str, &str)]) -> String {
+    if pairs.is_empty() {
+        return String::new();
+    }
     let inner: Vec<String> = pairs
         .iter()
         .map(|(k, v)| format!("{k}=\"{}\"", esc(v)))
@@ -53,6 +56,7 @@ pub fn render(
     zfs: &dyn Zfs,
     smart: &BTreeMap<String, Reading>,
     workloads: Option<&[WorkloadInfo]>,
+    snapshots_failing: usize,
     version: &str,
 ) -> String {
     let mut o = Out(String::new());
@@ -404,6 +408,12 @@ pub fn render(
     }
 
     o.help(
+        "tarn_snapshot_policy_failures",
+        "Datasets whose snapshots the policies can't take or delete.",
+    );
+    o.sample("tarn_snapshot_policy_failures", &[], snapshots_failing);
+
+    o.help(
         "tarn_collector_error",
         "1 if collecting from this source failed on this scrape.",
     );
@@ -438,7 +448,7 @@ mod tests {
         })
         .unwrap();
         zfs.set_health("tank", "DEGRADED");
-        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), 0, "0.1.0");
         for line in [
             "tarn_pool_healthy{pool=\"tank\"} 0",
             "tarn_pool_spares_available{pool=\"tank\"} 1",
@@ -481,7 +491,7 @@ mod tests {
         };
         zfs.set_scan("tank", Some(scan("SCRUB", "FINISHED", 1_800_000_000, 400)));
         zfs.set_scan("busy", Some(scan("RESILVER", "SCANNING", 0, 100)));
-        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&[]), 0, "0.1.0");
         for line in [
             "tarn_pool_last_scrub_end_timestamp_seconds{pool=\"tank\"} 1800000000",
             "tarn_pool_scrub_in_progress{pool=\"tank\"} 0",
@@ -534,7 +544,7 @@ mod tests {
                 },
             ),
         ]);
-        let m = render(&inv, &zfs, &smart, Some(&[]), "0.1.0");
+        let m = render(&inv, &zfs, &smart, Some(&[]), 0, "0.1.0");
         for line in [
             "tarn_disk_smart_available{disk=\"sda\"} 1",
             "tarn_disk_smart_available{disk=\"sdc\"} 0",
@@ -567,18 +577,19 @@ mod tests {
             workload("web", State::Running, 0),
             workload("files", State::Retrying, 3),
         ];
-        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&all), "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), Some(&all), 2, "0.1.0");
         for line in [
             "tarn_workload_info{workload=\"files\",image=\"ghcr.io/a/b:1\",digest=\"sha256:1\",state=\"retrying\"} 1",
             "tarn_workload_running{workload=\"web\"} 1",
             "tarn_workload_running{workload=\"files\"} 0",
             "tarn_workload_restarts{workload=\"files\"} 3",
             "tarn_workload_memory_bytes{workload=\"web\"} 4096",
+            "tarn_snapshot_policy_failures 2",
             "tarn_collector_error{source=\"workloads\"} 0",
         ] {
             assert!(m.contains(line), "missing {line}\n{m}");
         }
-        let m = render(&inv, &zfs, &BTreeMap::new(), None, "0.1.0");
+        let m = render(&inv, &zfs, &BTreeMap::new(), None, 0, "0.1.0");
         assert!(m.contains("tarn_collector_error{source=\"workloads\"} 1"));
     }
 }

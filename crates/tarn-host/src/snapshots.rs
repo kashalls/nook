@@ -4,26 +4,54 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use tarn_config::Keep;
 use tarn_plan::time::{DAY, civil, stamp};
-use tarn_plan::{LocalSystem, System};
 use tarn_zfs::Zfs;
 
-/// What a run did, for logs and tests.
+/// What a run did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub taken: Vec<String>,
     pub destroyed: Vec<String>,
+    /// The first error of each dataset that had one.
+    pub failed: BTreeMap<String, String>,
 }
 
-/// Follow the policies the last apply wrote to /etc.
-pub fn run_configured(zfs: &dyn Zfs, now: u64) -> Outcome {
-    match LocalSystem::new("/").snapshot_retention() {
-        Ok(keep) => run(zfs, &keep, now),
-        Err(e) => {
-            tracing::warn!("snapshots: read the policies: {e}");
-            Outcome::default()
+impl Outcome {
+    pub(crate) fn fail(&mut self, dataset: &str, e: impl std::fmt::Display) {
+        let error = e.to_string();
+        tracing::warn!("snapshots: {dataset}: {error}");
+        // zfs can follow its error with its whole usage.
+        let first = error.lines().next().unwrap_or_default();
+        self.failed
+            .entry(dataset.into())
+            .or_insert_with(|| first.into());
+    }
+}
+
+/// What a run's failures are kept under if it couldn't get to any dataset.
+pub(crate) const ALL: &str = "*";
+
+/// What the policies did lately, for events and metrics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// The latest run that took or destroyed any, in Unix seconds.
+    pub at: u64,
+    pub taken: usize,
+    pub destroyed: usize,
+    /// What the latest run of all couldn't do: an error for each dataset.
+    pub failing: BTreeMap<String, String>,
+}
+
+impl Report {
+    pub(crate) fn record(&mut self, run: Outcome, now: u64) {
+        if !(run.taken.is_empty() && run.destroyed.is_empty()) {
+            self.at = now;
+            self.taken = run.taken.len();
+            self.destroyed = run.destroyed.len();
         }
+        self.failing = run.failed;
     }
 }
 
@@ -41,7 +69,7 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
             .map(|p| p.name)
             .collect(),
         Err(e) => {
-            tracing::warn!("snapshots: list pools: {e}");
+            out.fail(ALL, e);
             return out;
         }
     };
@@ -53,7 +81,7 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
         let snaps = match zfs.snapshots(dataset) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("snapshots: list {dataset}: {e}");
+                out.fail(dataset, e);
                 continue;
             }
         };
@@ -80,7 +108,7 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
                         ours.push(name.clone());
                         out.taken.push(name);
                     }
-                    Err(e) => tracing::warn!("snapshots: take {name}: {e}"),
+                    Err(e) => out.fail(dataset, e),
                 }
             }
             let excess = ours.len().saturating_sub(count as usize);
@@ -90,7 +118,7 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
                         tracing::info!("snapshots: destroyed {name}");
                         out.destroyed.push(name);
                     }
-                    Err(e) => tracing::warn!("snapshots: destroy {name}: {e}"),
+                    Err(e) => out.fail(dataset, e),
                 }
             }
         }
@@ -203,9 +231,35 @@ mod tests {
             ("tank/gone".to_string(), keep(1, 0)),
             ("tank/db".to_string(), keep(1, 0)),
         ]);
+        let out = run(&z, &r, NOW);
+        assert_eq!(out.taken, ["tank/db@tarn-hourly-20261213T053015Z"]);
         assert_eq!(
-            run(&z, &r, NOW).taken,
-            ["tank/db@tarn-hourly-20261213T053015Z"]
+            out.failed,
+            BTreeMap::from([(
+                "tank/gone".to_string(),
+                "dataset tank/gone does not exist".to_string()
+            )]),
+            "a read-only pool is no failure"
         );
+    }
+
+    #[test]
+    fn the_report_keeps_the_last_change_and_only_current_failures() {
+        let z = host();
+        let r = BTreeMap::from([("tank/apps".to_string(), keep(1, 0))]);
+        let mut report = Report::default();
+        z.fail_next("snapshot");
+        report.record(run(&z, &r, NOW), NOW);
+        assert_eq!((report.at, report.taken), (0, 0));
+        assert_eq!(report.failing.len(), 1);
+        report.record(run(&z, &r, NOW + 60), NOW + 60);
+        let took = Report {
+            at: NOW + 60,
+            taken: 1,
+            ..Report::default()
+        };
+        assert_eq!(report, took);
+        report.record(Outcome::default(), NOW + 120);
+        assert_eq!(report, took);
     }
 }

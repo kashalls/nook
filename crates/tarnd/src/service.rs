@@ -10,10 +10,10 @@ use tarn_api::v1alpha1::{
     DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
     LocateResponse, LogLine, PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest,
     PoolsResponse, RebootRequest, RebootResponse, RollBackRequest, RollBackResponse,
-    SetPasswordRequest, SetPasswordResponse, Severity, SystemRequest, SystemResponse,
-    UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User, UsersRequest,
-    UsersResponse, VersionRequest, VersionResponse, WorkloadAction, WorkloadLogsRequest,
-    WorkloadsRequest, WorkloadsResponse,
+    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotsRequest, SystemRequest,
+    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
+    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
 };
 use tarn_config::Config;
 use tarn_host::workloads::MAX_LINES;
@@ -144,6 +144,7 @@ fn plan_json(p: &Plan) -> String {
 #[tonic::async_trait]
 impl tarn_api::Tarn for Service {
     type EventsStream = ReceiverStream<Result<Event, Status>>;
+    type SnapshotsStream = tokio_stream::Iter<std::vec::IntoIter<Result<Snapshot, Status>>>;
     type WorkloadLogsStream = ReceiverStream<Result<LogLine, Status>>;
 
     async fn events(
@@ -249,6 +250,19 @@ impl tarn_api::Tarn for Service {
             pools: p.pools.iter().map(tarn_api::pool).collect(),
             importable: p.importable.iter().map(tarn_api::importable).collect(),
         }))
+    }
+
+    async fn snapshots(
+        &self,
+        req: Request<SnapshotsRequest>,
+    ) -> Result<Response<Self::SnapshotsStream>, Status> {
+        allow(&req, Role::Read)?;
+        let dataset = Some(req.into_inner().dataset).filter(|d| !d.is_empty());
+        let all = self
+            .blocking(move |h| h.snapshots(dataset.as_deref()))
+            .await?;
+        let all: Vec<_> = all.into_iter().map(|s| Ok(tarn_api::snapshot(s))).collect();
+        Ok(Response::new(tokio_stream::iter(all)))
     }
 
     async fn plan(&self, req: Request<PlanRequest>) -> Result<Response<PlanResponse>, Status> {
