@@ -61,7 +61,7 @@ storage:
 
 - **Owner.** `owner` sets the uid, gid and, if `mode` is given, the permission bits of the dataset's top directory. Nothing below it changes, so files already there keep their owners.
 - **Removal.** Datasets are never destroyed. One you take out of the config is reported and left alone.
-- **Properties.** Encryption and volume properties aren't supported yet.
+- **Properties.** Volume properties aren't supported yet, and Nook can't create [encrypted datasets](#encrypted-datasets).
 
 ## Adopt a pool from another system
 
@@ -91,7 +91,7 @@ Nook mounts datasets only under `/<pool>`, also when it boots. The disks of a sy
 | The plan says | What to do |
 | --- | --- |
 | `it mounts at /srv/media` | To use the dataset, give it a place under the pool: `properties: { mountpoint: /tank/media }` |
-| `its key isn't loaded` | Nothing yet. Nook can't unlock encrypted datasets, so copy their files to an unencrypted one on the old system |
+| `its key isn't loaded` | [Unlock it](#encrypted-datasets) |
 | `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Nook release that has it too |
 
 Volumes, such as the disks of virtual machines, stay on the pool, but Nook can't share them yet.
@@ -109,6 +109,21 @@ Nook can't tell whether the other system is still running. If both write to the 
 </Warning>
 
 What the old system wrote in its last seconds, without syncing it, can be missing. If the pool's `multihost` property is on, Nook can't import it.
+
+## Encrypted datasets
+
+Nook can use datasets that another system encrypted with ZFS. They're locked after every boot, until you give the host their key:
+
+```sh
+nookctl unlock tank/private                        # asks for the passphrase
+nookctl unlock tank/private --key-file private.key # or a key in hex or raw
+```
+
+The host has the key only in memory, so a stolen machine or disk is no use without it. What else the key unlocks, such as the datasets below, is mounted too, and workloads that were waiting for it start by themselves within seconds.
+
+- **Until then,** workloads that use the dataset don't start and it isn't shared over NFS. `nookctl plan` lists it as not mounted. An update isn't rolled back because of it.
+- **After an update,** unlock it again: the host rebooted.
+- **Creating them** isn't possible yet. Names, sizes and snapshots of encrypted datasets aren't secret, and neither is anything outside them.
 
 ## Add disks to a pool
 

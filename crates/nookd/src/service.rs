@@ -11,10 +11,10 @@ use nook_api::v1alpha1::{
     LocateResponse, LogCertificateRequestRequest, LogCertificateRequestResponse, LogLine,
     PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest, PoolsResponse, RebootRequest,
     RebootResponse, RollBackRequest, RollBackResponse, SetPasswordRequest, SetPasswordResponse,
-    Severity, Snapshot, SnapshotsRequest, SystemRequest, SystemResponse, UpdatesRequest,
-    UpdatesResponse, UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse,
-    VersionRequest, VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
-    WorkloadsResponse,
+    Severity, Snapshot, SnapshotsRequest, SystemRequest, SystemResponse, UnlockRequest,
+    UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
+    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
 };
 use nook_config::Config;
 use nook_host::workloads::MAX_LINES;
@@ -537,6 +537,26 @@ impl nook_api::Nook for Service {
             users,
             boot_id: passwords.boot_id,
         }))
+    }
+
+    async fn unlock(
+        &self,
+        req: Request<UnlockRequest>,
+    ) -> Result<Response<UnlockResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let UnlockRequest { dataset, key, .. } = req.into_inner();
+        let (d, w) = (dataset.clone(), who.clone());
+        self.blocking(move |h| h.unlock(&d, &key, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Info,
+            "dataset.unlocked",
+            &dataset,
+            format!("{dataset} unlocked by {who}"),
+        ));
+        Ok(Response::new(UnlockResponse {}))
     }
 
     async fn set_password(

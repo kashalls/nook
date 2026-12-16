@@ -1784,6 +1784,7 @@ dependencies = [
 name = "nook-host"
 version = "0.3.0-rc.4"
 dependencies = [
+ "hex",
  "nook-config",
  "nook-disks",
  "nook-pki",

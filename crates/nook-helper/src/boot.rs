@@ -161,7 +161,13 @@ mod tests {
     }
 
     impl Runner for Fake {
-        fn run(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
+        fn run_with(
+            &self,
+            program: &str,
+            args: &[String],
+            _: &[u8],
+            _: Duration,
+        ) -> io::Result<Output> {
             self.ran
                 .lock()
                 .unwrap()

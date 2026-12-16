@@ -618,7 +618,12 @@ impl<'a> Planner<'a> {
                 }
                 continue;
             }
-            if let Some(o) = &ds.owner {
+            // Nothing can be asked or changed about what's in it until it's unlocked.
+            let locked = obs.unmounted.get(pool).is_some_and(|left| {
+                left.iter()
+                    .any(|(name, why)| *name == ds.name && why == nook_zfs::LOCKED)
+            });
+            if let Some(o) = ds.owner.as_ref().filter(|_| !locked) {
                 let have = obs.owners.get(&ds.name).copied();
                 let same = have.is_some_and(|(u, g, m)| {
                     u == o.uid && g == o.gid && o.mode_bits().is_none_or(|want| want == m)

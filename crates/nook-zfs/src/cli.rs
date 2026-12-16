@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Snapshot, Zfs,
-    parse_importable, parse_scan, parse_status,
+    CreatePool, Error, Importable, LOCKED, Pool, PoolStatus, PropValue, Result, Scan, Snapshot,
+    Zfs, parse_importable, parse_scan, parse_status,
 };
 
 #[derive(Debug)]
@@ -19,22 +19,46 @@ pub struct Output {
 /// Runs external programs; swapped out in tests.
 pub trait Runner: Send + Sync {
     /// Run `program` and wait at most `timeout`, failing with
-    /// [`io::ErrorKind::TimedOut`] after killing it.
-    fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output>;
+    /// [`io::ErrorKind::TimedOut`] after killing it. `input` is all it can read.
+    fn run_with(
+        &self,
+        program: &str,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+    ) -> io::Result<Output>;
+
+    fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
+        self.run_with(program, args, &[], timeout)
+    }
 }
 
 pub struct SystemRunner;
 
 impl Runner for SystemRunner {
-    fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
+    fn run_with(
+        &self,
+        program: &str,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+    ) -> io::Result<Output> {
         // The parsers match English output.
         let mut child = Command::new(program)
             .args(args)
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+            .stdin(if input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // One that ends without reading it says why itself.
+            let _ = stdin.write_all(input);
+        }
         let drain = |mut r: Box<dyn Read + Send>| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -128,13 +152,13 @@ impl<R: Runner> CliZfs<R> {
         self
     }
 
-    fn run(&self, program: &str, args: &[String], kind: Kind) -> Result<Output> {
+    fn run(&self, program: &str, args: &[String], input: &[u8], kind: Kind) -> Result<Output> {
         let timeout = match kind {
             Kind::Query => self.query_timeout,
             Kind::Change => self.change_timeout,
         };
         self.runner
-            .run(program, args, timeout)
+            .run_with(program, args, input, timeout)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::TimedOut => Error::Timeout {
                     cmd: format!("{program} {}", args.join(" ")),
@@ -146,8 +170,18 @@ impl<R: Runner> CliZfs<R> {
     }
 
     fn exec(&self, program: &str, args: Vec<String>, kind: Kind) -> Result<Output> {
+        self.exec_with(program, args, &[], kind)
+    }
+
+    fn exec_with(
+        &self,
+        program: &str,
+        args: Vec<String>,
+        input: &[u8],
+        kind: Kind,
+    ) -> Result<Output> {
         let cmd = format!("{program} {}", args.join(" "));
-        let out = self.run(program, &args, kind)?;
+        let out = self.run(program, &args, input, kind)?;
         if out.code != Some(0) {
             return Err(Error::Command {
                 cmd,
@@ -357,7 +391,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
     fn importable(&self) -> Result<Vec<Importable>> {
         let mut args = vec![s("import")];
         args.extend(self.search_args());
-        let out = self.run(&self.zpool, &args, Kind::Query)?;
+        let out = self.run(&self.zpool, &args, &[], Kind::Query)?;
         let text = format!("{}{}", out.stdout, out.stderr);
         if out.code != Some(0) {
             if text.contains("no pools available") {
@@ -396,7 +430,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
         let left_out = |f: Filesystem| {
             let why = match f.outside(pool) {
                 Some(why) => why,
-                None if f.locked => "its key isn't loaded".into(),
+                None if f.locked => LOCKED.into(),
                 None => return None,
             };
             f.wanted.then_some((f.name, why))
@@ -406,6 +440,12 @@ impl<R: Runner> Zfs for CliZfs<R> {
             .into_iter()
             .filter_map(left_out)
             .collect())
+    }
+
+    fn load_key(&self, dataset: &str, key: &[u8]) -> Result<()> {
+        // The key goes in on standard input, wherever the dataset says it is kept.
+        let args = ["load-key", "-L", "prompt", dataset].map(s).into();
+        self.exec_with(&self.zfs, args, key, Kind::Change).map(drop)
     }
 
     fn create_pool(&self, req: &CreatePool) -> Result<()> {
@@ -626,6 +666,7 @@ mod tests {
         replies: Mutex<Vec<(i32, &'static str, &'static str)>>,
         calls: Mutex<Vec<String>>,
         timeouts: Mutex<Vec<Duration>>,
+        inputs: Mutex<Vec<u8>>,
     }
 
     impl Script {
@@ -634,12 +675,20 @@ mod tests {
                 replies: Mutex::new(replies.into_iter().rev().collect()),
                 calls: Mutex::default(),
                 timeouts: Mutex::default(),
+                inputs: Mutex::default(),
             }
         }
     }
 
     impl Runner for &Script {
-        fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
+        fn run_with(
+            &self,
+            program: &str,
+            args: &[String],
+            input: &[u8],
+            timeout: Duration,
+        ) -> io::Result<Output> {
+            self.inputs.lock().unwrap().extend_from_slice(input);
             self.timeouts.lock().unwrap().push(timeout);
             self.calls
                 .lock()
@@ -874,6 +923,25 @@ errors: No known data errors
     }
 
     #[test]
+    fn a_key_is_never_an_argument() {
+        let script = Script::new(vec![(0, "", "")]);
+        CliZfs::new(&script).load_key("tank/a", b"secret").unwrap();
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            ["zfs load-key -L prompt tank/a"]
+        );
+        assert_eq!(*script.inputs.lock().unwrap(), b"secret");
+
+        let cat = |input: &[u8]| {
+            SystemRunner
+                .run_with("cat", &[], input, Duration::from_secs(10))
+                .unwrap()
+                .stdout
+        };
+        assert_eq!((cat(b"secret"), cat(b"")), ("secret".into(), String::new()));
+    }
+
+    #[test]
     fn properties_skip_unset_user_props() {
         let script = Script::new(vec![(
             0,
@@ -943,7 +1011,7 @@ errors: No known data errors
     fn timeouts_are_reported_with_the_command() {
         struct Hang;
         impl Runner for Hang {
-            fn run(&self, _: &str, _: &[String], _: Duration) -> io::Result<Output> {
+            fn run_with(&self, _: &str, _: &[String], _: &[u8], _: Duration) -> io::Result<Output> {
                 Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
             }
         }

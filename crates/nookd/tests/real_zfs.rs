@@ -574,6 +574,20 @@ fn adopts_a_pool_from_another_system() {
     let key = format!("keylocation=file://{}", path("key"));
     let encrypt = ["-o", "encryption=on", "-o", "keyformat=raw", "-o", &key];
     zfs(&[&["create", "-u"][..], &encrypt, &[&ds("secret")]].concat());
+    std::fs::write(path("words"), "correct horse").unwrap();
+    let key = format!("keylocation=file://{}", path("words"));
+    let encrypt = [
+        "-o",
+        "encryption=on",
+        "-o",
+        "keyformat=passphrase",
+        "-o",
+        &key,
+    ];
+    zfs(&[&["create", "-u"][..], &encrypt, &[&ds("diary")]].concat());
+    for key in ["key", "words"] {
+        std::fs::remove_file(path(key)).unwrap();
+    }
     zfs(&["create", "-V", "16M", &ds("vm")]);
     zfs(&["snapshot", &ds("media@auto-2026-12-15")]);
     zpool(&["export", &pool]);
@@ -608,10 +622,21 @@ fn adopts_a_pool_from_another_system() {
         format!("{} (it mounts at /)", ds("root")),
         format!("{} (it mounts at {elsewhere})", ds("vz")),
         format!("{} (its key isn't loaded)", ds("secret")),
+        format!("{} (its key isn't loaded)", ds("diary")),
     ] {
         assert!(left.contains(&why), "{why}: {left}");
     }
-    assert!(left.contains("3 dataset(s)"), "{left}");
+    assert!(left.contains("4 dataset(s)"), "{left}");
+
+    let wrong = h.zfs.load_key(&ds("diary"), b"wrong horse").unwrap_err();
+    assert!(wrong.to_string().contains("Incorrect key"), "{wrong}");
+    h.zfs.load_key(&ds("diary"), b"correct horse\n").unwrap();
+    h.zfs.load_key(&ds("secret"), &[7; 32]).unwrap();
+    h.zfs.mount(&pool).unwrap();
+    for name in ["diary", "secret"] {
+        let p = h.zfs.properties(&ds(name), &["mounted".into()]).unwrap();
+        assert_eq!(p["mounted"].value, "yes", "{name}");
+    }
 
     let moved = format!(
         "{{ name: {0}, properties: {{ mountpoint: /{0} }} }}",
