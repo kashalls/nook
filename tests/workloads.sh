@@ -195,6 +195,19 @@ wait_for "$work/pool/rw/ready" app
 [ "$(logs app | grep -c 'packing ghcr.io/test/app:1')" = 1 ] || fail "it was packed again"
 stop app
 
+echo "--- a command of the config's"
+cp -p "$etc/app.json" "$work/app.json"
+deploy app ghcr.io/test/app:1 "$d" '{
+  "user": "media", "command": ["sh", "-c"], "args": ["echo $0 >/data/command; while :; do sleep 1; done", "two words"],
+  "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" }, { "dataset": "tarnwl/ro", "path": "/media" } ]
+}'
+systemctl start tarn-workload@app.service
+wait_for "$work/pool/rw/command" app
+sleep 1
+[ "$(cat "$work/pool/rw/command")" = "two words" ] || fail "it ran something else"
+stop app
+mv "$work/app.json" "$etc/app.json"
+
 echo "--- a dataset that isn't mounted"
 zfs unmount tarnwl/ro
 rm "$work/pool/rw/ready"

@@ -178,6 +178,8 @@ Identity says who owns workloads' files. It doesn't create logins on the host.
 | `signedBy` | | The public key that must have [signed the image](/guides/workloads#signed-images) with `cosign`, in PEM |
 | `user` | | The user who owns its files. This or `users` is required with `bind`. |
 | `users` | `[]` | Users it may switch to. Not together with `user`. |
+| `command` | the image's | The program to run and its first arguments. The image's own arguments are then left out. |
+| `args` | the image's | Arguments for the program |
 | `env` | `{}` | Added to the image's environment |
 | `memory` | no limit | The most memory it may use, such as `2G`. At least `16M`. |
 | `bind` | `[]` | The datasets it can see |

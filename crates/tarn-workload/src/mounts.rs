@@ -15,7 +15,7 @@ use tarn_config::{
     Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, SHARES_FILE,
     WantedImage, Workload, WorkloadNetwork,
 };
-use tarn_oci::{Container, Mount, User};
+use tarn_oci::{Config, Container, Mount, User};
 
 use crate::accounts;
 use crate::image::{Packed, packed, read};
@@ -206,6 +206,17 @@ fn environment(image: &[String], config: &BTreeMap<String, String>) -> Vec<Strin
         .collect()
 }
 
+/// What the image runs, with the config's command and arguments instead of its own.
+fn set_command(image: &mut Config, workload: &Workload) {
+    if !workload.command.is_empty() {
+        image.entrypoint = Some(workload.command.clone());
+        image.cmd = None;
+    }
+    if !workload.args.is_empty() {
+        image.cmd = Some(workload.args.clone());
+    }
+}
+
 /// The workload's `shares` as Samba reads them. The config was checked for
 /// names and paths that would mean something else there.
 fn shares(workload: &Workload) -> String {
@@ -354,6 +365,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             read_only: true,
         });
     }
+    set_command(&mut image, &workload);
     image.env = environment(&image.env, &workload.env);
     let switching: &[_] = if users.is_empty() {
         &[]
@@ -534,6 +546,33 @@ mod tests {
             owner_map(1 << 30, &user, &owner),
             "X-mount.idmap=u:2000:1073742824:1 g:2000:1073742825:1 g:2100:1073743924:1"
         );
+    }
+
+    #[test]
+    fn the_config_can_replace_what_an_image_runs() {
+        let list = |s: &str| -> Vec<String> { s.split_whitespace().map(Into::into).collect() };
+        for (command, args, runs) in [
+            ("", "", "/init --default"),
+            ("", "--mine", "/init --mine"),
+            ("sh -c", "", "sh -c"),
+            ("sh -c", "true", "sh -c true"),
+        ] {
+            let mut image = Config {
+                entrypoint: Some(list("/init")),
+                cmd: Some(list("--default")),
+                ..Config::default()
+            };
+            let mut workload: Workload =
+                serde_json::from_str(r#"{ "name": "a", "image": "ghcr.io/a/b:1" }"#).unwrap();
+            workload.command = list(command);
+            workload.args = list(args);
+            set_command(&mut image, &workload);
+            let all = [image.entrypoint, image.cmd];
+            assert_eq!(
+                all.into_iter().flatten().flatten().collect::<Vec<_>>(),
+                list(runs)
+            );
+        }
     }
 
     #[test]

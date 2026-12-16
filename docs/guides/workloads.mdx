@@ -82,6 +82,16 @@ The signature must be by that key and for the exact digest in the plan, and the 
 
 Keyless signatures, which name an identity instead of a key, aren't supported yet.
 
+## Command
+
+An image says what it runs. `args` replaces its default arguments, and `command` the program itself, as in Kubernetes:
+
+```yaml
+    args: [--config, /config/app.yaml]
+```
+
+Any admin can read the config back, so don't put passwords in either, or in `env`.
+
 ## Memory
 
 `memory: 2G` is the most a workload may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit it can use whatever is free, but if the host runs out, containers are stopped before Tarn's own services.

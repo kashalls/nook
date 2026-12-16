@@ -28,6 +28,13 @@ pub struct Workload {
     /// under their own names and IDs, and they own their files as on the host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<String>,
+    /// Run instead of the image's entrypoint, whose default arguments then
+    /// don't apply either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Given instead of the image's default arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
     /// Added to the image's environment, replacing variables it also sets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -345,6 +352,14 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
             _ => {}
         }
         validate_users(cfg, w, &p, e);
+        for (field, list) in [("command", &w.command), ("args", &w.args)] {
+            if list.iter().any(|a| a.contains('\0')) {
+                e.push(format!("{p}.{field}"), "can't contain a NUL character");
+            }
+        }
+        if w.command.first().is_some_and(String::is_empty) {
+            e.push(format!("{p}.command"), "doesn't name a program");
+        }
         for (k, v) in &w.env {
             if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
                 e.push(format!("{p}.env"), format!("invalid variable {k:?}"));
@@ -613,7 +628,7 @@ workloads:
         let e = errors(
             r#"
   - { name: ../up, image: "alpine:3", user: nobody, env: { "A=B": x } }
-  - { name: a, image: "ghcr.io/a/b:1", network: host, capabilities: [net_bind_service], ports: [ { host: 80, container: 80 } ] }
+  - { name: a, image: "ghcr.io/a/b:1", network: host, capabilities: [net_bind_service], command: [""], args: ["a\0"], ports: [ { host: 80, container: 80 } ] }
   - { name: a, image: "ghcr.io/a/b:1", bind: [ { dataset: tank/a, path: /a } ] }
   - name: b
     image: ghcr.io/a/b:1
@@ -642,6 +657,8 @@ workloads:
             "workloads[0].image: \"alpine:3\" is not an image reference",
             "workloads[0].user: user \"nobody\"",
             "workloads[0].env",
+            "workloads[1].args: can't contain a NUL",
+            "workloads[1].command: doesn't name a program",
             "workloads[1].ports: with network: host",
             "workloads[1].capabilities: net_bind_service doesn't work",
             "workloads[2]: duplicate workload name",
