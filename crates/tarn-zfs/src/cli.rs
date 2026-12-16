@@ -172,6 +172,33 @@ impl<R: Runner> CliZfs<R> {
             .flat_map(|d| ["-d".to_string(), d.display().to_string()])
             .collect()
     }
+
+    /// Without `-s`, zfs sorts snapshots by dataset and then by age.
+    fn list_snapshots(&self, which: &[&str]) -> Result<Vec<Snapshot>> {
+        let columns = "name,creation,used,referenced";
+        let args = ["list", "-H", "-p", "-t", "snapshot", "-o", columns];
+        let out = self.zfs(
+            Kind::Query,
+            args.iter().chain(which).map(|a| s(a)).collect(),
+        )?;
+        out.lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let bad = || parse_err("zfs list -t snapshot", format!("bad line {l:?}"));
+                let num = |v: &str| v.parse::<u64>().map_err(|_| bad());
+                let [name, created, used, referenced] = l.split('\t').collect::<Vec<_>>()[..]
+                else {
+                    return Err(bad());
+                };
+                Ok(Snapshot {
+                    name: name.into(),
+                    created: num(created)?,
+                    used: num(used)?,
+                    referenced: num(referenced)?,
+                })
+            })
+            .collect()
+    }
 }
 
 fn s(v: &str) -> String {
@@ -424,37 +451,17 @@ impl<R: Runner> Zfs for CliZfs<R> {
     }
 
     fn snapshots(&self, dataset: &str) -> Result<Vec<Snapshot>> {
-        let out = self.zfs(
-            Kind::Query,
-            vec![
-                s("list"),
-                s("-H"),
-                s("-p"),
-                s("-t"),
-                s("snapshot"),
-                s("-o"),
-                s("name,creation"),
-                s("-s"),
-                s("createtxg"),
-                s("-d"),
-                s("1"),
-                s(dataset),
-            ],
-        )?;
-        out.lines()
-            .filter(|l| !l.is_empty())
-            .map(|l| {
-                let bad = || Error::Parse {
-                    cmd: "zfs list -t snapshot".into(),
-                    detail: format!("bad line {l:?}"),
-                };
-                let (name, created) = l.split_once('\t').ok_or_else(bad)?;
-                Ok(Snapshot {
-                    name: name.to_string(),
-                    created: created.parse().map_err(|_| bad())?,
-                })
+        self.list_snapshots(&["-d", "1", dataset])
+            .map_err(|e| match e {
+                Error::Command { stderr, .. } if stderr.ends_with("dataset does not exist") => {
+                    Error::NotFound(format!("dataset {dataset} does not exist"))
+                }
+                e => e,
             })
-            .collect()
+    }
+
+    fn all_snapshots(&self) -> Result<Vec<Snapshot>> {
+        self.list_snapshots(&[])
     }
 
     fn snapshot(&self, name: &str) -> Result<()> {
@@ -801,20 +808,38 @@ errors: No known data errors
     }
 
     #[test]
-    fn snapshots_are_the_datasets_own_oldest_first() {
-        let script = Script::new(vec![(0, "tank/a@x\t100\ntank/a@y\t200\n", "")]);
-        let snaps = CliZfs::new(&script).snapshots("tank/a").unwrap();
+    fn snapshots_are_the_datasets_own_or_all() {
+        let script = Script::new(vec![
+            (
+                0,
+                "tank/a@x\t100\t0\t24576\ntank/a@y\t200\t512\t98304\n",
+                "",
+            ),
+            (0, "", ""),
+            (0, "tank/a@x\t100\t-\t24576\n", ""),
+            (1, "", "cannot open 'tank/b': dataset does not exist\n"),
+        ]);
+        let z = CliZfs::new(&script);
         assert_eq!(
-            snaps[1],
+            z.snapshots("tank/a").unwrap()[1],
             Snapshot {
                 name: "tank/a@y".into(),
-                created: 200
+                created: 200,
+                used: 512,
+                referenced: 98304,
             }
         );
+        assert!(z.all_snapshots().unwrap().is_empty());
         assert_eq!(
-            script.calls.lock().unwrap()[0],
-            "zfs list -H -p -t snapshot -o name,creation -s createtxg -d 1 tank/a"
+            *script.calls.lock().unwrap(),
+            [
+                "zfs list -H -p -t snapshot -o name,creation,used,referenced -d 1 tank/a",
+                "zfs list -H -p -t snapshot -o name,creation,used,referenced"
+            ]
         );
+        assert!(matches!(z.all_snapshots(), Err(Error::Parse { .. })));
+        let gone = z.snapshots("tank/b").unwrap_err();
+        assert!(matches!(gone, Error::NotFound(_)), "{gone}");
     }
 
     #[test]

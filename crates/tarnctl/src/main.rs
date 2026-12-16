@@ -17,7 +17,7 @@ use context::{Context, Overrides, TarnConfig};
 use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
     self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
-    PoolsRequest, VersionRequest, WorkloadAction,
+    PoolsRequest, SnapshotsRequest, VersionRequest, WorkloadAction,
 };
 use tarn_api::{TarnClient, pki};
 use tarn_config::Config;
@@ -67,8 +67,15 @@ enum Cmd {
     },
     /// Show imported pools and pools available to import.
     Pools,
+    /// List snapshots: when each was made, what deleting it would free, how
+    /// much data it refers to, and what made it.
+    Snapshots {
+        /// Show only this dataset's own snapshots, not its children's. Default:
+        /// every imported pool's.
+        dataset: Option<String>,
+    },
     /// What has happened on the host: pools, disks and workloads changing,
-    /// configs applied, upgrades and reboots.
+    /// snapshot policies run or failing, configs applied, upgrades and reboots.
     Events {
         /// Keep running and show new events as they happen.
         #[arg(long, short = 'f')]
@@ -440,6 +447,21 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             print!("{}", output::pools(&r));
+        }
+        Cmd::Snapshots { dataset } => {
+            let mut stream = client(&cli.conn)
+                .await?
+                .snapshots(SnapshotsRequest {
+                    dataset: dataset.unwrap_or_default(),
+                })
+                .await
+                .map_err(status)?
+                .into_inner();
+            let mut all = Vec::new();
+            while let Some(s) = stream.message().await.map_err(status)? {
+                all.push(s);
+            }
+            print!("{}", output::snapshots(&all));
         }
         Cmd::Events { follow } => {
             let mut stream = client(&cli.conn)

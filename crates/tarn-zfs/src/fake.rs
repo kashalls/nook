@@ -423,10 +423,28 @@ impl Zfs for FakeZfs {
             .map(|(n, c)| Snapshot {
                 name: n.clone(),
                 created: *c,
+                used: 1 << 20,
+                referenced: 1 << 30,
             })
             .collect();
         snaps.sort_by_key(|s| s.created);
         Ok(snaps)
+    }
+
+    fn all_snapshots(&self) -> Result<Vec<Snapshot>> {
+        let datasets: Vec<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .datasets
+            .keys()
+            .cloned()
+            .collect();
+        let mut all = Vec::new();
+        for d in datasets {
+            all.extend(self.snapshots(&d)?);
+        }
+        Ok(all)
     }
 
     /// Stamped with the real time.

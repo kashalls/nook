@@ -2,7 +2,8 @@
 
 use std::fmt::Write;
 
-use tarn_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Vdev};
+use tarn_api::v1alpha1::snapshot::MadeBy;
+use tarn_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use tarn_plan::Plan;
 
 pub fn bytes(n: u64) -> String {
@@ -180,6 +181,29 @@ pub fn pools(r: &PoolsResponse) -> String {
     parts.join("\n")
 }
 
+pub fn snapshots(all: &[Snapshot]) -> String {
+    if all.is_empty() {
+        return "no snapshots\n".into();
+    }
+    let rows: Vec<Vec<String>> = all
+        .iter()
+        .map(|s| {
+            vec![
+                s.name.clone(),
+                tarn_api::events::utc(s.created),
+                bytes(s.used),
+                bytes(s.referenced),
+                match &s.made_by {
+                    Some(MadeBy::Policy(kind)) => format!("{kind} policy"),
+                    Some(MadeBy::Update(workload)) => format!("update of {workload}"),
+                    None => "-".into(),
+                },
+            ]
+        })
+        .collect();
+    table(&["NAME", "CREATED", "USED", "REFERENCED", "MADE BY"], &rows)
+}
+
 pub fn plan(p: &Plan) -> String {
     let mut out = String::new();
     if p.steps.is_empty() {
@@ -224,6 +248,29 @@ mod tests {
     fn aligns_tables() {
         let t = table(&["A", "LONGER"], &[vec!["xyz".into(), "1".into()]]);
         assert_eq!(t, "A    LONGER\nxyz  1\n");
+    }
+
+    #[test]
+    fn snapshots_show_what_made_them() {
+        assert_eq!(snapshots(&[]), "no snapshots\n");
+        let snapshot = |name: &str, made_by| Snapshot {
+            name: name.into(),
+            created: 1_797_139_815,
+            used: 0,
+            referenced: 3 << 30,
+            made_by,
+        };
+        assert_eq!(
+            snapshots(&[
+                snapshot("t/a@tarn-daily-1", Some(MadeBy::Policy("daily".into()))),
+                snapshot("t/a@tarn-update-web-1", Some(MadeBy::Update("web".into()))),
+                snapshot("t/a@mine", None),
+            ]),
+            "NAME                   CREATED               USED  REFERENCED  MADE BY\n\
+             t/a@tarn-daily-1       2026-12-13 05:30:15Z  0 B   3.0 GiB     daily policy\n\
+             t/a@tarn-update-web-1  2026-12-13 05:30:15Z  0 B   3.0 GiB     update of web\n\
+             t/a@mine               2026-12-13 05:30:15Z  0 B   3.0 GiB     -\n"
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@ use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
     ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
     LocateRequest, PlanRequest, PlanRollbackRequest, PoolsRequest, RollBackRequest,
-    SetPasswordRequest, SystemRequest, User, UsersRequest, VersionRequest, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest,
+    SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest, VersionRequest,
+    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -24,6 +24,8 @@ use tonic::Code;
 struct Server {
     addr: String,
     pki: Bundle,
+    zfs: Arc<FakeZfs>,
+    local: Arc<Local>,
     _stop: oneshot::Sender<()>,
     _state: tempfile::TempDir,
 }
@@ -49,10 +51,10 @@ fn inventory() -> Arc<FakeInventory> {
 
 /// The fake host, behind a real helper socket where there are Unix sockets, so
 /// these tests cover the privilege split too.
-fn host(dir: &std::path::Path, ca_pem: &str) -> Arc<dyn Host> {
+fn host(dir: &std::path::Path, ca_pem: &str, zfs: Arc<FakeZfs>) -> (Arc<dyn Host>, Arc<Local>) {
     let approvals = Verifier::new(ca_pem.as_bytes(), "test-host").unwrap();
     let local = Arc::new(
-        Local::new(inventory(), Arc::new(FakeZfs::new()), approvals)
+        Local::new(inventory(), zfs, approvals)
             .with_system(Arc::new(tarn_plan::FakeSystem::new("test-host")))
             .with_workloads(Arc::new(tarn_host::workloads::FakeWorkloads::default())),
     );
@@ -60,13 +62,14 @@ fn host(dir: &std::path::Path, ca_pem: &str) -> Arc<dyn Host> {
     {
         let path = dir.join("helper.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        std::thread::spawn(move || tarn_host::serve(listener, local));
-        Arc::new(tarn_host::Remote::new(path))
+        let served = local.clone();
+        std::thread::spawn(move || tarn_host::serve(listener, served));
+        (Arc::new(tarn_host::Remote::new(path)), local)
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
-        local
+        (local.clone(), local)
     }
 }
 
@@ -85,7 +88,8 @@ async fn start() -> Server {
     let state = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    let host = host(state.path(), &pki.ca.cert);
+    let zfs = Arc::new(FakeZfs::new());
+    let (host, local) = host(state.path(), &pki.ca.cert, zfs.clone());
     let events = Arc::new(tarnd::events::Hub::new());
     tokio::spawn(tarnd::events::watch(
         host.clone(),
@@ -114,6 +118,8 @@ async fn start() -> Server {
     Server {
         addr,
         pki,
+        zfs,
+        local,
         _stop: tx,
         _state: state,
     }
@@ -442,6 +448,106 @@ async fn plan_approve_apply_roundtrip() {
 }
 
 #[tokio::test]
+async fn snapshots_are_listed_and_policy_runs_are_events() {
+    use tarn_api::v1alpha1::snapshot::MadeBy;
+    let s = start().await;
+    let yaml = format!(
+        "{MIRROR}  snapshotPolicies: [ {{ name: all, datasets: [tank/media, tank/gone], keep: {{ hourly: 2 }} }} ]\n"
+    );
+    let mut c = client(&s).await;
+    let plan = c
+        .plan(PlanRequest {
+            config_yaml: yaml.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+    let mut events = c
+        .events(EventsRequest {
+            after: 0,
+            follow: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.apply(ApplyRequest {
+        config_yaml: yaml,
+        approval: Some(approve(&s.pki.client.key, &plan.digest(), "test-host")),
+    })
+    .await
+    .unwrap();
+    let mut wait_for = async |kind: &str| loop {
+        let e = tokio::time::timeout(std::time::Duration::from_secs(5), events.message())
+            .await
+            .expect("no event within 5s")
+            .unwrap()
+            .expect("the stream ended");
+        if e.kind == kind {
+            return e.message;
+        }
+    };
+    // tarnd has looked at the host before this, so what follows is new to it.
+    wait_for("pool.imported").await;
+    let local = s.local.clone();
+    tokio::task::spawn_blocking(move || local.run_snapshot_policies(1_797_139_815))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for("snapshot.policy").await,
+        "the snapshot policies took 1 and deleted 0 snapshot(s)"
+    );
+    assert_eq!(
+        wait_for("snapshot.failing").await,
+        "the snapshot policies are failing: dataset tank/gone does not exist"
+    );
+
+    s.zfs.add_snapshot("tank@mine", 1);
+    let viewer = pki::issue_client(&s.pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    let mut c = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        viewer.cert.as_bytes(),
+        viewer.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut list = async |dataset: &str| {
+        let mut stream = c
+            .snapshots(SnapshotsRequest {
+                dataset: dataset.into(),
+            })
+            .await?
+            .into_inner();
+        let mut all = Vec::new();
+        while let Some(s) = stream.message().await? {
+            all.push(s);
+        }
+        Ok::<_, tonic::Status>(all)
+    };
+    let all = list("").await.unwrap();
+    let hourly = "tank/media@tarn-hourly-20261213T053015Z";
+    let names: Vec<_> = all.iter().map(|s| &s.name[..]).collect();
+    assert_eq!(names, ["tank@mine", hourly]);
+    assert_eq!(all[0].made_by, None);
+    assert_eq!(all[1].made_by, Some(MadeBy::Policy("hourly".into())));
+    assert!(all[1].used > 0 && all[1].referenced > all[1].used);
+    assert_eq!(list("tank/media").await.unwrap(), all[1..]);
+    assert_eq!(list("tank").await.unwrap(), all[..1], "not its children's");
+    for bad in ["-r", "tank/gone", "tank/media@x"] {
+        let err = list(bad).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument, "{bad}: {err}");
+    }
+
+    // More than fits in one gRPC message, which is 4 MiB at most.
+    let long = "x".repeat(200);
+    for i in 0..25_000 {
+        s.zfs.add_snapshot(&format!("tank/media@{long}{i}"), i);
+    }
+    assert_eq!(list("tank/media").await.unwrap().len(), 25_001);
+}
+
+#[tokio::test]
 async fn invalid_config_is_invalid_argument() {
     let s = start().await;
     let err = client(&s)
@@ -523,7 +629,7 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
     tokio::spawn(tarnd::serve_metrics(
         listener,
         tls,
-        host(dir.path(), &pki.ca.cert),
+        host(dir.path(), &pki.ca.cert, Arc::new(FakeZfs::new())).0,
         async {
             let _ = rx.await;
         },

@@ -31,7 +31,7 @@ use tarn_pki::approval::{
 };
 use tarn_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use tarn_zfs::fake::FakeZfs;
-use tarn_zfs::{Importable, Pool, Zfs};
+use tarn_zfs::{Importable, Pool, Snapshot, Zfs};
 
 #[cfg(unix)]
 pub use socket::{MAX_REQUEST, Remote, serve};
@@ -132,6 +132,10 @@ pub trait Host: Send + Sync {
     /// name, serial or WWN.
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError>;
     fn pools(&self) -> Result<PoolsInfo, HostError>;
+    /// The snapshots of `dataset`, not its children's, or of every pool.
+    fn snapshots(&self, dataset: Option<&str>) -> Result<Vec<Snapshot>, HostError>;
+    /// What the snapshot policies did lately.
+    fn snapshot_report(&self) -> Result<snapshots::Report, HostError>;
     fn plan(&self, cfg: &Config) -> Result<Plan, HostError>;
     /// Plan again and apply, if `approval` is an admin's signature over the
     /// plan's steps. A plan that changes nothing needs none. `caller` is only
@@ -212,6 +216,7 @@ pub struct Local {
     approvals: Verifier,
     /// SMART readings, refreshed elsewhere; none with the fake backend.
     smart: Option<Arc<smart::Smart>>,
+    snapshots: Mutex<snapshots::Report>,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
 }
@@ -227,6 +232,7 @@ impl Local {
             zfs_features: PathBuf::from("/var/lib/tarn-zfs-features"),
             approvals,
             smart: None,
+            snapshots: Mutex::default(),
             lock: Mutex::new(()),
         }
     }
@@ -314,6 +320,24 @@ impl Local {
         .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
         .with_system(Arc::new(FakeSystem::new("nas")))
         .with_workloads(Arc::new(workloads::FakeWorkloads::default()))
+    }
+
+    /// Follow the snapshot policies last applied, and keep what came of it for
+    /// [`Host::snapshot_report`].
+    pub fn run_snapshot_policies(&self, now: u64) {
+        let run = match self.sys.snapshot_retention() {
+            Ok(keep) => snapshots::run(self.zfs.as_ref(), &keep, now),
+            Err(e) => {
+                let mut none = snapshots::Outcome::default();
+                none.fail(snapshots::ALL, format!("read the policies: {e}"));
+                none
+            }
+        };
+        self.report().record(run, now);
+    }
+
+    fn report(&self) -> std::sync::MutexGuard<'_, snapshots::Report> {
+        self.snapshots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Check `approval` covers `digest`, for an action described as `what`.
@@ -506,6 +530,22 @@ impl Host for Local {
         })
     }
 
+    fn snapshots(&self, dataset: Option<&str>) -> Result<Vec<Snapshot>, HostError> {
+        let Some(dataset) = dataset else {
+            return self.zfs.all_snapshots().map_err(unavailable);
+        };
+        let invalid = |e: String| HostError::new(ErrorKind::Invalid, e);
+        tarn_config::valid_dataset_name(dataset).map_err(invalid)?;
+        self.zfs.snapshots(dataset).map_err(|e| match e {
+            tarn_zfs::Error::NotFound(e) => invalid(e),
+            e => unavailable(e),
+        })
+    }
+
+    fn snapshot_report(&self) -> Result<snapshots::Report, HostError> {
+        Ok(self.report().clone())
+    }
+
     fn plan(&self, cfg: &Config) -> Result<Plan, HostError> {
         let _guard = self.guard();
         self.plan_locked(cfg)
@@ -531,11 +571,14 @@ impl Host for Local {
             .workloads()
             .inspect_err(|e| tracing::warn!("metrics: list workloads: {}", e.message))
             .ok();
+        // Not inside the call: it would hold up the policies while zfs answers.
+        let snapshots_failing = self.report().failing.len();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
             &smart,
             workloads.as_ref().map(|l| l.workloads.as_slice()),
+            snapshots_failing,
             VERSION,
         ))
     }

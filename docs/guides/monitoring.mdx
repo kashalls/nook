@@ -18,6 +18,8 @@ Events report:
 - a disk that fails its health check, has new unreadable or reallocated sectors, raises an NVMe critical warning or has new media errors;
 - a disk reaching 55°C (70°C for NVMe), or cooling back down;
 - a workload that stops by itself, can't start or fails for good, and one that has been running for a minute again;
+- each run of the [snapshot policies](/guides/storage#snapshots) that took or deleted snapshots, and how many;
+- snapshot policies that fail, with the reason: when it starts, when another dataset is affected, once a day while it lasts, and when there has been no failure for 10 minutes;
 - configs applied, upgrades and reboots.
 
 The last 1,000 are kept in memory until `tarnd` restarts. They also go to the journal, and from there to your log destinations.
@@ -52,7 +54,7 @@ Every metric is listed in the [reference](/reference/metrics).
 
 ### Alert rules
 
-[`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/main/dist/prometheus/tarn-rules.yaml) has [alert rules](/reference/metrics#alert-rules) for pools, disks and workloads. They assume the job is named `tarn`.
+[`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/main/dist/prometheus/tarn-rules.yaml) has [alert rules](/reference/metrics#alert-rules) for pools, snapshots, disks and workloads. They assume the job is named `tarn`.
 
 ## Disk health
 

@@ -170,6 +170,10 @@ pub struct PropValue {
 pub struct Snapshot {
     pub name: String,
     pub created: u64,
+    /// Bytes that only this snapshot holds, so what destroying it would free.
+    pub used: u64,
+    /// Bytes of data it gives access to, shared or not.
+    pub referenced: u64,
 }
 
 pub trait Zfs: Send + Sync {
@@ -204,6 +208,8 @@ pub trait Zfs: Send + Sync {
     fn features(&self, pool: &str) -> Result<Vec<String>>;
     /// The dataset's own snapshots, not its children's, oldest first.
     fn snapshots(&self, dataset: &str) -> Result<Vec<Snapshot>>;
+    /// Every imported pool's snapshots, by dataset and then oldest first.
+    fn all_snapshots(&self) -> Result<Vec<Snapshot>>;
     /// Take the snapshot `dataset@name`.
     fn snapshot(&self, name: &str) -> Result<()>;
     /// Destroy the one snapshot `dataset@name`; anything else is refused.

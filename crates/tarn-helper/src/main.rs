@@ -219,16 +219,6 @@ mod unix {
                         std::thread::sleep(SCRUB_CHECK);
                     }
                 });
-                let snapshots = zfs.clone();
-                std::thread::spawn(move || {
-                    loop {
-                        let now = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_or(0, |d| d.as_secs());
-                        tarn_host::snapshots::run_configured(&*snapshots, now);
-                        std::thread::sleep(SNAPSHOT_CHECK);
-                    }
-                });
                 #[cfg(target_os = "linux")]
                 std::thread::spawn(power_button);
                 let inv: Arc<dyn Inventory> =
@@ -254,7 +244,18 @@ mod unix {
                         std::thread::sleep(LIGHTS_CHECK);
                     }
                 });
-                Arc::new(Local::new(inv, zfs, approvals).with_smart(smart))
+                let host = Arc::new(Local::new(inv, zfs, approvals).with_smart(smart));
+                let policies = host.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs());
+                        policies.run_snapshot_policies(now);
+                        std::thread::sleep(SNAPSHOT_CHECK);
+                    }
+                });
+                host
             }
             Backend::Fake => {
                 tracing::warn!("using the fake backend: no real disks or pools are touched");

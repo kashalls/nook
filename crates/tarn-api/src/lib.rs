@@ -170,6 +170,27 @@ pub fn pool(p: &tarn_zfs::Pool) -> v1alpha1::Pool {
     }
 }
 
+pub fn snapshot(s: tarn_zfs::Snapshot) -> v1alpha1::Snapshot {
+    use v1alpha1::snapshot::MadeBy;
+    let made_by = s
+        .name
+        .split_once("@tarn-")
+        .and_then(|(_, name)| name.split_once('-'))
+        .and_then(|(kind, rest)| match kind {
+            // The time has no hyphen, but a workload's name can.
+            "update" => Some(MadeBy::Update(rest.rsplit_once('-')?.0.into())),
+            "hourly" | "daily" | "weekly" | "monthly" => Some(MadeBy::Policy(kind.into())),
+            _ => None,
+        });
+    v1alpha1::Snapshot {
+        name: s.name,
+        created: s.created,
+        used: s.used,
+        referenced: s.referenced,
+        made_by,
+    }
+}
+
 pub fn importable(i: &tarn_zfs::Importable) -> v1alpha1::Importable {
     v1alpha1::Importable {
         name: i.name.clone(),
@@ -181,6 +202,36 @@ pub fn importable(i: &tarn_zfs::Importable) -> v1alpha1::Importable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshots_name_tells_what_made_it() {
+        use v1alpha1::snapshot::MadeBy;
+        let made_by = |name: &str| {
+            snapshot(tarn_zfs::Snapshot {
+                name: name.into(),
+                created: 1,
+                used: 2,
+                referenced: 3,
+            })
+            .made_by
+        };
+        for (name, want) in [
+            (
+                "tank/a@tarn-hourly-20261213T050000Z",
+                Some(MadeBy::Policy("hourly".into())),
+            ),
+            (
+                "tank/a@tarn-update-web-db-20261213T050000Z",
+                Some(MadeBy::Update("web-db".into())),
+            ),
+            ("tank/tarn-hourly-1@before-upgrade", None),
+            ("tank/a@tarn-hourly", None),
+            ("tank/a@tarn-yearly-1", None),
+            ("tank/a@tarn-update-web", None),
+        ] {
+            assert_eq!(made_by(name), want, "{name}");
+        }
+    }
 
     #[test]
     fn endpoint_urls() {

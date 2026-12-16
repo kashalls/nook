@@ -54,6 +54,7 @@ description: "Every Prometheus metric Tarn exports, and the alert rules it ships
 | Metric | Labels | Meaning |
 | --- | --- | --- |
 | `tarn_build_info` | `version` | Build information |
+| `tarn_snapshot_policy_failures` | | Datasets whose snapshots the [policies](/guides/storage#snapshots) can't take or delete |
 | `tarn_collector_error` | `source` | 1 if collecting from this source failed on this scrape |
 
 ## Alert rules
@@ -72,6 +73,7 @@ From [`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/m
 | `TarnScanFoundErrors` | warning | The last scrub or resilver found errors |
 | `TarnPoolAlmostFull` | warning | A pool is over 80% full for 30 minutes |
 | `TarnPoolFull` | critical | A pool is over 90% full for 10 minutes |
+| `TarnSnapshotsFailing` | warning | The snapshot policies fail for any dataset for 15 minutes |
 | `TarnDiskSmartFailing` | critical | A disk reports that it is failing |
 | `TarnDiskUnreadableSectors` | warning | A disk has unreadable sectors for 10 minutes |
 | `TarnDiskErrorsGrowing` | warning | Reallocations, timeouts, CRC or uncorrectable errors went up in the last day |

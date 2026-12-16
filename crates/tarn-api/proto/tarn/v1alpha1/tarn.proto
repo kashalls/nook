@@ -9,6 +9,9 @@ service Tarn {
   // Turn the locate light of a disk's bay on or off. Needs the admin role.
   rpc Locate(LocateRequest) returns (LocateResponse);
   rpc Pools(PoolsRequest) returns (PoolsResponse);
+  // A dataset's snapshots, or every imported pool's: by dataset, then oldest
+  // first. A stream, because a host can have more than one message holds.
+  rpc Snapshots(SnapshotsRequest) returns (stream Snapshot);
   // Compute the plan for a config without changing anything.
   rpc Plan(PlanRequest) returns (PlanResponse);
   // Re-plan against the current state and run it. Destructive plans need the
@@ -26,8 +29,9 @@ service Tarn {
   // Load, memory, network and health: what a dashboard shows about the host.
   rpc System(SystemRequest) returns (SystemResponse);
   // What has happened on the host: pools, disks and workloads changing,
-  // configs applied, upgrades and reboots. Sends the recent events after `after`, then, with
-  // `follow`, each new one as it happens.
+  // snapshot policies run or failing, configs applied, upgrades and reboots.
+  // Sends the recent events after `after`, then, with `follow`, each new one as
+  // it happens.
   rpc Events(EventsRequest) returns (stream Event);
   // The workloads last applied, and what each is doing.
   rpc Workloads(WorkloadsRequest) returns (WorkloadsResponse);
@@ -348,6 +352,30 @@ message Importable {
 message PoolsResponse {
   repeated Pool pools = 1;
   repeated Importable importable = 2;
+}
+
+message SnapshotsRequest {
+  // Only this dataset's own snapshots, not its children's. Empty for all.
+  string dataset = 1;
+}
+
+message Snapshot {
+  // As <dataset>@<name>.
+  string name = 1;
+  // Unix seconds.
+  uint64 created = 2;
+  // Bytes that deleting only this snapshot would free. What it shares with
+  // another snapshot isn't counted in either.
+  uint64 used = 3;
+  // Bytes of data it gives access to, shared or not.
+  uint64 referenced = 4;
+  // What made it, if its name tells.
+  oneof made_by {
+    // The snapshot policies: hourly, daily, weekly or monthly.
+    string policy = 5;
+    // An update of this workload.
+    string update = 6;
+  }
 }
 
 message PlanRequest {

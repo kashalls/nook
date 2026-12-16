@@ -532,10 +532,12 @@ fn valid_pool_name(n: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn valid_dataset_name(n: &str) -> Result<(), String> {
+/// A valid name starts with a letter, so `zfs` can't take it for an option.
+pub fn valid_dataset_name(n: &str) -> Result<(), String> {
     if n.len() > 255 {
         return Err(format!("dataset name {n:?} is longer than 255 characters"));
     }
+    valid_pool_name(n.split('/').next().unwrap_or(n))?;
     if !n.split('/').all(valid_component) {
         return Err(format!(
             "dataset name {n:?} has an empty or invalid component (letters, digits, _ - . : only)"
@@ -658,6 +660,10 @@ storage:
         for good in ["tank", "puddle", "cache2x", "my-pool.1"] {
             assert!(super::valid_pool_name(good).is_ok(), "{good}");
         }
+        for bad in ["-r", "-t/all", "", "/tank", "tank/", "tank/a@b", "tank/a b"] {
+            assert!(super::valid_dataset_name(bad).is_err(), "{bad}");
+        }
+        assert!(super::valid_dataset_name("tank/apps/-x").is_ok());
     }
 
     #[test]

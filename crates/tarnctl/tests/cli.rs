@@ -203,6 +203,17 @@ async fn full_workflow() {
     let pools = env.tarnctl(&["pools"]).await;
     assert!(pools.stdout.contains("mirror-0"), "{}", pools.stdout);
 
+    let snapshots = env.tarnctl(&["snapshots", "tank/media"]).await;
+    assert_eq!(snapshots.code, 0, "{}", snapshots.stderr);
+    assert_eq!(snapshots.stdout, "no snapshots\n");
+    let option = env.tarnctl(&["snapshots", "--", "-r"]).await;
+    assert_eq!(option.code, 1, "{}", option.stdout);
+    assert!(
+        option.stderr.contains("must start with a letter"),
+        "{}",
+        option.stderr
+    );
+
     let got = env.tarnctl(&["config", "get"]).await;
     assert!(got.stdout.starts_with("# generation 1"), "{}", got.stdout);
 
