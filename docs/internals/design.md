@@ -125,6 +125,17 @@ Access is by POSIX owner and mode. NFSv4 ACLs and joining a directory are out of
 - Workload images are updated independently of the host.
 - A fresh install, the config file and the data disks have to bring back the same host. CI tests that.
 
+## Replication
+
+The host that keeps the copies pulls, so a source that was taken over can't reach them.
+
+- `zfs send` and `zfs receive` run in `nook-helper`; `nookd` only connects and moves the bytes. Each helper goes by its own config: the source's sends only policy snapshots of datasets that the certificate's name is allowed, and the other one receives only below `into`.
+- The `replicate` role is apart from the others: it allows two calls that no other role does, and nothing else.
+- A resume token comes from the other host and can name any dataset, and ZFS looks for its snapshot in the whole pool. So the helper reads the token first and checks its dataset, snapshot and base.
+- The receiving helper reads the stream's header before ZFS does. A package of several snapshots, which could bring properties or say what to destroy, is refused.
+- Nothing is ever received with `-F`. A copy that was changed stays as it is, and replication of it stops.
+- It isn't a container, which the rest of the design prefers, because only the host can receive a dataset: a container that could would have to control the whole pool.
+
 ## Logs
 
 Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or `json_lines`, which suits collectors such as Vector and Fluent Bit. The shipper follows the journal from a position it saves every second, so a reboot or an unreachable endpoint loses nothing.
@@ -137,7 +148,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 
 | | What it would be |
 | --- | --- |
-| Replication | Pulling snapshots from another Nook. [Proposed](./replication.md) |
 | Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
 | Zvols | Volumes as a resource, for the block targets below. Existing ones stay on their pool, unused |
 | iSCSI and NVMe-oF | A container that configures the kernel's target. The host loads the module and gives it zvols, never whole disks. The kernel has one set of targets for the whole host, so only one such workload could run |
@@ -155,7 +165,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M1 | Datasets, users, workloads, NFS, and SMB from a container | Done |
 | M2 | Scrubs, SMART, metrics, alerts, events, snapshot policies, the dashboard and log shipping | Done |
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
-| M4 | Creating, growing and repairing pools with approval; bay lights; replication | Replication is missing, and the bay lights haven't been tried on real hardware |
+| M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
 | M5 | CSI driver, NVMe-oF, web UI | Not started |
 
 ## Risks

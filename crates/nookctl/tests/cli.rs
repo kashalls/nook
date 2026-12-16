@@ -10,8 +10,10 @@ use nook_host::os::FakeOs;
 use nook_pki::approval::Verifier;
 use nook_zfs::fake::FakeZfs;
 use nookd::Service;
+use nookd::replicate::Replicator;
 use nookd::store::Store;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 struct Run {
     code: i32,
@@ -104,18 +106,22 @@ async fn setup() -> Env {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     env.endpoint = listener.local_addr().unwrap().to_string();
     let state = env.dir.path().join("state");
+    let host = Arc::new(
+        Local::new(
+            Arc::new(inv),
+            Arc::new(FakeZfs::new()),
+            Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
+        )
+        .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
+    );
+    let events = Arc::new(nookd::events::Hub::new());
     let svc = Service {
-        host: Arc::new(
-            Local::new(
-                Arc::new(inv),
-                Arc::new(FakeZfs::new()),
-                Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
-            )
-            .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
-        ),
+        replicator: Arc::new(Replicator::new(host.clone(), events.clone(), &state)),
+        sends: Arc::new(Semaphore::new(1)),
+        host,
         store: Arc::new(Store::open(&state).unwrap()),
         hostname: Some("cli-test".into()),
-        events: Arc::new(nookd::events::Hub::new()),
+        events,
         log_request: "/nonexistent".into(),
     };
     let tls = nook_api::server_tls(

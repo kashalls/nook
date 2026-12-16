@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use nook_config::{Keep, Pull};
 use nook_disks::Inventory;
 use nook_zfs::{Vdev, Zfs};
 
+use crate::replicate::Copy;
 use crate::smart::Reading;
 use crate::workloads::{State, WorkloadInfo};
 
@@ -51,6 +53,47 @@ fn leaf_rows<'a>(pool: &'a str, v: &'a Vdev, out: &mut Vec<(&'a str, &'a Vdev)>)
 
 /// Render metrics. Never fails: collection errors, and `workloads` being
 /// `None`, become `nook_collector_error`.
+/// How old a pull's copies get when all is well: the time between snapshots of
+/// the most frequent kind it keeps, in seconds.
+fn interval(keep: &Keep) -> u64 {
+    let day = 24 * 60 * 60;
+    let kinds = keep.kinds();
+    match kinds.iter().find(|(_, n)| *n > 0).map(|(k, _)| *k) {
+        Some("hourly") => 60 * 60,
+        Some("daily") => day,
+        Some("weekly") => 7 * day,
+        _ => 31 * day,
+    }
+}
+
+/// The copies this host keeps of other hosts' datasets.
+pub fn replication(pulls: &[Pull], copies: &[Copy]) -> String {
+    let mut o = Out(String::new());
+    o.help(
+        "nook_replication_interval_seconds",
+        "The time between the snapshots a pull fetches.",
+    );
+    for p in pulls {
+        o.sample(
+            "nook_replication_interval_seconds",
+            &[("pull", &p.name)],
+            interval(&p.keep),
+        );
+    }
+    o.help(
+        "nook_replication_latest_timestamp_seconds",
+        "When the latest snapshot of a copy was taken, or 0 before the first.",
+    );
+    for c in copies {
+        o.sample(
+            "nook_replication_latest_timestamp_seconds",
+            &[("pull", &c.pull), ("dataset", &c.dataset)],
+            c.snapshots.last().map_or(0, |p| p.created),
+        );
+    }
+    o.0
+}
+
 pub fn render(
     inv: &dyn Inventory,
     zfs: &dyn Zfs,

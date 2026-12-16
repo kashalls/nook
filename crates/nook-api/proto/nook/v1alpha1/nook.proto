@@ -56,6 +56,93 @@ service Nook {
   rpc WorkloadLogs(WorkloadLogsRequest) returns (stream LogLine);
   // The request to sign a certificate for the key the host ships logs with.
   rpc LogCertificateRequest(LogCertificateRequestRequest) returns (LogCertificateRequestResponse);
+  // The request to sign a certificate for the key the host fetches snapshots
+  // from other Nook hosts with.
+  rpc ReplicationCertificateRequest(ReplicationCertificateRequestRequest) returns (ReplicationCertificateRequestResponse);
+  // The copies the host keeps of other hosts' datasets.
+  rpc Copies(CopiesRequest) returns (CopiesResponse);
+  // What the calling host may fetch. Needs the replicate role, which allows
+  // this call and the next and no other.
+  rpc Offers(OffersRequest) returns (OffersResponse);
+  // A snapshot as `zfs send --raw` writes it. An error ends what came before it,
+  // which can be received and resumed.
+  rpc SendSnapshot(SendSnapshotRequest) returns (stream SnapshotData);
+}
+
+message ReplicationCertificateRequestRequest {}
+
+message ReplicationCertificateRequestResponse {
+  // PKCS #10, in PEM.
+  string pem = 1;
+}
+
+message CopiesRequest {}
+
+message CopiesResponse {
+  repeated Copy copies = 1;
+}
+
+message Copy {
+  // The name of the config's entry.
+  string pull = 1;
+  // On the other host.
+  string dataset = 2;
+  // On this one.
+  string copy = 3;
+  // The latest snapshot, without the dataset. Empty before the first.
+  string latest = 4;
+  // When that was taken, in Unix seconds.
+  uint64 latest_time = 5;
+  // How many snapshots there are.
+  uint32 snapshots = 6;
+  // Why the last try failed. Empty if it didn't.
+  string error = 7;
+  // The snapshot being fetched, if one is, and how many bytes of it have come
+  // since the connection was made.
+  string fetching = 8;
+  uint64 fetched_bytes = 9;
+}
+
+message OffersRequest {}
+
+message OffersResponse {
+  repeated Offer offers = 1;
+}
+
+message Offer {
+  string dataset = 1;
+  // Snapshots to fetch, and bookmarks of those fetched before, oldest first.
+  repeated Point points = 2;
+  // Why there are none.
+  string error = 3;
+}
+
+message Point {
+  // dataset@name, or dataset#name for a bookmark.
+  string name = 1;
+  uint64 guid = 2;
+  uint64 txg = 3;
+  // In Unix seconds.
+  uint64 created = 4;
+}
+
+message SendSnapshotRequest {
+  message Whole {
+    // Without the dataset.
+    string name = 1;
+    // The GUID of the snapshot to send the changes since.
+    optional uint64 since = 2;
+  }
+  string dataset = 1;
+  oneof part {
+    Whole snapshot = 2;
+    // From an interrupted receive: send the rest.
+    string resume_token = 3;
+  }
+}
+
+message SnapshotData {
+  bytes data = 1;
 }
 
 message LogCertificateRequestRequest {}

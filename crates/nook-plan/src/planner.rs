@@ -132,6 +132,12 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: keep,
         });
     }
+    if obs.replication != cfg.storage.replication {
+        steps.push(Step::SetReplication {
+            from: obs.replication.clone(),
+            to: cfg.storage.replication.clone(),
+        });
+    }
     if obs.log_destinations != cfg.host.logging.destinations {
         steps.push(Step::SetLogDestinations {
             from: obs.log_destinations.clone(),

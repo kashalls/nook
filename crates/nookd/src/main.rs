@@ -7,9 +7,10 @@ use anyhow::Context;
 use clap::{Parser, ValueEnum};
 use nook_host::{Host, Local};
 use nookd::Service;
+use nookd::replicate::Replicator;
 use nookd::store::Store;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Backend {
@@ -74,6 +75,8 @@ async fn wait(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
+/// How long calls have to end once nookd is told to stop.
+const GRACE: Duration = Duration::from_secs(10);
 /// How often to look for changes in pools and disks.
 const EVENT_CHECK: Duration = Duration::from_secs(10);
 
@@ -147,12 +150,20 @@ async fn main() -> anyhow::Result<()> {
         events.clone(),
         EVENT_CHECK,
     ));
+    let replicator = Arc::new(Replicator::new(
+        host.clone(),
+        events.clone(),
+        &args.state_dir,
+    ));
+    tokio::spawn(replicator.clone().run(nookd::replicate::EVERY));
     let svc = Service {
         host: host.clone(),
         store,
         hostname: None,
         events,
         log_request: PathBuf::from("/run/nook-logship").join(nookd::logship::REQUEST),
+        replicator,
+        sends: Arc::new(Semaphore::new(nookd::service::MAX_SENDS)),
     };
     let metrics_task = tokio::spawn(nookd::serve_metrics(
         metrics,
@@ -160,7 +171,12 @@ async fn main() -> anyhow::Result<()> {
         host,
         wait(rx.clone()),
     ));
-    nookd::serve_api(api, tls, svc, wait(rx)).await?;
+    tokio::select! {
+        r = nookd::serve_api(api, tls, svc, wait(rx.clone())) => r?,
+        // Followed logs and snapshots on their way to another host can go on
+        // for days.
+        () = async { wait(rx).await; tokio::time::sleep(GRACE).await } => {}
+    }
     metrics_task.await??;
     Ok(())
 }

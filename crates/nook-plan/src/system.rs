@@ -1,4 +1,5 @@
-//! The host's name, network settings, snapshot policies, log destinations and
+//! The host's name, network settings, snapshot policies, replication, log
+//! destinations and
 //! NFS exports, as files Nook owns under /etc.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +10,7 @@ use std::sync::Mutex;
 
 use nook_config::{
     Access, Deployment, Interface, Keep, LogDestination, NEXT, Network, NfsExport, Passwords,
-    Previous, Squash,
+    Previous, Replication, Squash,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -31,6 +32,9 @@ pub trait System: Send + Sync {
     /// How many snapshots of each kind to keep, by dataset; empty when unset.
     fn snapshot_retention(&self) -> io::Result<BTreeMap<String, Keep>>;
     fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()>;
+    /// Who may fetch from this host, and what it fetches; empty when unset.
+    fn replication(&self) -> io::Result<Replication>;
+    fn set_replication(&self, to: &Replication) -> io::Result<()>;
     /// Where the journal is sent; empty when unset.
     fn log_destinations(&self) -> io::Result<Vec<LogDestination>>;
     /// Replace the destinations and restart the shipper to use them.
@@ -221,6 +225,10 @@ impl LocalSystem {
         self.root.join("etc/nook/snapshots.json")
     }
 
+    fn replication_file(&self) -> PathBuf {
+        self.root.join("etc/nook/replication.json")
+    }
+
     fn logging_file(&self) -> PathBuf {
         self.root.join("etc/nook/logging.json")
     }
@@ -400,6 +408,22 @@ impl System for LocalSystem {
         fs::create_dir_all(self.root.join("etc/nook"))?;
         let json = serde_json::to_string_pretty(keep).map_err(io::Error::other)?;
         write_atomic(&self.snapshot_file(), &format!("{json}\n"))
+    }
+
+    fn replication(&self) -> io::Result<Replication> {
+        match fs::read_to_string(self.replication_file()) {
+            Ok(s) => {
+                serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Replication::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_replication(&self, to: &Replication) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/nook"))?;
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_atomic(&self.replication_file(), &format!("{json}\n"))
     }
 
     fn log_destinations(&self) -> io::Result<Vec<LogDestination>> {
@@ -627,6 +651,7 @@ struct FakeState {
     network: BTreeMap<String, String>,
     restarts: usize,
     snapshots: BTreeMap<String, Keep>,
+    replication: Replication,
     logging: Vec<LogDestination>,
     nfs: Vec<NfsExport>,
     workloads: Vec<Deployment>,
@@ -709,6 +734,15 @@ impl System for FakeSystem {
 
     fn set_snapshot_retention(&self, keep: &BTreeMap<String, Keep>) -> io::Result<()> {
         self.lock().snapshots = keep.clone();
+        Ok(())
+    }
+
+    fn replication(&self) -> io::Result<Replication> {
+        Ok(self.lock().replication.clone())
+    }
+
+    fn set_replication(&self, to: &Replication) -> io::Result<()> {
+        self.lock().replication = to.clone();
         Ok(())
     }
 

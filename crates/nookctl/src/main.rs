@@ -1,4 +1,5 @@
 mod context;
+mod copies;
 mod dashboard;
 mod image;
 mod output;
@@ -18,8 +19,8 @@ use context::{Context, NookConfig, Overrides};
 use nook_api::pki::approval;
 use nook_api::v1alpha1::{
     self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest,
-    LogCertificateRequestRequest, PlanRequest, PoolsRequest, SnapshotsRequest, VersionRequest,
-    WorkloadAction,
+    LogCertificateRequestRequest, PlanRequest, PoolsRequest, ReplicationCertificateRequestRequest,
+    SnapshotsRequest, VersionRequest, WorkloadAction,
 };
 use nook_api::{NookClient, pki};
 use nook_config::Config;
@@ -144,6 +145,11 @@ enum Cmd {
     /// Print the request to sign the host's certificate for log servers that ask
     /// for one. The key stays on the host.
     LogRequest,
+    /// Print the request to sign the host's certificate for fetching snapshots
+    /// from another Nook host. The key stays on the host.
+    ReplicationRequest,
+    /// List the copies the host keeps of other hosts' datasets.
+    Copies,
     /// Applied configuration.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -258,9 +264,14 @@ enum PkiCmd {
         #[arg(long)]
         name: String,
         /// admin: the whole API. read: everything except apply. metrics: only the
-        /// metrics endpoint, for Prometheus.
+        /// metrics endpoint, for Prometheus. replicate: only fetching snapshots, for
+        /// another Nook host.
         #[arg(long, value_enum, default_value = "admin")]
         role: Role,
+        /// Sign this request, from `nookctl replication-request`, instead of making
+        /// a key. Its certificate is for that host's key.
+        #[arg(long)]
+        request: Option<PathBuf>,
         #[arg(long, short = 'o')]
         out: PathBuf,
         #[arg(long, default_value_t = 825)]
@@ -275,6 +286,7 @@ enum Role {
     Admin,
     Read,
     Metrics,
+    Replicate,
 }
 
 /// Exit codes beyond 0 (success) and 1 (error).
@@ -533,6 +545,12 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             let r = c.log_certificate_request(LogCertificateRequestRequest {});
             print!("{}", r.await.map_err(status)?.into_inner().pem);
         }
+        Cmd::ReplicationRequest => {
+            let mut c = client(&cli.conn).await?;
+            let r = c.replication_certificate_request(ReplicationCertificateRequestRequest {});
+            print!("{}", r.await.map_err(status)?.into_inner().pem);
+        }
+        Cmd::Copies => copies::list(&cli.conn).await?,
         Cmd::User(UserCmd::Password { name, remove }) => {
             user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;
         }
@@ -673,6 +691,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             ca_key,
             name,
             role,
+            request,
             out,
             days,
             force,
@@ -687,7 +706,17 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 Role::Admin => pki::Role::Admin,
                 Role::Read => pki::Role::Read,
                 Role::Metrics => pki::Role::Metrics,
+                Role::Replicate => pki::Role::Replicate,
             };
+            if let Some(request) = request {
+                let pem = fs::read_to_string(&request)
+                    .with_context(|| format!("read {}", request.display()))?;
+                let cert = pki::sign_client(&key, &pem, &name, role, days)?;
+                let file = out.join(format!("{name}.pem"));
+                write_file(&file, &cert, false, force)?;
+                println!("Wrote {}", file.display());
+                return Ok(0);
+            }
             let pem = pki::issue_client(&key, &name, role, days)?;
             let (c, k) = write_pem(&out, &name, &pem, force)?;
             println!("Wrote {} and {}", c.display(), k.display());

@@ -224,6 +224,34 @@ tests:
 
   - interval: 1m
     input_series:
+      - series: 'nook_replication_interval_seconds{instance="nas",pull="home"}'
+        values: "3600x3000"
+      - series: 'nook_replication_latest_timestamp_seconds{instance="nas",pull="home",dataset="tank/a"}'
+        values: "0+60x3000"
+      - series: 'nook_replication_latest_timestamp_seconds{instance="nas",pull="home",dataset="tank/b"}'
+        values: "60x3000"
+      - series: 'nook_replication_latest_timestamp_seconds{instance="nas",pull="home",dataset="tank/c"}'
+        values: "0x3000"
+    alert_rule_test:
+      - eval_time: 2h30m
+        alertname: NookReplicationBehind
+      - eval_time: 4h
+        alertname: NookReplicationBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pull: home, dataset: tank/b }
+            exp_annotations:
+              summary: "nas's copy of tank/b from home is 3h 59m 0s old; nookctl copies says why"
+      - eval_time: 47h
+        alertname: NookReplicationNoCopy
+      - eval_time: 49h
+        alertname: NookReplicationNoCopy
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pull: home, dataset: tank/c }
+            exp_annotations:
+              summary: "nas still has no copy of tank/c from home; nookctl copies says why"
+
+  - interval: 1m
+    input_series:
       - series: 'nook_workload_running{instance="nas",workload="files"}'
         values: "1 0x20"
       - series: 'nook_workload_info{instance="nas",workload="files",image="i",digest="d",state="failed"}'

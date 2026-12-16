@@ -1,11 +1,13 @@
 //! In-memory ZFS for tests and development. Models only what Nook uses.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::{
-    CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Snapshot, Vdev, Zfs,
+    CreatePool, Error, Importable, Point, Pool, PoolStatus, PropValue, Result, Scan, Snapshot,
+    Token, Vdev, Zfs, stream::Header,
 };
 
 #[derive(Debug, Clone)]
@@ -31,6 +33,9 @@ struct State {
     datasets: BTreeMap<String, BTreeMap<String, String>>,
     /// Snapshot names, with when each was taken.
     snapshots: BTreeMap<String, u64>,
+    /// GUIDs and transactions of snapshots and bookmarks.
+    points: BTreeMap<String, (u64, u64)>,
+    next_txg: u64,
     next_guid: u64,
     calls: Vec<String>,
     fail: Option<String>,
@@ -102,11 +107,8 @@ impl FakeZfs {
     }
 
     pub fn add_snapshot(&self, name: &str, created: u64) {
-        self.state
-            .lock()
-            .unwrap()
-            .snapshots
-            .insert(name.to_string(), created);
+        let mut st = self.state.lock().unwrap();
+        st.add_snapshot(name, created, None);
     }
 
     pub fn set_scan(&self, pool: &str, scan: Option<Scan>) {
@@ -186,6 +188,43 @@ impl FakeZfs {
         st.calls.push(call);
         Ok(())
     }
+}
+
+/// How much data each sent snapshot has.
+pub const STREAM_LEN: usize = 300_000;
+
+impl State {
+    fn add_snapshot(&mut self, name: &str, created: u64, guid: Option<u64>) {
+        self.next_guid += 1;
+        self.next_txg += 1;
+        let guid = guid.unwrap_or(self.next_guid);
+        self.points.insert(name.into(), (guid, self.next_txg));
+        self.snapshots.insert(name.into(), created);
+    }
+
+    /// The latest snapshot of `dataset`, by GUID.
+    fn latest(&self, dataset: &str) -> Option<u64> {
+        let prefix = format!("{dataset}@");
+        self.points
+            .iter()
+            .filter(|(n, _)| n.starts_with(&prefix))
+            .max_by_key(|(_, (_, txg))| *txg)
+            .map(|(_, (guid, _))| *guid)
+    }
+}
+
+fn command(cmd: &str, stderr: &str) -> Error {
+    Error::Command {
+        cmd: cmd.into(),
+        code: Some(1),
+        stderr: stderr.into(),
+    }
+}
+
+fn send(h: &Header, out: &mut dyn Write) -> Result<()> {
+    out.write_all(&h.to_bytes())?;
+    out.write_all(&vec![7; STREAM_LEN])?;
+    Ok(())
 }
 
 fn imported<'a>(st: &'a mut State, pool: &str) -> Result<&'a mut FakePool> {
@@ -508,7 +547,7 @@ impl Zfs for FakeZfs {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        st.snapshots.insert(name.to_string(), now);
+        st.add_snapshot(name, now, None);
         Ok(())
     }
 
@@ -516,6 +555,7 @@ impl Zfs for FakeZfs {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("destroy {name}"))?;
         crate::one_snapshot(name)?;
+        st.points.remove(name);
         st.snapshots
             .remove(name)
             .map(drop)
@@ -558,6 +598,146 @@ impl Zfs for FakeZfs {
                 code: Some(1),
                 stderr: "more recent snapshots or bookmarks exist".into(),
             });
+        }
+        Ok(())
+    }
+
+    fn points(&self, dataset: &str) -> Result<Vec<Point>> {
+        let st = self.state.lock().unwrap();
+        if !st.datasets.contains_key(dataset) {
+            return Err(Error::NotFound(format!("dataset {dataset} does not exist")));
+        }
+        let mut points: Vec<Point> = st
+            .points
+            .iter()
+            .filter(|(n, _)| n.split(['@', '#']).next() == Some(dataset))
+            .map(|(n, (guid, txg))| Point {
+                name: n.clone(),
+                guid: *guid,
+                txg: *txg,
+                created: st.snapshots.get(n).copied().unwrap_or(0),
+            })
+            .collect();
+        points.sort_by_key(|p| p.txg);
+        Ok(points)
+    }
+
+    fn bookmark(&self, snapshot: &str, bookmark: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("bookmark {snapshot} {bookmark}"))?;
+        crate::one_bookmark(bookmark)?;
+        let point = *st
+            .points
+            .get(crate::one_snapshot(snapshot)?)
+            .ok_or_else(|| Error::NotFound(format!("snapshot {snapshot} does not exist")))?;
+        st.points.insert(bookmark.into(), point);
+        Ok(())
+    }
+
+    fn destroy_bookmark(&self, name: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("destroy {name}"))?;
+        st.points.remove(crate::one_bookmark(name)?);
+        Ok(())
+    }
+
+    fn send(&self, snapshot: &str, base: Option<&str>, out: &mut dyn Write) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        let since = base.map(|b| format!(" since {b}")).unwrap_or_default();
+        self.record(&mut st, format!("send {snapshot}{since}"))?;
+        let guid = |name: &str| {
+            let gone = || Error::NotFound(format!("{name} does not exist"));
+            st.points.get(name).map(|(g, _)| *g).ok_or_else(gone)
+        };
+        let h = Header {
+            name: snapshot.into(),
+            guid: guid(snapshot)?,
+            from_guid: base.map(guid).transpose()?.unwrap_or(0),
+        };
+        drop(st);
+        send(&h, out)
+    }
+
+    fn read_token(&self, token: &str) -> Result<Token> {
+        let bad = || command("read_token", "bad token");
+        let bytes = token.strip_prefix("1-").unwrap_or_default().as_bytes();
+        let bytes: Vec<u8> = bytes
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
+        let (h, _) = Header::read(&mut &bytes[..]).map_err(|_| bad())?;
+        Ok(Token {
+            snapshot: h.name,
+            guid: h.guid,
+            from_guid: h.from_guid,
+        })
+    }
+
+    fn resume_send(&self, token: &str, out: &mut dyn Write) -> Result<()> {
+        let t = self.read_token(token)?;
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("resume_send {}", t.snapshot))?;
+        if !st.points.contains_key(&t.snapshot) {
+            let gone = format!("'{}' used in the initial send no longer exists", t.snapshot);
+            return Err(command("resume_send", &gone));
+        }
+        drop(st);
+        let h = Header {
+            name: t.snapshot,
+            guid: t.guid,
+            from_guid: t.from_guid,
+        };
+        send(&h, out)
+    }
+
+    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()> {
+        const TOKEN: &str = "receive_resume_token";
+        let (h, bytes) = Header::read(input)?;
+        let (dataset, _) = crate::one_snapshot(snapshot)?
+            .split_once('@')
+            .unwrap_or_default();
+        let parent = dataset.rsplit_once('/').map_or("", |(p, _)| p);
+        {
+            let mut st = self.state.lock().unwrap();
+            self.record(&mut st, format!("receive {snapshot}"))?;
+            if !st.datasets.contains_key(parent) {
+                return Err(command("receive", &format!("{parent} does not exist")));
+            }
+            let partial = st
+                .datasets
+                .get(dataset)
+                .is_some_and(|p| p.contains_key(TOKEN));
+            if h.from_guid != 0 && st.latest(dataset) != Some(h.from_guid) {
+                let why = "most recent snapshot does not match incremental source";
+                return Err(command("receive", why));
+            }
+            if h.from_guid == 0 && st.datasets.contains_key(dataset) && !partial {
+                return Err(command("receive", "destination exists"));
+            }
+        }
+        // Not under the lock: the sender may be the same fake.
+        let got = std::io::copy(&mut input.take(STREAM_LEN as u64), &mut std::io::sink())?;
+        let mut st = self.state.lock().unwrap();
+        let props = st.datasets.entry(dataset.into()).or_default();
+        if got < STREAM_LEN as u64 {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            props.insert(TOKEN.into(), format!("1-{hex}"));
+            return Err(command("receive", "incomplete stream"));
+        }
+        props.remove(TOKEN);
+        props.insert("readonly".into(), "on".into());
+        st.add_snapshot(snapshot, h.guid, Some(h.guid));
+        Ok(())
+    }
+
+    fn abandon_receive(&self, dataset: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("abandon_receive {dataset}"))?;
+        if st.latest(dataset).is_none() {
+            st.datasets.remove(dataset);
+        } else if let Some(p) = st.datasets.get_mut(dataset) {
+            p.remove("receive_resume_token");
         }
         Ok(())
     }
@@ -635,6 +815,41 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("another pool"));
+    }
+
+    #[test]
+    fn a_stream_that_breaks_off_leaves_a_token() {
+        let z = FakeZfs::new();
+        for pool in ["tank", "vault"] {
+            z.create_pool(&CreatePool {
+                name: pool.into(),
+                vdev_type: None,
+                devices: vec![format!("/dev/{pool}").into()],
+                spares: vec![],
+                properties: BTreeMap::new(),
+                root_properties: BTreeMap::new(),
+            })
+            .unwrap();
+        }
+        z.create_dataset("tank/a", &BTreeMap::new()).unwrap();
+        z.add_snapshot("tank/a@x", 1);
+        let mut stream = Vec::new();
+        z.send("tank/a@x", None, &mut stream).unwrap();
+        assert!(z.receive("vault/a@x", &mut &stream[..1000]).is_err());
+        let token = z
+            .properties("vault/a", &["receive_resume_token".into()])
+            .unwrap()["receive_resume_token"]
+            .value
+            .clone();
+        assert_eq!(z.read_token(&token).unwrap().snapshot, "tank/a@x");
+        let mut rest = Vec::new();
+        z.resume_send(&token, &mut rest).unwrap();
+        z.receive("vault/a@x", &mut &rest[..]).unwrap();
+        assert_eq!(
+            z.points("vault/a").unwrap()[0].guid,
+            z.points("tank/a").unwrap()[0].guid
+        );
+        assert!(z.receive("vault/a@x", &mut &stream[..]).is_err());
     }
 
     #[test]

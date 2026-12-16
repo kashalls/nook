@@ -656,6 +656,46 @@ host:
 }
 
 #[test]
+fn replication_follows_the_config_and_keeping_fewer_copies_needs_approval() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let with = |keep: &str| {
+        format!(
+            r#"{CREATE}  replication:
+    allow: [ {{ name: backup, datasets: [tank/apps] }} ]
+    pull:
+      - name: home
+        from: nas
+        ca: "-----BEGIN CERTIFICATE-----"
+        cert: "-----BEGIN CERTIFICATE-----"
+        datasets: [ssd/a]
+        into: tank/home
+        keep: {keep}
+"#
+        )
+    };
+    let p = h.plan(&with("{ daily: 7 }"));
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "replication: backup may fetch tank/apps; home fetches ssd/a from nas into tank/home, keeping 7 daily"
+        ]
+    );
+    assert!(!p.needs_approval());
+    h.apply(&with("{ daily: 7 }"), None).unwrap();
+    assert!(h.plan(&with("{ daily: 7 }")).is_noop());
+    assert!(!h.plan(&with("{ daily: 9 }")).needs_approval());
+    assert!(h.plan(&with("{ daily: 6 }")).needs_approval());
+
+    let stop = h.plan(CREATE);
+    assert_eq!(
+        stop.steps[0].to_string(),
+        "replication: backup may fetch nothing anymore; home stops; its copies in tank/home stay"
+    );
+    assert!(!stop.needs_approval());
+}
+
+#[test]
 fn snapshot_policies_follow_the_config_and_fewer_kept_needs_approval() {
     let h = Host::new();
     h.apply_approved(CREATE);

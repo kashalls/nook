@@ -3,7 +3,9 @@
 //! post-quantum signature scheme. A client certificate's role is its subject
 //! organization.
 
-use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use aws_lc_rs::signature::{
+    KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65, PublicKeyData,
@@ -19,11 +21,15 @@ pub const CA_COMMON_NAME: &str = "nook ca";
 pub const ADMIN_ORG: &str = "nook:admin";
 pub const READ_ORG: &str = "nook:read";
 pub const METRICS_ORG: &str = "nook:metrics";
+pub const REPLICATE_ORG: &str = "nook:replicate";
 
-/// What a client certificate may do. Each role can do everything the ones
-/// below it can.
+/// What a client certificate may do. `Admin` can do everything `Read` can, and
+/// that everything `Metrics` can. `Replicate` stands apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    /// Only fetching snapshots of the datasets the config allows the host that
+    /// the certificate names.
+    Replicate,
     /// Only the metrics endpoint.
     Metrics,
     /// Every read-only API call, including plans, but not apply.
@@ -38,12 +44,16 @@ impl Role {
             Role::Admin => ADMIN_ORG,
             Role::Read => READ_ORG,
             Role::Metrics => METRICS_ORG,
+            Role::Replicate => REPLICATE_ORG,
         }
     }
 
     /// Whether this role is allowed what `needed` is allowed.
     pub fn allows(self, needed: Role) -> bool {
-        self >= needed
+        match needed {
+            Role::Replicate => self == needed,
+            _ => self >= needed,
+        }
     }
 }
 
@@ -57,9 +67,19 @@ pub fn role_of(cert_der: &[u8]) -> Option<Role> {
     if orgs.next().is_some() {
         return None;
     }
-    [Role::Admin, Role::Read, Role::Metrics]
+    [Role::Admin, Role::Read, Role::Metrics, Role::Replicate]
         .into_iter()
         .find(|r| r.org() == org)
+}
+
+/// The name a client certificate (DER) was issued to: its common name. Only
+/// meaningful once the certificate has been verified against the CA.
+pub fn name_of(cert_der: &[u8]) -> Option<String> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let (_, cert) = X509Certificate::from_der(cert_der).ok()?;
+    let mut names = cert.subject().iter_common_name();
+    let name = names.next()?.as_str().ok()?.to_string();
+    names.next().is_none().then_some(name)
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +103,8 @@ pub enum Error {
     CaKey(String),
     #[error("certificate needs at least one server name")]
     NoServerNames,
+    #[error("request: {0}")]
+    Request(String),
 }
 
 fn validity(params: &mut CertificateParams, days: u32) {
@@ -144,14 +166,13 @@ fn load_key(pem: &str) -> Result<PqdsaKeyPair, String> {
         .map_err(|e| format!("not an ML-DSA-65 key: {e}"))
 }
 
-fn leaf(
+fn leaf_params(
     name: &str,
     sans: Vec<String>,
     eku: ExtendedKeyUsagePurpose,
     org: Option<&str>,
     days: u32,
-    ca_key_pem: &str,
-) -> Result<Pem, Error> {
+) -> Result<CertificateParams, Error> {
     let mut p = CertificateParams::new(sans)?;
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, name);
@@ -164,6 +185,18 @@ fn leaf(
     p.extended_key_usages = vec![eku];
     p.use_authority_key_identifier_extension = true;
     validity(&mut p, days);
+    Ok(p)
+}
+
+fn leaf(
+    name: &str,
+    sans: Vec<String>,
+    eku: ExtendedKeyUsagePurpose,
+    org: Option<&str>,
+    days: u32,
+    ca_key_pem: &str,
+) -> Result<Pem, Error> {
+    let p = leaf_params(name, sans, eku, org, days)?;
     let key = new_key()?;
     let cert = p.signed_by(&key, &issuer(ca_key_pem)?)?;
     Ok(Pem {
@@ -195,6 +228,67 @@ pub fn issue_client(ca_key_pem: &str, name: &str, role: Role, days: u32) -> Resu
         days,
         ca_key_pem,
     )
+}
+
+/// A public key that came with a request.
+struct Requested(Vec<u8>);
+
+impl PublicKeyData for Requested {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        &PKCS_ML_DSA_65
+    }
+}
+
+/// Sign a client certificate for `role` over the key in a request made by
+/// [`client_request`]. The name and role are the signer's to say: what the
+/// request asks for doesn't count.
+pub fn sign_client(
+    ca_key_pem: &str,
+    request_pem: &str,
+    name: &str,
+    role: Role,
+    days: u32,
+) -> Result<String, Error> {
+    use x509_parser::certification_request::X509CertificationRequest;
+    use x509_parser::prelude::FromDer;
+
+    let bad = |e: &dyn std::fmt::Display| Error::Request(e.to_string());
+    let der =
+        rustls_pki_types::CertificateSigningRequestDer::from_pem_slice(request_pem.as_bytes())
+            .map_err(|e| bad(&e))?;
+    let (_, csr) = X509CertificationRequest::from_der(&der).map_err(|e| bad(&e))?;
+    let info = &csr.certification_request_info;
+    let key = info.subject_pki.subject_public_key.data.to_vec();
+    UnparsedPublicKey::new(&ML_DSA_65, &key)
+        .verify(info.raw, csr.signature_value.data.as_ref())
+        .map_err(|_| bad(&"it isn't signed by the ML-DSA-65 key it names"))?;
+    let p = leaf_params(
+        name,
+        Vec::new(),
+        ExtendedKeyUsagePurpose::ClientAuth,
+        Some(role.org()),
+        days,
+    )?;
+    Ok(p.signed_by(&Requested(key), &issuer(ca_key_pem)?)?.pem())
+}
+
+/// A request for another Nook's CA to sign a client certificate for `host`, and
+/// its key: the one in `key_pem`, or a new one.
+pub fn client_request(host: &str, key_pem: Option<&str>) -> Result<(String, String), Error> {
+    let key_pem = match key_pem {
+        Some(pem) => pem.to_string(),
+        None => new_key()?.serialize_pem(),
+    };
+    let key = MlDsaKey(load_key(&key_pem).map_err(Error::Request)?);
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, host);
+    p.distinguished_name = dn;
+    Ok((p.serialize_request(&key)?.pem()?, key_pem))
 }
 
 /// A request for another CA to sign a certificate for `host`, and its key: the
@@ -287,6 +381,41 @@ pub fn check_server(ca_pem: &str, cert_pem: &str, key_pem: &str) -> Result<Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_requested_certificate_fits_the_requesters_key() {
+        use rustls_pki_types::CertificateDer;
+
+        let pki = generate(&["nas".into()], "admin", 10, 10).unwrap();
+        let (csr, key) = client_request("nook:admin", None).unwrap();
+        assert_eq!(client_request("other", Some(&key)).unwrap().1, key);
+        let cert = sign_client(&pki.ca.key, &csr, "backup-01", Role::Replicate, 10).unwrap();
+        let der = CertificateDer::from_pem_slice(cert.as_bytes()).unwrap();
+        assert_eq!(role_of(&der), Some(Role::Replicate));
+        assert_eq!(name_of(&der).as_deref(), Some("backup-01"));
+        let (_, parsed) = {
+            use x509_parser::prelude::{FromDer, X509Certificate};
+            X509Certificate::from_der(&der).unwrap()
+        };
+        assert_eq!(
+            parsed.public_key().subject_public_key.data.as_ref(),
+            load_key(&key).unwrap().public_key().as_ref()
+        );
+
+        let (ecdsa, _) = request("nas", None).unwrap();
+        for bad in [ecdsa.as_str(), "", &pki.ca.cert] {
+            assert!(sign_client(&pki.ca.key, bad, "x", Role::Replicate, 10).is_err());
+        }
+    }
+
+    #[test]
+    fn replicating_allows_nothing_else_and_nothing_else_allows_it() {
+        for other in [Role::Metrics, Role::Read, Role::Admin] {
+            assert!(!Role::Replicate.allows(other));
+            assert!(!other.allows(Role::Replicate));
+        }
+        assert!(Role::Replicate.allows(Role::Replicate));
+    }
 
     #[test]
     fn a_request_names_the_host_and_keeps_its_key() {

@@ -20,6 +20,7 @@ nook-config = { version = "0.3.0-rc.4", path = "../nook-config" }
 nook-disks = { version = "0.3.0-rc.4", path = "../nook-disks" }
 nook-host = { version = "0.3.0-rc.4", path = "../nook-host" }
 nook-plan = { version = "0.3.0-rc.4", path = "../nook-plan" }
+nook-zfs = { version = "0.3.0-rc.4", path = "../nook-zfs" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
@@ -39,5 +40,4 @@ workspace = true
 
 [dev-dependencies]
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs_unstable", "pem"] }
-nook-zfs = { path = "../nook-zfs" }
 tempfile = "3.27.0"

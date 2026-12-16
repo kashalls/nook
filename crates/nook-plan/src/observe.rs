@@ -43,6 +43,9 @@ pub struct Observed {
     /// The snapshot policies the helper follows.
     #[serde(default)]
     pub snapshot_retention: BTreeMap<String, nook_config::Keep>,
+    /// Who may fetch from this host, and what it fetches.
+    #[serde(default)]
+    pub replication: nook_config::Replication,
     /// Where the journal is sent.
     #[serde(default)]
     pub log_destinations: Vec<nook_config::LogDestination>,
@@ -64,6 +67,8 @@ pub enum ObserveError {
     Zfs(#[from] nook_zfs::Error),
     #[error("read the network settings: {0}")]
     Network(std::io::Error),
+    #[error("read what is replicated: {0}")]
+    Replication(std::io::Error),
     #[error("read the snapshot policies: {0}")]
     Snapshots(std::io::Error),
     #[error("read the log destinations: {0}")]
@@ -189,6 +194,7 @@ pub fn observe(
         hostname: sys.hostname().ok(),
         network_files: sys.network_files().map_err(ObserveError::Network)?,
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
+        replication: sys.replication().map_err(ObserveError::Replication)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
         nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
         workloads: sys.workloads().map_err(ObserveError::Workloads)?,

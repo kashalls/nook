@@ -157,6 +157,25 @@ groups:
         annotations:
           summary: "Disk {{ $labels.disk }} on {{ $labels.instance }} is at {{ $value }}C"
 
+      - alert: NookReplicationBehind
+        expr: >
+          time() - (nook_replication_latest_timestamp_seconds > 0)
+          > on (instance, pull) group_left () 2 * nook_replication_interval_seconds
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s copy of {{ $labels.dataset }} from {{ $labels.pull }} is {{ $value | humanizeDuration }} old; nookctl copies says why"
+
+      # A first copy can take days.
+      - alert: NookReplicationNoCopy
+        expr: nook_replication_latest_timestamp_seconds == 0
+        for: 2d
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} still has no copy of {{ $labels.dataset }} from {{ $labels.pull }}; nookctl copies says why"
+
       - alert: NookWorkloadDown
         expr: >
           nook_workload_running == 0

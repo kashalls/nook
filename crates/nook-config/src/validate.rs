@@ -344,6 +344,144 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
             }
         }
     }
+    validate_replication(cfg, e);
+}
+
+fn validate_replication(cfg: &Config, e: &mut Errs) {
+    let pools: BTreeSet<&str> = cfg.storage.pools.iter().map(|p| p.name.as_str()).collect();
+    let pool_of = |ds: &str| ds.split('/').next().unwrap_or_default().to_string();
+    let r = &cfg.storage.replication;
+
+    let mut names = BTreeSet::new();
+    for (i, a) in r.allow.iter().enumerate() {
+        let p = format!("storage.replication.allow[{i}]");
+        if !valid_label(&a.name) {
+            e.push(
+                format!("{p}.name"),
+                format!("{:?} is not a valid name", a.name),
+            );
+        } else if !names.insert(&a.name) {
+            e.push(format!("{p}.name"), format!("duplicate name {:?}", a.name));
+        }
+        if a.datasets.is_empty() {
+            e.push(format!("{p}.datasets"), "no datasets");
+        }
+        for (j, ds) in a.datasets.iter().enumerate() {
+            let dp = format!("{p}.datasets[{j}]");
+            if let Err(msg) = valid_dataset_name(ds) {
+                e.push(dp, msg);
+            } else if !pools.contains(pool_of(ds).as_str()) {
+                e.push(
+                    dp,
+                    format!("pool {:?} is not defined in storage.pools", pool_of(ds)),
+                );
+            }
+        }
+    }
+
+    let mut names = BTreeSet::new();
+    let mut copies: BTreeMap<String, String> = BTreeMap::new();
+    for (i, pull) in r.pull.iter().enumerate() {
+        let p = format!("storage.replication.pull[{i}]");
+        if !valid_label(&pull.name) {
+            e.push(
+                format!("{p}.name"),
+                format!("{:?} is not a valid name", pull.name),
+            );
+        } else if !names.insert(&pull.name) {
+            e.push(
+                format!("{p}.name"),
+                format!("duplicate name {:?}", pull.name),
+            );
+        }
+        if pull.from.is_empty() || pull.from.contains(['/', '@', ' ']) {
+            e.push(
+                format!("{p}.from"),
+                "must be a host name or address, with a port if it isn't 51000",
+            );
+        }
+        for (field, pem) in [("ca", &pull.ca), ("cert", &pull.cert)] {
+            if !pem.contains("-----BEGIN CERTIFICATE-----") {
+                e.push(format!("{p}.{field}"), "must be a PEM certificate");
+            }
+            if pem.contains("PRIVATE KEY") {
+                e.push(
+                    format!("{p}.{field}"),
+                    "has a private key in it, which any admin could read back",
+                );
+            }
+        }
+        if pull.keep.kinds().iter().all(|(_, n)| *n == 0) {
+            e.push(
+                format!("{p}.keep"),
+                "keeps nothing; set at least one of hourly, daily, weekly, monthly",
+            );
+        }
+        if let Err(msg) = valid_dataset_name(&pull.into) {
+            e.push(format!("{p}.into"), msg);
+            continue;
+        }
+        if !pull.into.contains('/') {
+            e.push(
+                format!("{p}.into"),
+                "must be a dataset below the pool's own",
+            );
+        }
+        if !pools.contains(pool_of(&pull.into).as_str()) {
+            e.push(
+                format!("{p}.into"),
+                format!(
+                    "pool {:?} is not defined in storage.pools",
+                    pool_of(&pull.into)
+                ),
+            );
+        }
+        if pull.datasets.is_empty() {
+            e.push(format!("{p}.datasets"), "no datasets");
+        }
+        for (j, ds) in pull.datasets.iter().enumerate() {
+            let dp = format!("{p}.datasets[{j}]");
+            if let Err(msg) = valid_dataset_name(ds) {
+                e.push(dp, msg);
+                continue;
+            }
+            let copy = pull.copy_of(ds);
+            if let Some(prev) = copies.insert(copy.clone(), dp.clone()) {
+                e.push(&dp, format!("its copy would be {copy}, as that of {prev}"));
+            }
+        }
+    }
+
+    // Copies have to stay what was sent.
+    let below_copy = |ds: &str| {
+        copies
+            .keys()
+            .find(|c| ds == *c || ds.strip_prefix(*c).is_some_and(|r| r.starts_with('/')))
+    };
+    let datasets = cfg.storage.datasets.iter().enumerate();
+    let policies = cfg.storage.snapshot_policies.iter().enumerate();
+    let exports = cfg.shares.nfs.iter().enumerate();
+    let uses = datasets
+        .map(|(i, d)| (format!("storage.datasets[{i}]"), d.name.as_str()))
+        .chain(policies.flat_map(|(i, p)| {
+            p.datasets
+                .iter()
+                .map(move |d| (format!("storage.snapshotPolicies[{i}]"), d.as_str()))
+        }))
+        .chain(exports.map(|(i, x)| (format!("shares.nfs[{i}]"), x.dataset.as_str())))
+        .chain(cfg.workloads.iter().enumerate().flat_map(|(i, w)| {
+            w.bind
+                .iter()
+                .map(move |b| (format!("workloads[{i}].bind"), b.dataset.as_str()))
+        }));
+    for (path, ds) in uses {
+        if let Some(copy) = below_copy(ds) {
+            e.push(
+                path,
+                format!("{ds} is in {copy}, a copy that storage.replication fetches"),
+            );
+        }
+    }
 }
 
 fn validate_shares(cfg: &Config, e: &mut Errs) {
@@ -849,6 +987,71 @@ storage:
         assert!(has(&e, "already in a snapshot policy"), "{e:?}");
         assert!(has(&e, "no datasets"), "{e:?}");
         assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    const PULL: &str = r#"
+version: v1alpha1
+storage:
+  pools: [ { name: vault, mode: import, guid: "1" } ]
+  datasets: [ { name: vault/home } ]
+  replication:
+    allow: [ { name: other, datasets: [vault/home] } ]
+    pull:
+      - name: home
+        from: tank-01.lan
+        ca: "-----BEGIN CERTIFICATE-----"
+        cert: "-----BEGIN CERTIFICATE-----"
+        datasets: [tank/apps, tank/apps/db, tank]
+        into: vault/home
+        keep: { daily: 30 }
+"#;
+
+    #[test]
+    fn copies_keep_their_place_below_the_dataset_they_go_into() {
+        assert!(errors(PULL).is_empty(), "{:?}", errors(PULL));
+        let cfg: Config = serde_yaml_ng::from_str(PULL).unwrap();
+        let pull = &cfg.storage.replication.pull[0];
+        assert_eq!(pull.copy_of("tank/apps/db"), "vault/home/apps/db");
+        assert_eq!(pull.copy_of("tank"), "vault/home/tank");
+    }
+
+    #[test]
+    fn replication_rules() {
+        for (from, to, needle) in [
+            ("into: vault/home", "into: vault", "below the pool's own"),
+            (
+                "into: vault/home",
+                "into: other/x",
+                "pool \"other\" is not defined",
+            ),
+            ("{ daily: 30 }", "{}", "keeps nothing"),
+            ("tank-01.lan", "https://tank-01", "must be a host name"),
+            (
+                "datasets: [tank/apps,",
+                "datasets: [ssd/apps, tank/apps,",
+                "its copy would be",
+            ),
+            (
+                "name: vault/home }",
+                "name: vault/home/apps }",
+                "a copy that storage.replication",
+            ),
+            (
+                "name: vault/home }",
+                "name: vault/home/apps/x }",
+                "a copy that storage.replication",
+            ),
+            ("{ name: other", "{ name: a:b", "not a valid name"),
+            (
+                "cert: \"-----BEGIN CERTIFICATE-----\"",
+                "cert: \"-----BEGIN CERTIFICATE----- -----BEGIN PRIVATE KEY-----\"",
+                "has a private key",
+            ),
+        ] {
+            assert!(PULL.contains(from), "{from}");
+            let e = errors(&PULL.replacen(from, to, 1));
+            assert!(has(&e, needle), "{to}: {e:?}");
+        }
     }
 
     #[test]
