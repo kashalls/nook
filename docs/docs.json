@@ -1,6 +1,6 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
+  "theme": "maple",
   "version": 2,
   "name": "Tarn",
   "description": "An immutable, API-driven NAS operating system.",
@@ -51,5 +51,8 @@
       { "label": "Releases", "href": "https://github.com/kashalls/tarn/releases" }
     ],
     "primary": { "type": "github", "href": "https://github.com/kashalls/tarn" }
+  },
+  "icons": {
+    "library": "fontawesome"
   }
 }
