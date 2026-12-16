@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: nook-csi
-  labels:
-    # The node plugin mounts volumes for the machine it runs on.
-    pod-security.kubernetes.io/enforce: privileged

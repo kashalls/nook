@@ -53,18 +53,21 @@ The machines need to be `amd64`, with the kernel module `nvme-tcp` loaded for `n
   <Step title="Hand them to the cluster">
     ```sh
     kubectl create namespace nook-csi
-    kubectl -n nook-csi create configmap nook-csi --from-literal=host=nas.lan
+    kubectl label namespace nook-csi pod-security.kubernetes.io/enforce=privileged
     kubectl -n nook-csi create secret generic nook-csi-host \
       --from-file=ca.crt=pki/ca.pem --from-file=tls.crt=k8s/k8s.pem --from-file=tls.key=k8s/k8s-key.pem
     kubectl -n nook-csi create secret generic nook-csi-nvme --from-file=keys
     rm -r keys
     ```
+
+    The label lets the driver mount volumes for the machines that it runs on.
   </Step>
   <Step title="Install the driver">
-    With the host's version for `ref`:
+    With the host's version, and its name or address:
 
     ```sh
-    kubectl apply -k 'https://github.com/kashalls/nook//dist/kubernetes?ref=v0.3.0'
+    helm install nook-csi oci://ghcr.io/kashalls/charts/nook-csi --version 0.3.0 \
+      --namespace nook-csi --set host=nas.lan
     ```
   </Step>
   <Step title="Claim a volume">
@@ -88,6 +91,39 @@ machine:
   kernel:
     modules:
       - name: nvme_tcp
+```
+
+## Change the chart's values
+
+| Value | Default | What it is |
+| --- | --- | --- |
+| `host` | None, and it's required | Name or address of the host |
+| `hostSecret` | `nook-csi-host` | Secret with the certificate |
+| `nvmeSecret` | `nook-csi-nvme` | Secret with the machines' keys |
+| `storageClasses` | `nook-files` and `nook-block` | The StorageClasses to make. A list of your own replaces both |
+
+Everything in an entry of `storageClasses` goes into the StorageClass, except `default`, which makes it the cluster's default:
+
+```yaml
+host: nas.lan
+storageClasses:
+  - name: nook-block
+    default: true
+    reclaimPolicy: Retain
+    parameters:
+      type: block
+      sparse: "true"
+      csi.storage.k8s.io/fstype: ext4
+    mountOptions: [ noatime, discard ]
+    allowVolumeExpansion: true
+```
+
+Kubernetes doesn't let anyone change a StorageClass's parameters, so give a changed one a new name.
+
+To check where the chart came from:
+
+```sh
+gh attestation verify oci://ghcr.io/kashalls/charts/nook-csi:0.3.0 --repo kashalls/nook
 ```
 
 ## What to know

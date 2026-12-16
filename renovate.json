@@ -3,9 +3,6 @@
   "extends": [
     "config:recommended"
   ],
-  "kubernetes": {
-    "managerFilePatterns": ["/^dist/kubernetes/.+\\.yaml$/"]
-  },
   "customManagers": [
     {
       "customType": "regex",
