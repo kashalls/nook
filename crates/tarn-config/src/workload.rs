@@ -358,6 +358,14 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
                 "with network: host the workload's ports are already the host's",
             );
         }
+        if w.network == WorkloadNetwork::Host
+            && w.capabilities.contains(&Capability::NetBindService)
+        {
+            e.push(
+                format!("{p}.capabilities"),
+                "net_bind_service doesn't work with network: host, where ports below 1024 are for the host",
+            );
+        }
         for (j, port) in w.ports.iter().enumerate() {
             let pp = format!("{p}.ports[{j}]");
             if port.host == 0 || port.container == 0 {
@@ -597,7 +605,7 @@ workloads:
         let e = errors(
             r#"
   - { name: ../up, image: "alpine:3", user: nobody, env: { "A=B": x } }
-  - { name: a, image: "ghcr.io/a/b:1", network: host, ports: [ { host: 80, container: 80 } ] }
+  - { name: a, image: "ghcr.io/a/b:1", network: host, capabilities: [net_bind_service], ports: [ { host: 80, container: 80 } ] }
   - { name: a, image: "ghcr.io/a/b:1", bind: [ { dataset: tank/a, path: /a } ] }
   - name: b
     image: ghcr.io/a/b:1
@@ -627,6 +635,7 @@ workloads:
             "workloads[0].user: user \"nobody\"",
             "workloads[0].env",
             "workloads[1].ports: with network: host",
+            "workloads[1].capabilities: net_bind_service doesn't work",
             "workloads[2]: duplicate workload name",
             "workloads[2].user: needed to own",
             "workloads[3].ports[0]: host port 80 is already used by workloads[1].ports[0]",

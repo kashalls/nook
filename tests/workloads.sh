@@ -357,6 +357,43 @@ wait_for "$work/pool/rw/done" web
 [ ! -e "$work/pool/rw/reached-the-host" ] || fail "it can reach the host's services"
 [ "$(lan wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] || fail "its port doesn't answer"
 if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its port"; fi
+[ "$(timeout 3 busybox wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] \
+  || fail "its port doesn't answer the host"
+
+echo "--- a workload on the host's network"
+make_tree "$work/direct.tree"
+for a in httpd wget nslookup timeout ip; do ln -s busybox "$work/direct.tree/bin/$a"; done
+mkdir "$work/direct.tree/www"
+echo "on the host's network" >"$work/direct.tree/www/page"
+d=$(image direct 0 '
+  get() { timeout 3 wget -qO- "http://$1/page"; }
+  httpd -p 8090 -h /www
+  [ "$(get 127.0.0.1:9001)" = "a page" ] && touch /data/direct-host
+  [ "$(get 10.99.0.1:8080)" = "from the container" ] && touch /data/direct-port
+  [ "$(get direct:8090)" = "on the host'"'"'s network" ] && touch /data/direct-name
+  nslookup example.com && touch /data/direct-dns
+  if get 198.18.0.8; then touch /data/direct-around; fi
+  if httpd -p 81 -h /www; then touch /data/direct-low-port; fi
+  if ip link set tarntest0 mtu 1400; then touch /data/direct-link; fi
+  touch /data/direct-done
+  while :; do sleep 1; done
+')
+deploy direct ghcr.io/test/direct:1 "$d" '{
+  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ], "network": "host"
+}' 8
+systemctl start tarn-workload@direct.service || { logs direct; fail "it did not start"; }
+wait_for "$work/pool/rw/direct-done" direct
+check_processes direct 8
+for what in host port name dns; do
+  [ -e "$work/pool/rw/direct-$what" ] || { logs direct; fail "direct-$what is missing"; }
+done
+for what in around low-port link; do
+  [ ! -e "$work/pool/rw/direct-$what" ] || { logs direct; fail "direct-$what shouldn't be there"; }
+done
+[ "$(lan wget -qO- http://10.99.0.1:8090/page)" = "on the host's network" ] || fail "the LAN can't reach it"
+stop direct
+if lan wget -qO- http://10.99.0.1:8090/page; then fail "it still answers"; fi
+[ "$(lan wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] || fail "stopping it broke another's port"
 stop web
 if lan wget -qO- http://10.99.0.1:8080/page; then fail "its port still answers"; fi
 

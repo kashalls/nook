@@ -1,4 +1,5 @@
-//! A network of the workload's own, joined to the host's by one link.
+//! A network of the workload's own, joined to the host's by one link, or the
+//! host's itself.
 //!
 //! The namespace belongs to the host, so nothing in the container, not even
 //! its root, can change how it is set up. The firewall is in place before the
@@ -51,10 +52,17 @@ impl Link {
     }
 }
 
+/// The container's `/etc/resolv.conf` on the host's network, where the resolver
+/// is at another address than the one packed in images.
+pub const HOST_RESOLVER: &str = "nameserver 127.0.0.53\n";
+
 /// The container's `/etc/hosts`. Many programs look their own name up, and
 /// without it here wait for a DNS server that doesn't know it.
-pub fn hosts(name: &str, id_base: u32) -> anyhow::Result<String> {
-    let address = Link::new(id_base)?.address;
+pub fn hosts(network: WorkloadNetwork, name: &str, id_base: u32) -> anyhow::Result<String> {
+    let address = match network {
+        WorkloadNetwork::Private => Link::new(id_base)?.address,
+        WorkloadNetwork::Host => Ipv4Addr::new(127, 0, 1, 1),
+    };
     Ok(format!(
         "127.0.0.1 localhost\n::1 localhost\n{address} {name}\n"
     ))
@@ -94,21 +102,23 @@ fn no_table(table: &str) -> String {
 /// can't allow what [`shared_rules`] doesn't.
 fn rules(table: &str, link: &Link, ports: &[Port]) -> String {
     let Link { name, address } = link;
-    let ports: String = ports
-        .iter()
-        .map(|p| {
+    let ports = |from: &str| -> String {
+        ports.iter().map(|p| {
             let protocol = match p.protocol {
                 Protocol::Tcp => "tcp",
                 Protocol::Udp => "udp",
             };
             format!(
-                "    ip daddr != {SUBNET} fib daddr type local {protocol} dport {} dnat ip to {address}:{}\n",
+                "    {from}ip daddr != {SUBNET} fib daddr type local {protocol} dport {} dnat ip to {address}:{}\n",
                 p.host, p.container
             )
         })
-        .collect();
+        .collect()
+    };
+    let (outside, host) = (ports(""), ports("ip daddr != 127.0.0.0/8 "));
     // Workloads that use another's port, or their own, through the host's
     // address would otherwise get answers from an address they never asked.
+    // What the host and workloads on its network send goes through `output`.
     format!(
         "{}table inet {table} {{
   chain source {{
@@ -124,7 +134,15 @@ fn rules(table: &str, link: &Link, ports: &[Port]) -> String {
   }}
   chain prerouting {{
     type nat hook prerouting priority dstnat; policy accept;
-{ports}  }}
+{outside}  }}
+  chain output {{
+    type nat hook output priority -100; policy accept;
+{host}  }}
+  chain workloads {{
+    type filter hook output priority filter; policy accept;
+    ip daddr {address} ct status dnat accept
+    ip daddr {address} meta skuid >= {ID_BASE} drop
+  }}
   chain postrouting {{
     type nat hook postrouting priority srcnat; policy accept;
     iifname \"{name}\" oifname != {LINKS} masquerade
@@ -172,10 +190,11 @@ pub fn connect(paths: &Paths) -> anyhow::Result<()> {
     let Deployment {
         workload, id_base, ..
     } = read(&paths.deployment)?;
-    ensure!(
-        workload.network == WorkloadNetwork::Private,
-        "this version of Tarn can't give workloads the host's network"
-    );
+    if workload.network == WorkloadNetwork::Host {
+        // The workload's unit joins whatever network has this name.
+        let this = std::process::id().to_string();
+        return command("ip", &["netns", "attach", &own(paths), &this]);
+    }
     let link = Link::new(id_base)?;
     let Link { name, address } = &link;
     let (own, address) = (own(paths), format!("{address}/32"));
@@ -246,8 +265,12 @@ mod tests {
     #[test]
     fn a_container_knows_its_own_name() {
         assert_eq!(
-            hosts("files", ID_BASE + IDS).unwrap(),
+            hosts(WorkloadNetwork::Private, "files", ID_BASE + IDS).unwrap(),
             "127.0.0.1 localhost\n::1 localhost\n198.18.0.2 files\n"
+        );
+        assert_eq!(
+            hosts(WorkloadNetwork::Host, "files", ID_BASE + IDS).unwrap(),
+            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 files\n"
         );
     }
 
@@ -274,6 +297,8 @@ mod tests {
                 "tcp dport 8080 dnat ip to 198.18.0.1:80",
                 "udp dport 53 dnat ip to 198.18.0.1:5353"
             ]
+            .repeat(2),
+            "from outside, and from the host itself"
         );
         assert!(!rules("tarn-app", &link, &[]).contains("dnat ip to"));
     }
