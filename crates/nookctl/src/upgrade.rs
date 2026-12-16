@@ -29,7 +29,11 @@ pub fn signed(ctx: &Context, host: &str, digest: String) -> anyhow::Result<v1alp
     })
 }
 
-pub async fn hostname_and_updates(conn: &Conn) -> anyhow::Result<(String, UpdatesResponse)> {
+/// The host's name and versions, and with `check`, what the update server offers.
+pub async fn hostname_and_updates(
+    conn: &Conn,
+    check: bool,
+) -> anyhow::Result<(String, UpdatesResponse)> {
     let mut c = client(conn).await?;
     let host = c
         .version(VersionRequest {})
@@ -38,7 +42,7 @@ pub async fn hostname_and_updates(conn: &Conn) -> anyhow::Result<(String, Update
         .into_inner()
         .hostname;
     let u = c
-        .updates(UpdatesRequest {})
+        .updates(UpdatesRequest { offline: !check })
         .await
         .map_err(status)?
         .into_inner();
@@ -74,13 +78,13 @@ pub fn render(u: &UpdatesResponse) -> String {
 }
 
 pub async fn updates(conn: &Conn) -> anyhow::Result<()> {
-    let (_, u) = hostname_and_updates(conn).await?;
+    let (_, u) = hostname_and_updates(conn, true).await?;
     print!("{}", render(&u));
     Ok(())
 }
 
 pub async fn reboot(conn: &Conn, ctx: &Context) -> anyhow::Result<()> {
-    let (host, u) = hostname_and_updates(conn).await?;
+    let (host, u) = hostname_and_updates(conn, false).await?;
     request_reboot(conn, ctx, &host, &u.boot_id).await?;
     println!("{host} is rebooting.");
     Ok(())
@@ -110,7 +114,7 @@ pub async fn upgrade(
     to: Option<String>,
     reboot: bool,
 ) -> anyhow::Result<()> {
-    let (host, u) = hostname_and_updates(conn).await?;
+    let (host, u) = hostname_and_updates(conn, to.is_none()).await?;
     let target = match to.or_else(|| Some(u.available.clone()).filter(|v| !v.is_empty())) {
         Some(t) => t,
         None => {
@@ -139,7 +143,7 @@ pub async fn upgrade(
         let start = Instant::now();
         loop {
             tokio::time::sleep(POLL).await;
-            let (_, now) = hostname_and_updates(conn).await?;
+            let (_, now) = hostname_and_updates(conn, false).await?;
             if now.upgrade_version == target {
                 match now.upgrade_state.as_str() {
                     "done" => break,
@@ -169,7 +173,7 @@ pub async fn upgrade(
     let start = Instant::now();
     loop {
         tokio::time::sleep(POLL).await;
-        if let Ok((_, now)) = hostname_and_updates(conn).await
+        if let Ok((_, now)) = hostname_and_updates(conn, false).await
             && now.boot_id != u.boot_id
         {
             if now.running == target {

@@ -38,7 +38,8 @@ pub enum UpgradeState {
 }
 
 pub trait Os: Send + Sync {
-    fn updates(&self) -> Result<Updates, String>;
+    /// What is installed, and with `check`, what the update server offers.
+    fn updates(&self, check: bool) -> Result<Updates, String>;
     /// Start installing `version` into the inactive slot; returns once started.
     fn start_upgrade(&self, version: &str) -> Result<(), String>;
     fn reboot(&self) -> Result<(), String>;
@@ -222,7 +223,7 @@ impl Systemd {
 }
 
 impl Os for Systemd {
-    fn updates(&self) -> Result<Updates, String> {
+    fn updates(&self, check: bool) -> Result<Updates, String> {
         let running = self
             .os_release
             .iter()
@@ -259,9 +260,11 @@ impl Os for Systemd {
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
-            let available = self.sysupdate(&["check-new"])?["available"]
-                .as_str()
-                .map(str::to_string);
+            let available = if check {
+                (self.sysupdate(&["check-new"])?["available"].as_str()).map(str::to_string)
+            } else {
+                None
+            };
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
                 (installed.clone(), available.clone());
             (installed, available)
@@ -355,13 +358,11 @@ impl FakeOs {
 }
 
 impl Os for FakeOs {
-    fn updates(&self) -> Result<Updates, String> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .clone())
+    fn updates(&self, check: bool) -> Result<Updates, String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut u = state.0.clone();
+        u.available.take_if(|_| !check);
+        Ok(u)
     }
 
     fn start_upgrade(&self, version: &str) -> Result<(), String> {
@@ -542,7 +543,7 @@ mod tests {
             boot_id.to_str().unwrap(),
         )
         .with_run_dir(dir.path());
-        let u = os.updates().unwrap();
+        let u = os.updates(true).unwrap();
         assert_eq!(u.running, "0.1.0");
         assert_eq!(u.boot_id, "abc");
         assert_eq!(u.available.as_deref(), Some("0.3.0"));
@@ -550,7 +551,7 @@ mod tests {
         assert_eq!(u.upgrade, None);
 
         os.start_upgrade("0.2.0").unwrap();
-        let u = os.updates().unwrap();
+        let u = os.updates(true).unwrap();
         assert_eq!(
             u.upgrade,
             Some(Upgrade {
@@ -598,7 +599,7 @@ mod tests {
             dir.path().join("boot_id").to_str().unwrap(),
         )
         .with_run_dir(dir.path());
-        assert_eq!(os.updates().unwrap().available, None);
+        assert_eq!(os.updates(true).unwrap().available, None);
         for call in script.calls.lock().unwrap().iter() {
             assert_eq!(
                 call.contains("SuccessExitStatus=1"),
@@ -618,7 +619,10 @@ mod tests {
             dir.path().join("boot_id").to_str().unwrap(),
         )
         .with_run_dir(dir.path());
-        assert!(os.updates().is_err());
+        assert!(os.updates(true).is_err());
+        let offline = os.updates(false).unwrap();
+        assert_eq!(offline.installed, ["0.2.0"]);
+        assert_eq!(offline.available, None);
     }
 
     #[test]

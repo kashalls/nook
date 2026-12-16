@@ -48,7 +48,9 @@ enum Request {
         caller: String,
     },
     Metrics {},
-    Updates {},
+    Updates {
+        check: bool,
+    },
     Upgrade {
         version: String,
         approval: Option<Approval>,
@@ -130,7 +132,7 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             caller,
         } => reply(validated(config).and_then(|c| host.apply(&c, approval.as_ref(), &caller))),
         Request::Metrics {} => reply(host.metrics()),
-        Request::Updates {} => reply(host.updates()),
+        Request::Updates { check } => reply(host.updates(check)),
         Request::Upgrade {
             version,
             approval,
@@ -291,8 +293,8 @@ impl Host for Remote {
         self.call(&Request::Metrics {})
     }
 
-    fn updates(&self) -> Result<Updates, HostError> {
-        self.call(&Request::Updates {})
+    fn updates(&self, check: bool) -> Result<Updates, HostError> {
+        self.call(&Request::Updates { check })
     }
 
     fn upgrade(
