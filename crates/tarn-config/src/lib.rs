@@ -349,6 +349,9 @@ pub struct Pool {
     pub layout: Option<Layout>,
     #[serde(default)]
     pub disks: Vec<DiskRef>,
+    /// Data vdevs beside the first. One the pool doesn't have yet is added to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_vdevs: Vec<ExtraVdev>,
     #[serde(default)]
     pub spares: Vec<DiskRef>,
     /// Pool properties passed to `zpool create -o`.
@@ -362,6 +365,20 @@ impl Pool {
     pub fn guid_u64(&self) -> Option<u64> {
         self.guid.as_deref().and_then(|g| g.parse().ok())
     }
+
+    /// Every disk the config names for data, in any vdev.
+    pub fn data_disks(&self) -> impl Iterator<Item = &DiskRef> {
+        self.disks
+            .iter()
+            .chain(self.extra_vdevs.iter().flat_map(|v| &v.disks))
+    }
+}
+
+/// One whole data vdev, laid out like the pool's others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExtraVdev {
+    pub disks: Vec<DiskRef>,
 }
 
 /// A disk claimed by stable identity. Exactly one of the fields is set.

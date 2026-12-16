@@ -7,7 +7,8 @@ description: "What Tarn will and won't do to your disks, and who can tell it to.
 
 - **Only disks the config names are touched,** matched by WWN or serial, never by `/dev/sdX`.
 - **Data is never overwritten implicitly.** A disk that holds anything (a known signature, ZFS labels inside a partition, or any non-zero bytes at either end) is wiped only if `storage.wipe` names its serial. Its identity is checked again right before writing, and the wipe is refused if the disk or any partition on it is mounted, in a pool, or otherwise held open.
-- **A disk is never claimed twice,** and never if it belongs to an imported pool, or to an exported pool that the same config imports. Device links are resolved again right before `zpool create`.
+- **A disk is never claimed twice,** and never if it belongs to an imported pool, or to an exported pool that the same config imports. Device links are resolved again right before `zpool create` and `zpool add`.
+- **A pool only grows by a vdev like those it has,** and only when `extraVdevs` lists it, the pool is healthy and the config names every disk already in it. A changed `disks` list never adds one, and `zpool add` is never forced.
 - **Pools are imported by GUID,** never forced, never upgraded, and without mounting their datasets.
 - **Datasets are never destroyed.** Those that aren't in the config are reported and left alone.
 - **Properties that can discard data,** such as `volsize`, are not accepted.
@@ -16,11 +17,12 @@ description: "What Tarn will and won't do to your disks, and who can tell it to.
 
 `tarnctl plan` shows every step before anything happens.
 
-**Destructive plans need their hash.** These steps run only with `--approve <hash>`:
+**Plans that destroy data or can't be undone need their hash.** These steps run only with `--approve <hash>`:
 
 - wiping a disk;
 - creating a pool;
 - adding a spare;
+- adding a vdev to a pool;
 - replacing a disk;
 - keeping fewer snapshots;
 - rolling back a workload.

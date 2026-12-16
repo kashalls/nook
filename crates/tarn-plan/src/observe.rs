@@ -123,7 +123,7 @@ pub fn observe(
         .storage
         .pools
         .iter()
-        .flat_map(|p| p.disks.iter().chain(&p.spares))
+        .flat_map(|p| p.data_disks().chain(&p.spares))
         .collect();
     let wipe: BTreeSet<&str> = cfg.storage.wipe.iter().map(|w| w.serial.as_str()).collect();
 

@@ -16,6 +16,9 @@ struct FakePool {
     read_only: bool,
     health: String,
     vdev_type: Option<String>,
+    /// Disks in each vdev of `vdev_type`.
+    width: usize,
+    /// All vdevs' devices, vdev by vdev.
     devices: Vec<PathBuf>,
     spares: Vec<PathBuf>,
     features: Vec<String>,
@@ -81,6 +84,7 @@ impl FakeZfs {
             read_only: false,
             health: "ONLINE".into(),
             vdev_type: None,
+            width: 1,
             devices,
             spares: Vec::new(),
             features: Vec::new(),
@@ -170,10 +174,14 @@ impl Zfs for FakeZfs {
                     .map(|d| leaf(d, st.device_states.get(d).map_or("ONLINE", |s| s)))
                     .collect();
                 let vdevs = match &p.vdev_type {
-                    Some(t) => vec![Vdev {
-                        children: leaves,
-                        ..leaf(Path::new(&format!("{t}-0")), &p.health)
-                    }],
+                    Some(t) => leaves
+                        .chunks(p.width)
+                        .enumerate()
+                        .map(|(i, children)| Vdev {
+                            children: children.to_vec(),
+                            ..leaf(Path::new(&format!("{t}-{i}")), &p.health)
+                        })
+                        .collect(),
                     None => leaves,
                 };
                 let mut groups = BTreeMap::new();
@@ -193,7 +201,11 @@ impl Zfs for FakeZfs {
                     read_only: p.read_only,
                     status: PoolStatus {
                         state: p.health.clone(),
-                        scan: None,
+                        scan: p
+                            .scan
+                            .as_ref()
+                            .filter(|s| s.state == "SCANNING")
+                            .map(|s| format!("{} in progress", s.function.to_lowercase())),
                         errors: Some("No known data errors".into()),
                         vdevs,
                         groups,
@@ -277,6 +289,7 @@ impl Zfs for FakeZfs {
             read_only: false,
             health: "ONLINE".into(),
             vdev_type: req.vdev_type.clone(),
+            width: req.devices.len(),
             devices: req.devices.clone(),
             spares: req.spares.clone(),
             features: vec!["async_destroy".into(), "lz4_compress".into()],
@@ -291,6 +304,16 @@ impl Zfs for FakeZfs {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("add_spare {pool} {}", device.display()))?;
         imported(&mut st, pool)?.spares.push(device.to_path_buf());
+        Ok(())
+    }
+
+    fn add_vdev(&self, pool: &str, vdev_type: Option<&str>, devices: &[PathBuf]) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(
+            &mut st,
+            format!("add_vdev {pool} {vdev_type:?} {}", devices.len()),
+        )?;
+        imported(&mut st, pool)?.devices.extend_from_slice(devices);
         Ok(())
     }
 

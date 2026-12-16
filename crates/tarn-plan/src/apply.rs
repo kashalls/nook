@@ -130,6 +130,18 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             same_disk(inv, device, disk)?;
             z(zfs.add_spare(pool, device))
         }
+        Step::AddVdev {
+            pool,
+            vdev_type,
+            devices,
+            disks,
+            ..
+        } => {
+            for (device, disk) in devices.iter().zip(disks) {
+                same_disk(inv, device, disk)?;
+            }
+            z(zfs.add_vdev(pool, vdev_type.as_deref(), devices))
+        }
         Step::ReplaceDisk {
             pool,
             old,

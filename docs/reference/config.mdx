@@ -122,7 +122,8 @@ Identity says who owns workloads' files. It doesn't create logins on the host.
 | `mode` | required | `import` or `create` |
 | `guid` | | Import only, and required there. A string: `zpool get -H -o value guid tank` |
 | `layout` | | Required to create: `stripe`, `mirror`, `raidz1`, `raidz2` or `raidz3` |
-| `disks` | `[]` | Each with exactly one of `serial` and `wwn`. Required to create. |
+| `disks` | `[]` | The first vdev's disks. An imported pool's can all be here. Each with exactly one of `serial` and `wwn`. Required to create. |
+| `extraVdevs[].disks` | `[]` | One more vdev each, like the first, named the same way. One the pool doesn't have is [added to it](/guides/storage#add-disks-to-a-pool) for good. |
 | `spares` | `[]` | Hot spares, named the same way |
 | `properties` | `{}` | Create only. Pool properties for `zpool create -o` |
 | `readOnly` | `false` | Import only |
@@ -133,6 +134,8 @@ Identity says who owns workloads' files. It doesn't create logins on the host.
 | `mirror`, `raidz1` | 2 |
 | `raidz2` | 3 |
 | `raidz3` | 4 |
+
+Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `stripe` every disk is its own vdev, so that is one.
 
 ### storage.datasets
 

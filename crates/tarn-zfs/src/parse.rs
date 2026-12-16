@@ -355,6 +355,15 @@ errors: No known data errors
         assert_eq!(s.groups["dedup"][0].name, "/dev/nvme2n1");
         assert_eq!(s.spares()[0].state, "AVAIL");
         assert_eq!(s.device_paths().len(), 8);
+        assert!(s.resilvering());
+        assert!(
+            !parse_status(RAIDZ2_WITH_SPARE_IN_USE)
+                .unwrap()
+                .resilvering(),
+            "a finished resilver"
+        );
+        let started = out.replace("resilver in progress", "scrub in progress");
+        assert!(parse_status(&started).unwrap().resilvering());
     }
 
     #[test]

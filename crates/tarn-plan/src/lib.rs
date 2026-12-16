@@ -6,6 +6,7 @@
 //! - a disk with any existing signature is wiped only if `storage.wipe` names its serial;
 //! - pools are imported by GUID, never forced, never upgraded;
 //! - datasets are never destroyed; unmanaged ones are reported;
+//! - a pool only grows by whole vdevs like those it has, listed in `extraVdevs`;
 //! - destructive steps need the plan's hash as approval, so a stale plan can't be applied;
 //! - only Tarn's own networkd files are written or removed.
 
@@ -65,6 +66,17 @@ pub enum Step {
         pool: String,
         device: PathBuf,
         disk: String,
+    },
+    /// Add a data vdev to a pool, for good.
+    #[serde(rename_all = "camelCase")]
+    AddVdev {
+        pool: String,
+        vdev_type: Option<String>,
+        devices: Vec<PathBuf>,
+        /// Kernel names of `devices`.
+        disks: Vec<String>,
+        /// How many data vdevs the pool has afterwards.
+        vdevs: usize,
     },
     #[serde(rename_all = "camelCase")]
     ReplaceDisk {
@@ -174,14 +186,16 @@ impl Step {
         }
     }
 
-    /// Steps that write to disks which may hold data, going back to older data,
-    /// and keeping fewer snapshots, which destroys the oldest. Property changes are never
-    /// destructive because properties that can discard data are not accepted.
+    /// Steps that write to disks which may hold data, adding a vdev, which can't
+    /// be undone, going back to older data, and keeping fewer snapshots, which
+    /// destroys the oldest. Property changes are never destructive because
+    /// properties that can discard data are not accepted.
     pub fn destructive(&self) -> bool {
         match self {
             Step::WipeDisk { .. }
             | Step::CreatePool { .. }
             | Step::AddSpare { .. }
+            | Step::AddVdev { .. }
             | Step::ReplaceDisk { .. }
             | Step::RollBackWorkload { .. } => true,
             Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
@@ -242,6 +256,29 @@ impl fmt::Display for Step {
             ),
             Step::AddSpare { pool, device, .. } => {
                 write!(f, "add spare {} to pool {pool}", device.display())
+            }
+            Step::AddVdev {
+                pool,
+                vdev_type,
+                devices,
+                disks,
+                vdevs,
+            } => {
+                let kind = vdev_type.as_deref().unwrap_or("single-disk");
+                let named: Vec<String> = devices
+                    .iter()
+                    .zip(disks)
+                    .map(|(device, disk)| format!("{} ({disk})", device.display()))
+                    .collect();
+                write!(
+                    f,
+                    "add a {kind} vdev to pool {pool} on {}; the pool then has {vdevs} {kind} vdevs",
+                    named.join(", ")
+                )?;
+                if vdev_type.is_some() {
+                    write!(f, " of {} disks each", devices.len())?;
+                }
+                write!(f, "; this can't be undone")
             }
             Step::ReplaceDisk {
                 pool,
