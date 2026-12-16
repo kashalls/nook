@@ -11,10 +11,10 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-nook-disks = { version = "0.3.0-rc.4", path = "../nook-disks" }
-nook-host = { version = "0.3.0-rc.4", path = "../nook-host" }
-nook-pki = { version = "0.3.0-rc.4", path = "../nook-pki" }
-nook-zfs = { version = "0.3.0-rc.4", path = "../nook-zfs" }
+nook-disks = { version = "0.3.0-rc.5", path = "../nook-disks" }
+nook-host = { version = "0.3.0-rc.5", path = "../nook-host" }
+nook-pki = { version = "0.3.0-rc.5", path = "../nook-pki" }
+nook-zfs = { version = "0.3.0-rc.5", path = "../nook-zfs" }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

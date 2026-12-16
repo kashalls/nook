@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 ratatui = "0.30.0"
-nook-api = { version = "0.3.0-rc.4", path = "../nook-api" }
+nook-api = { version = "0.3.0-rc.5", path = "../nook-api" }
 
 [lints]
 workspace = true
