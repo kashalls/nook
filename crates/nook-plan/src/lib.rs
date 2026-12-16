@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use nook_config::{Deployment, Keep, LogDestination, NfsExport, Owner};
+use nook_config::{Deployment, Keep, LogDestination, NfsExport, Owner, Replication};
 use nook_disks::Signature;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,6 +150,11 @@ pub enum Step {
         to: BTreeMap<String, Keep>,
     },
     #[serde(rename_all = "camelCase")]
+    SetReplication {
+        from: Replication,
+        to: Replication,
+    },
+    #[serde(rename_all = "camelCase")]
     SetLogDestinations {
         from: Vec<LogDestination>,
         to: Vec<LogDestination>,
@@ -218,17 +223,26 @@ impl Step {
             | Step::AttachDisk { .. }
             | Step::ReplaceDisk { .. }
             | Step::RollBackWorkload { .. } => true,
-            Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
-                from.get(ds).is_some_and(|old| {
-                    old.kinds()
-                        .iter()
-                        .zip(new.kinds())
-                        .any(|((_, o), (_, n))| n > 0 && n < *o)
-                })
+            Step::SetSnapshotRetention { from, to } => to
+                .iter()
+                .any(|(ds, new)| from.get(ds).is_some_and(|old| keeps_fewer(old, new))),
+            Step::SetReplication { from, to } => to.pull.iter().any(|new| {
+                from.pull
+                    .iter()
+                    .any(|old| old.name == new.name && keeps_fewer(&old.keep, &new.keep))
             }),
             _ => false,
         }
     }
+}
+
+/// Whether going from `old` to `new` destroys snapshots. A kind that is no
+/// longer kept is left as it is.
+fn keeps_fewer(old: &Keep, new: &Keep) -> bool {
+    old.kinds()
+        .iter()
+        .zip(new.kinds())
+        .any(|((_, o), (_, n))| n > 0 && n < *o)
 }
 
 impl fmt::Display for Step {
@@ -398,6 +412,33 @@ impl fmt::Display for Step {
                     changes.push(format!("{ds} is no longer snapshotted; its snapshots stay"));
                 }
                 write!(f, "snapshots: {}", changes.join("; "))
+            }
+            Step::SetReplication { from, to } => {
+                let mut changes = Vec::new();
+                for r in to.allow.iter().filter(|r| !from.allow.contains(r)) {
+                    changes.push(format!("{} may fetch {}", r.name, r.datasets.join(", ")));
+                }
+                for r in &from.allow {
+                    if !to.allow.iter().any(|t| t.name == r.name) {
+                        changes.push(format!("{} may fetch nothing anymore", r.name));
+                    }
+                }
+                for p in to.pull.iter().filter(|p| !from.pull.contains(p)) {
+                    changes.push(format!(
+                        "{} fetches {} from {} into {}, keeping {}",
+                        p.name,
+                        p.datasets.join(", "),
+                        p.from,
+                        p.into,
+                        p.keep
+                    ));
+                }
+                for p in &from.pull {
+                    if !to.pull.iter().any(|t| t.name == p.name) {
+                        changes.push(format!("{} stops; its copies in {} stay", p.name, p.into));
+                    }
+                }
+                write!(f, "replication: {}", changes.join("; "))
             }
             Step::SetLogDestinations { from, to } => {
                 let mut changes = Vec::new();

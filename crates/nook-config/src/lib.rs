@@ -237,6 +237,60 @@ pub struct Storage {
     pub wipe: Vec<Wipe>,
     #[serde(default)]
     pub snapshot_policies: Vec<SnapshotPolicy>,
+    #[serde(default, skip_serializing_if = "Replication::is_empty")]
+    pub replication: Replication,
+}
+
+/// Copies of datasets between hosts: the one that keeps them fetches them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Replication {
+    /// Who may fetch from this host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Reader>,
+    /// What this host fetches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull: Vec<Pull>,
+}
+
+impl Replication {
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.pull.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Reader {
+    /// The name in its certificate.
+    pub name: String,
+    /// These, without their children.
+    pub datasets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pull {
+    pub name: String,
+    /// The other host, as `nookctl -e` takes it.
+    pub from: String,
+    /// PEM certificate of the CA that signed the other host's certificate.
+    pub ca: String,
+    /// The certificate that the other host's CA signed for this host, in PEM.
+    pub cert: String,
+    /// On the other host: these, without their children.
+    pub datasets: Vec<String>,
+    /// The dataset on this host that the copies go below.
+    pub into: String,
+    pub keep: Keep,
+}
+
+impl Pull {
+    /// Where the copy of `dataset` goes: its place in its pool, below `into`.
+    pub fn copy_of(&self, dataset: &str) -> String {
+        let path = dataset.split_once('/').map_or(dataset, |(_, path)| path);
+        format!("{}/{path}", self.into)
+    }
 }
 
 impl Storage {

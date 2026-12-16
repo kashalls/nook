@@ -4,21 +4,25 @@ use std::sync::Arc;
 
 use nook_api::pki::approval::{self, Verifier};
 use nook_api::pki::{self, Bundle};
+use nook_api::v1alpha1::send_snapshot_request::{Part, Whole};
 use nook_api::v1alpha1::{
-    ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
-    LocateRequest, LogCertificateRequestRequest, PlanRequest, PlanRollbackRequest, PoolsRequest,
-    RollBackRequest, SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest,
+    ActOnWorkloadRequest, ApplyRequest, CopiesRequest, DiskUse, DisksRequest, EventsRequest,
+    GetConfigRequest, LocateRequest, LogCertificateRequestRequest, OffersRequest, PlanRequest,
+    PlanRollbackRequest, PoolsRequest, ReplicationCertificateRequestRequest, RollBackRequest,
+    SendSnapshotRequest, SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest,
     VersionRequest, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
 };
 use nook_disks::fake::FakeInventory;
 use nook_host::{Host, Local};
-use nook_plan::{Plan, Step};
+use nook_plan::{FakeSystem, Plan, Step, System};
 use nook_zfs::fake::FakeZfs;
+use nook_zfs::{CreatePool, Zfs};
 use nookd::Service;
+use nookd::replicate::Replicator;
 use nookd::store::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use tonic::Code;
 
 struct Server {
@@ -26,6 +30,8 @@ struct Server {
     pki: Bundle,
     zfs: Arc<FakeZfs>,
     local: Arc<Local>,
+    sys: Arc<FakeSystem>,
+    replicator: Arc<Replicator>,
     _stop: oneshot::Sender<()>,
     state: tempfile::TempDir,
 }
@@ -51,11 +57,16 @@ fn inventory() -> Arc<FakeInventory> {
 
 /// The fake host, behind a real helper socket where there are Unix sockets, so
 /// these tests cover the privilege split too.
-fn host(dir: &std::path::Path, ca_pem: &str, zfs: Arc<FakeZfs>) -> (Arc<dyn Host>, Arc<Local>) {
+fn host(
+    dir: &std::path::Path,
+    ca_pem: &str,
+    zfs: Arc<FakeZfs>,
+    sys: Arc<FakeSystem>,
+) -> (Arc<dyn Host>, Arc<Local>) {
     let approvals = Verifier::new(ca_pem.as_bytes(), "test-host").unwrap();
     let local = Arc::new(
         Local::new(inventory(), zfs, approvals)
-            .with_system(Arc::new(nook_plan::FakeSystem::new("test-host")))
+            .with_system(sys)
             .with_workloads(Arc::new(nook_host::workloads::FakeWorkloads::default())),
     );
     #[cfg(unix)]
@@ -89,19 +100,23 @@ async fn start() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let zfs = Arc::new(FakeZfs::new());
-    let (host, local) = host(state.path(), &pki.ca.cert, zfs.clone());
+    let sys = Arc::new(FakeSystem::new("test-host"));
+    let (host, local) = host(state.path(), &pki.ca.cert, zfs.clone(), sys.clone());
     let events = Arc::new(nookd::events::Hub::new());
     tokio::spawn(nookd::events::watch(
         host.clone(),
         events.clone(),
         std::time::Duration::from_millis(50),
     ));
+    let replicator = Arc::new(Replicator::new(host.clone(), events.clone(), state.path()));
     let svc = Service {
         host,
         store: Arc::new(Store::open(state.path()).unwrap()),
         hostname: Some("test-host".into()),
         events,
         log_request: state.path().join("client.csr"),
+        replicator: replicator.clone(),
+        sends: Arc::new(Semaphore::new(2)),
     };
     let tls = nook_api::server_tls(
         pki.server.cert.as_bytes(),
@@ -121,6 +136,8 @@ async fn start() -> Server {
         pki,
         zfs,
         local,
+        sys,
+        replicator,
         _stop: tx,
         state,
     }
@@ -630,7 +647,13 @@ async fn metrics_need_a_metrics_or_admin_certificate() {
     tokio::spawn(nookd::serve_metrics(
         listener,
         tls,
-        host(dir.path(), &pki.ca.cert, Arc::new(FakeZfs::new())).0,
+        host(
+            dir.path(),
+            &pki.ca.cert,
+            Arc::new(FakeZfs::new()),
+            Arc::new(FakeSystem::new("test-host")),
+        )
+        .0,
         async {
             let _ = rx.await;
         },
@@ -926,4 +949,171 @@ async fn the_log_certificate_request_is_what_nook_logship_left() {
     assert_eq!(ask().await.unwrap_err().code(), Code::Unavailable);
     std::fs::write(s.state.path().join("client.csr"), "a request").unwrap();
     assert_eq!(ask().await.unwrap(), "a request");
+}
+
+fn add_pool(zfs: &FakeZfs, name: &str, datasets: &[&str]) {
+    zfs.create_pool(&CreatePool {
+        name: name.into(),
+        vdev_type: None,
+        devices: vec![format!("/dev/{name}").into()],
+        spares: vec![],
+        properties: Default::default(),
+        root_properties: Default::default(),
+    })
+    .unwrap();
+    for d in datasets {
+        zfs.create_dataset(d, &Default::default()).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_host_keeps_a_copy_of_anothers_dataset() {
+    let (source, backup) = (start().await, start().await);
+    add_pool(&source.zfs, "tank", &["tank/apps", "tank/secret"]);
+    add_pool(&backup.zfs, "vault", &["vault/home"]);
+    for ds in ["tank/apps", "tank/secret"] {
+        source.zfs.add_snapshot(&format!("{ds}@nook-daily-1"), 1000);
+    }
+
+    // The backup host asks, and the source's admin signs.
+    let request = client(&backup)
+        .await
+        .replication_certificate_request(ReplicationCertificateRequestRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .pem;
+    let sign = |name| {
+        pki::sign_client(&source.pki.ca.key, &request, name, pki::Role::Replicate, 30).unwrap()
+    };
+    let cert = sign("backup-01");
+    let allow = |datasets: &[&str]| nook_config::Replication {
+        allow: vec![nook_config::Reader {
+            name: "backup-01".into(),
+            datasets: datasets.iter().map(|d| d.to_string()).collect(),
+        }],
+        pull: vec![],
+    };
+    source.sys.set_replication(&allow(&["tank/apps"])).unwrap();
+
+    // That certificate is good for nothing else, and others not for that.
+    let (_, key) = backup.replicator.request("backup").unwrap();
+    let connect = |cert: String, key: String| {
+        let (addr, ca) = (source.addr.clone(), source.pki.ca.cert.clone());
+        async move {
+            nook_api::connect(&addr, ca.as_bytes(), cert.as_bytes(), key.as_bytes())
+                .await
+                .unwrap()
+        }
+    };
+    let mut reader = connect(cert.clone(), key.clone()).await;
+    let denied = |e: tonic::Status| assert_eq!(e.code(), Code::PermissionDenied, "{e}");
+    denied(reader.version(VersionRequest {}).await.unwrap_err());
+    denied(reader.pools(PoolsRequest {}).await.unwrap_err());
+    denied(
+        client(&source)
+            .await
+            .offers(OffersRequest {})
+            .await
+            .unwrap_err(),
+    );
+    let offers = reader.offers(OffersRequest {}).await.unwrap().into_inner();
+    let names: Vec<_> = offers.offers.iter().map(|o| &o.dataset[..]).collect();
+    assert_eq!(names, ["tank/apps"]);
+    let ask = |dataset: &str| SendSnapshotRequest {
+        dataset: dataset.into(),
+        part: Some(Part::Snapshot(Whole {
+            name: "nook-daily-1".into(),
+            since: None,
+        })),
+    };
+    let mut refused = reader
+        .send_snapshot(ask("tank/secret"))
+        .await
+        .unwrap()
+        .into_inner();
+    denied(refused.message().await.unwrap_err());
+    let mut other = connect(sign("other"), key).await;
+    let offers = other.offers(OffersRequest {}).await.unwrap().into_inner();
+    assert!(offers.offers.is_empty());
+
+    let pull = nook_config::Pull {
+        name: "home".into(),
+        from: source.addr.clone(),
+        ca: source.pki.ca.cert.clone(),
+        cert,
+        datasets: vec!["tank/apps".into(), "tank/secret".into()],
+        into: "vault/home".into(),
+        keep: nook_config::Keep {
+            daily: 2,
+            ..Default::default()
+        },
+    };
+    backup
+        .sys
+        .set_replication(&nook_config::Replication {
+            allow: vec![],
+            pull: vec![pull],
+        })
+        .unwrap();
+    let every = std::time::Duration::from_millis(50);
+    tokio::spawn(backup.replicator.clone().run(every));
+
+    let mut c = client(&backup).await;
+    let mut wait_for = async |dataset: &str, latest: &str| {
+        for _ in 0..200 {
+            let r = c.copies(CopiesRequest {}).await.unwrap().into_inner();
+            let copy = r.copies.into_iter().find(|c| c.dataset == dataset).unwrap();
+            if copy.latest == latest && (!copy.error.is_empty() || !latest.is_empty()) {
+                return copy;
+            }
+            tokio::time::sleep(every).await;
+        }
+        panic!("{dataset} never got {latest:?}")
+    };
+    let copy = wait_for("tank/apps", "nook-daily-1").await;
+    assert_eq!((copy.copy.as_str(), copy.snapshots), ("vault/home/apps", 1));
+    let secret = wait_for("tank/secret", "").await;
+    assert!(secret.error.contains("doesn't allow"), "{}", secret.error);
+
+    source
+        .zfs
+        .destroy_snapshot("tank/apps@nook-daily-1")
+        .unwrap();
+    source.zfs.add_snapshot("tank/apps@nook-daily-2", 2000);
+    source.zfs.add_snapshot("tank/apps@nook-daily-3", 3000);
+    let mut left = wait_for("tank/apps", "nook-daily-3").await.snapshots;
+    // The oldest goes once the latest is there.
+    for _ in 0..200 {
+        if left == 2 {
+            break;
+        }
+        tokio::time::sleep(every).await;
+        left = wait_for("tank/apps", "nook-daily-3").await.snapshots;
+    }
+    assert_eq!(left, 2, "the oldest was past the number to keep");
+
+    let metrics = backup.local.metrics().unwrap();
+    for line in [
+        r#"nook_replication_interval_seconds{pull="home"} 86400"#,
+        r#"nook_replication_latest_timestamp_seconds{pull="home",dataset="tank/secret"} 0"#,
+    ] {
+        assert!(metrics.contains(line), "{metrics}");
+    }
+    let mut kinds: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        kinds.clear();
+        let all = EventsRequest::default();
+        let mut events = c.events(all).await.unwrap().into_inner();
+        while let Some(e) = events.message().await.unwrap() {
+            kinds.push(e.kind);
+        }
+        if kinds.iter().any(|k| k == "replication.failing") {
+            break;
+        }
+        tokio::time::sleep(every).await;
+    }
+    let count = |kind: &str| kinds.iter().filter(|k| *k == kind).count();
+    assert_eq!(count("replication.copied"), 3, "{kinds:?}");
+    assert_eq!(count("replication.failing"), 1, "{kinds:?}");
 }

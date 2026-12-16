@@ -10,6 +10,7 @@
 pub mod lights;
 pub mod metrics;
 pub mod os;
+pub mod replicate;
 pub mod scrub;
 pub mod smart;
 pub mod snapshots;
@@ -18,11 +19,12 @@ mod socket;
 pub mod workloads;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use nook_config::{Config, Password};
+use nook_config::{Config, Password, Pull, Replication};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
@@ -209,12 +211,38 @@ pub trait Host: Send + Sync {
         after: Option<&str>,
         lines: u32,
     ) -> Result<Vec<LogLine>, HostError>;
+    /// What the host named `reader` in its certificate may fetch.
+    fn offers(&self, reader: &str) -> Result<Vec<Offer>, HostError>;
+    /// Write a part of `dataset` to `out`, if `reader` may have it. What was
+    /// written before an error can be received and resumed.
+    fn send_snapshot(
+        &self,
+        reader: &str,
+        dataset: &str,
+        part: &Part,
+        out: &mut dyn Write,
+    ) -> Result<(), HostError>;
+    /// What this host fetches.
+    fn pulls(&self) -> Result<Vec<Pull>, HostError>;
+    /// The copies that come of that.
+    fn copies(&self) -> Result<Vec<Copy>, HostError>;
+    /// Receive a stream as `snapshot` of the copy that `pull` keeps of `dataset`.
+    fn receive_snapshot(
+        &self,
+        pull: &str,
+        dataset: &str,
+        snapshot: &str,
+        input: &mut dyn Read,
+    ) -> Result<(), HostError>;
+    /// Drop what an interrupted receive left of that copy's next snapshot.
+    fn abandon_copy(&self, pull: &str, dataset: &str) -> Result<(), HostError>;
 }
 
 /// A passphrase is the longest key ZFS takes, at 512 bytes and a line's end.
 const MAX_KEY: usize = 514;
 
 pub use os::{Updates, Upgrade, UpgradeState};
+pub use replicate::{Copy, Next, Offer, Part, Partial};
 pub use workloads::{Action, LogLine, PasswordList, WorkloadInfo, WorkloadList};
 
 /// The host itself, or fakes of it.
@@ -347,6 +375,10 @@ impl Local {
             }
         };
         self.report().record(run, now);
+    }
+
+    fn replication(&self) -> Result<Replication, HostError> {
+        self.sys.replication().map_err(unavailable)
     }
 
     fn report(&self) -> std::sync::MutexGuard<'_, snapshots::Report> {
@@ -586,6 +618,11 @@ impl Host for Local {
             .ok();
         // Not inside the call: it would hold up the policies while zfs answers.
         let snapshots_failing = self.report().failing.len();
+        let copies = self
+            .replication()
+            .and_then(|r| Ok((r.pull, self.copies()?)))
+            .inspect_err(|e| tracing::warn!("metrics: list copies: {}", e.message))
+            .unwrap_or_default();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
@@ -593,7 +630,7 @@ impl Host for Local {
             workloads.as_ref().map(|l| l.workloads.as_slice()),
             snapshots_failing,
             VERSION,
-        ))
+        ) + &metrics::replication(&copies.0, &copies.1))
     }
 
     fn updates(&self, check: bool) -> Result<Updates, HostError> {
@@ -830,6 +867,45 @@ impl Host for Local {
     ) -> Result<Vec<LogLine>, HostError> {
         self.applied_workload(name)?;
         self.workloads.logs(name, after, lines).map_err(unavailable)
+    }
+
+    fn offers(&self, reader: &str) -> Result<Vec<Offer>, HostError> {
+        let cfg = self.replication()?;
+        Ok(replicate::offers(self.zfs.as_ref(), &cfg, reader))
+    }
+
+    fn send_snapshot(
+        &self,
+        reader: &str,
+        dataset: &str,
+        part: &Part,
+        out: &mut dyn Write,
+    ) -> Result<(), HostError> {
+        let cfg = self.replication()?;
+        replicate::send(self.zfs.as_ref(), &cfg, reader, dataset, part, out)
+    }
+
+    fn pulls(&self) -> Result<Vec<Pull>, HostError> {
+        Ok(self.replication()?.pull)
+    }
+
+    fn copies(&self) -> Result<Vec<Copy>, HostError> {
+        replicate::copies(self.zfs.as_ref(), &self.replication()?)
+    }
+
+    fn receive_snapshot(
+        &self,
+        pull: &str,
+        dataset: &str,
+        snapshot: &str,
+        input: &mut dyn Read,
+    ) -> Result<(), HostError> {
+        let cfg = self.replication()?;
+        replicate::receive(self.zfs.as_ref(), &cfg, pull, dataset, snapshot, input)
+    }
+
+    fn abandon_copy(&self, pull: &str, dataset: &str) -> Result<(), HostError> {
+        replicate::abandon(self.zfs.as_ref(), &self.replication()?, pull, dataset)
     }
 }
 

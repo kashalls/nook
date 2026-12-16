@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nook_config::Config;
+use nook_config::{Config, Pull};
 use nook_pki::approval::Approval;
 use nook_plan::Plan;
 use nook_zfs::Snapshot;
@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::snapshots::Report;
 use crate::{
-    Action, Applied, BayInfo, DiskInfo, ErrorKind, Host, HostError, LogLine, PasswordList,
-    PoolsInfo, Updates, WorkloadList,
+    Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, LogLine, Offer, Part,
+    PasswordList, PoolsInfo, Updates, WorkloadList,
 };
 
 /// Longest request the helper reads. Configs are small; this bounds what a
@@ -94,7 +94,51 @@ enum Request {
         after: Option<String>,
         lines: u32,
     },
+    Offers {
+        reader: String,
+    },
+    /// Answered with the stream in blocks, each after its length, and then the
+    /// `Result`.
+    SendSnapshot {
+        reader: String,
+        dataset: String,
+        part: Part,
+    },
+    Pulls {},
+    Copies {},
+    /// Followed by the stream.
+    ReceiveSnapshot {
+        pull: String,
+        dataset: String,
+        snapshot: String,
+    },
+    AbandonCopy {
+        pull: String,
+        dataset: String,
+    },
 }
+
+/// Puts each block's length before it. An empty one is the end.
+struct Blocks<W: Write>(W);
+
+impl<W: Write> Write for Blocks<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let block = &buf[..buf.len().min(MAX_BLOCK)];
+        if block.is_empty() {
+            return Ok(0);
+        }
+        self.0.write_all(&(block.len() as u32).to_be_bytes())?;
+        self.0.write_all(block)?;
+        Ok(block.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Longest block of a stream the helper sends at once.
+const MAX_BLOCK: usize = 1 << 20;
 
 fn reply<T: Serialize>(r: Result<T, HostError>) -> String {
     serde_json::to_string(&r).unwrap_or_else(|e| {
@@ -108,7 +152,8 @@ fn validated(cfg: Config) -> Result<Config, HostError> {
         .map_err(|e| HostError::new(ErrorKind::Invalid, e))
 }
 
-fn dispatch(line: &str, host: &dyn Host) -> String {
+/// Answer the request in `line`. `rest` is what the client sends after it.
+fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read) -> String {
     let req = match serde_json::from_str::<Request>(line) {
         Ok(r) => r,
         Err(e) => {
@@ -172,6 +217,32 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
         Request::WorkloadLogs { name, after, lines } => {
             reply(host.workload_logs(&name, after.as_deref(), lines))
         }
+        Request::Offers { reader } => reply(host.offers(&reader)),
+        Request::Pulls {} => reply(host.pulls()),
+        Request::Copies {} => reply(host.copies()),
+        Request::AbandonCopy { pull, dataset } => reply(host.abandon_copy(&pull, &dataset)),
+        Request::SendSnapshot {
+            reader,
+            dataset,
+            part,
+        } => {
+            let sent = host.send_snapshot(&reader, &dataset, &part, &mut Blocks(conn));
+            // The end of the blocks. If the client is gone, so is the answer.
+            let _ = (&mut &*conn).write_all(&0u32.to_be_bytes());
+            reply(sent)
+        }
+        Request::ReceiveSnapshot {
+            pull,
+            dataset,
+            snapshot,
+        } => {
+            // A slow sender is nookd's to give up on.
+            let _ = conn.set_read_timeout(None);
+            let received = host.receive_snapshot(&pull, &dataset, &snapshot, rest);
+            // Stop a client that is still sending, so that it reads the answer.
+            let _ = conn.shutdown(Shutdown::Read);
+            reply(received)
+        }
     }
 }
 
@@ -179,9 +250,11 @@ fn handle(conn: UnixStream, host: &dyn Host) -> io::Result<()> {
     // A client that never finishes its request mustn't hold a thread forever.
     conn.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut line = String::new();
-    BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line)?;
+    let mut reader = BufReader::new((&conn).take(MAX_REQUEST));
+    reader.read_line(&mut line)?;
+    reader.get_mut().set_limit(u64::MAX);
     let mut out = if line.ends_with('\n') {
-        dispatch(&line, host)
+        dispatch(&line, host, &conn, &mut reader)
     } else {
         reply::<()>(Err(HostError::new(
             ErrorKind::Invalid,
@@ -219,24 +292,36 @@ impl Remote {
         Self { path: path.into() }
     }
 
-    fn call<T: DeserializeOwned>(&self, req: &Request) -> Result<T, HostError> {
-        let unavailable = |e: io::Error| {
-            HostError::new(
-                ErrorKind::Unavailable,
-                format!("helper at {}: {e}", self.path.display()),
-            )
-        };
-        let mut conn = UnixStream::connect(&self.path).map_err(unavailable)?;
+    fn unavailable(&self, e: io::Error) -> HostError {
+        HostError::new(
+            ErrorKind::Unavailable,
+            format!("helper at {}: {e}", self.path.display()),
+        )
+    }
+
+    fn ask(&self, req: &Request) -> Result<UnixStream, HostError> {
         let mut line =
             serde_json::to_string(req).map_err(|e| HostError::new(ErrorKind::Internal, e))?;
         line.push('\n');
-        conn.write_all(line.as_bytes()).map_err(unavailable)?;
-        conn.shutdown(Shutdown::Write).map_err(unavailable)?;
+        UnixStream::connect(&self.path)
+            .and_then(|mut conn| conn.write_all(line.as_bytes()).map(|()| conn))
+            .map_err(|e| self.unavailable(e))
+    }
+
+    fn answer<T: DeserializeOwned>(&self, mut conn: UnixStream) -> Result<T, HostError> {
         let mut answer = String::new();
-        conn.read_to_string(&mut answer).map_err(unavailable)?;
+        conn.read_to_string(&mut answer)
+            .map_err(|e| self.unavailable(e))?;
         serde_json::from_str::<Result<T, HostError>>(&answer).map_err(|e| {
             HostError::new(ErrorKind::Internal, format!("bad answer from helper: {e}"))
         })?
+    }
+
+    fn call<T: DeserializeOwned>(&self, req: &Request) -> Result<T, HostError> {
+        let conn = self.ask(req)?;
+        conn.shutdown(Shutdown::Write)
+            .map_err(|e| self.unavailable(e))?;
+        self.answer(conn)
     }
 }
 
@@ -399,6 +484,74 @@ impl Host for Remote {
             lines,
         })
     }
+
+    fn offers(&self, reader: &str) -> Result<Vec<Offer>, HostError> {
+        self.call(&Request::Offers {
+            reader: reader.into(),
+        })
+    }
+
+    fn send_snapshot(
+        &self,
+        reader: &str,
+        dataset: &str,
+        part: &Part,
+        out: &mut dyn Write,
+    ) -> Result<(), HostError> {
+        let mut conn = self.ask(&Request::SendSnapshot {
+            reader: reader.into(),
+            dataset: dataset.into(),
+            part: part.clone(),
+        })?;
+        let mut block = Vec::new();
+        loop {
+            let mut len = [0; 4];
+            conn.read_exact(&mut len).map_err(|e| self.unavailable(e))?;
+            let len = u32::from_be_bytes(len) as usize;
+            if len == 0 {
+                break;
+            }
+            block.resize(len.min(MAX_BLOCK), 0);
+            conn.read_exact(&mut block)
+                .map_err(|e| self.unavailable(e))?;
+            out.write_all(&block)
+                .map_err(|e| HostError::new(ErrorKind::Aborted, e))?;
+        }
+        self.answer(conn)
+    }
+
+    fn pulls(&self) -> Result<Vec<Pull>, HostError> {
+        self.call(&Request::Pulls {})
+    }
+
+    fn copies(&self) -> Result<Vec<Copy>, HostError> {
+        self.call(&Request::Copies {})
+    }
+
+    fn receive_snapshot(
+        &self,
+        pull: &str,
+        dataset: &str,
+        snapshot: &str,
+        input: &mut dyn Read,
+    ) -> Result<(), HostError> {
+        let mut conn = self.ask(&Request::ReceiveSnapshot {
+            pull: pull.into(),
+            dataset: dataset.into(),
+            snapshot: snapshot.into(),
+        })?;
+        // Whichever side it broke off on, the helper knows what it has.
+        let _ = io::copy(input, &mut conn);
+        let _ = conn.shutdown(Shutdown::Write);
+        self.answer(conn)
+    }
+
+    fn abandon_copy(&self, pull: &str, dataset: &str) -> Result<(), HostError> {
+        self.call(&Request::AbandonCopy {
+            pull: pull.into(),
+            dataset: dataset.into(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -426,6 +579,115 @@ mod tests {
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
         out
+    }
+
+    /// Sends and receives `LEN` bytes, and stops halfway if told to.
+    struct Streams {
+        inner: crate::Local,
+        got: std::sync::Mutex<usize>,
+    }
+
+    const LEN: usize = 3 * MAX_BLOCK + 5;
+
+    macro_rules! forward {
+        ($($name:ident($($arg:ident: $t:ty),*) -> $r:ty;)*) => {
+            $(fn $name(&self, $($arg: $t),*) -> Result<$r, HostError> {
+                self.inner.$name($($arg),*)
+            })*
+        };
+    }
+
+    impl Host for Streams {
+        forward! {
+            disks() -> Vec<DiskInfo>;
+            empty_bays() -> Vec<BayInfo>;
+            locate(disk: &str, on: bool) -> ();
+            pools() -> PoolsInfo;
+            snapshots(dataset: Option<&str>) -> Vec<Snapshot>;
+            snapshot_report() -> Report;
+            plan(cfg: &Config) -> Plan;
+            apply(cfg: &Config, a: Option<&Approval>, c: &str) -> Applied;
+            metrics() -> String;
+            updates(c: bool) -> Updates;
+            upgrade(v: &str, a: Option<&Approval>, c: &str) -> ();
+            reboot(a: Option<&Approval>, c: &str) -> ();
+            workloads() -> WorkloadList;
+            act_on_workload(n: &str, x: Action, a: Option<&Approval>, c: &str) -> ();
+            plan_rollback(n: &str) -> Plan;
+            roll_back(n: &str, a: Option<&Approval>, c: &str) -> Applied;
+            passwords() -> PasswordList;
+            set_password(n: &str, h: &str, a: Option<&Approval>, c: &str) -> ();
+            unlock(d: &str, k: &[u8], a: Option<&Approval>, c: &str) -> ();
+            workload_logs(n: &str, a: Option<&str>, l: u32) -> Vec<LogLine>;
+            offers(r: &str) -> Vec<Offer>;
+            pulls() -> Vec<Pull>;
+            copies() -> Vec<Copy>;
+            abandon_copy(p: &str, d: &str) -> ();
+        }
+
+        fn send_snapshot(
+            &self,
+            _: &str,
+            dataset: &str,
+            _: &Part,
+            out: &mut dyn Write,
+        ) -> Result<(), HostError> {
+            let cut = if dataset == "cut" { LEN / 2 } else { LEN };
+            out.write_all(&vec![7; cut])
+                .map_err(|e| HostError::new(ErrorKind::Internal, e))?;
+            if cut < LEN {
+                return Err(HostError::new(ErrorKind::Unavailable, "broke off"));
+            }
+            Ok(())
+        }
+
+        fn receive_snapshot(
+            &self,
+            _: &str,
+            dataset: &str,
+            _: &str,
+            input: &mut dyn Read,
+        ) -> Result<(), HostError> {
+            if dataset == "cut" {
+                input.read_exact(&mut [0; 10]).unwrap();
+                return Err(HostError::new(ErrorKind::Invalid, "not that"));
+            }
+            *self.got.lock().unwrap() = io::copy(input, &mut io::sink()).unwrap() as usize;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn streams_go_both_ways_and_end_in_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let host = Arc::new(Streams {
+            inner: fake(&pki()),
+            got: Default::default(),
+        });
+        let served = host.clone();
+        std::thread::spawn(move || serve(listener, served));
+        let remote = Remote::new(&path);
+        let part = Part::Resume { token: "1".into() };
+
+        let mut out = Vec::new();
+        remote.send_snapshot("r", "a", &part, &mut out).unwrap();
+        assert_eq!(out, vec![7; LEN]);
+        out.clear();
+        let e = remote
+            .send_snapshot("r", "cut", &part, &mut out)
+            .unwrap_err();
+        assert_eq!((e.message.as_str(), out.len()), ("broke off", LEN / 2));
+
+        let mut input = io::repeat(1).take(LEN as u64);
+        remote.receive_snapshot("p", "a", "s", &mut input).unwrap();
+        assert_eq!(*host.got.lock().unwrap(), LEN);
+        // It never ends by itself.
+        let e = remote
+            .receive_snapshot("p", "cut", "s", &mut io::repeat(1))
+            .unwrap_err();
+        assert_eq!(e.message, "not that");
     }
 
     #[test]

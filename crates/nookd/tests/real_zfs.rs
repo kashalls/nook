@@ -2,13 +2,18 @@
 //! OpenZFS using file-backed vdevs. Needs root and the zfs tools, so it only runs
 //! with NOOK_REAL_ZFS=1 (CI does this on a throwaway runner).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
-use nook_config::Config;
+use nook_api::pki::approval::Verifier;
+use nook_config::{Config, Keep, Pull, Reader, Replication};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Signature};
-use nook_plan::{FakeSystem, Plan, Step, apply, observe, plan};
+use nook_host::replicate::next;
+use nook_host::{Host as _, Local, Next, Part};
+use nook_plan::{FakeSystem, Plan, Step, System as _, apply, observe, plan};
 use nook_zfs::{CliZfs, Zfs};
 
 const VDEV_SIZE: u64 = 128 << 20;
@@ -532,9 +537,11 @@ fn lists_snapshots_with_their_sizes() {
     assert!(matches!(gone, nook_zfs::Error::NotFound(_)), "{gone}");
 }
 
-fn zfs(args: &[&str]) {
-    let st = Command::new("zfs").args(args).status().unwrap();
-    assert!(st.success(), "zfs {args:?} failed");
+fn zfs(args: &[&str]) -> String {
+    let out = Command::new("zfs").args(args).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "zfs {args:?}: {err}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 #[test]
@@ -711,4 +718,169 @@ fn takes_over_a_pool_its_host_never_exported() {
         "{:?}",
         p.steps
     );
+}
+
+/// Goes through the same calls as two hosts would, with a pool for each.
+#[test]
+fn replicates_an_encrypted_dataset_without_its_key() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let (tank, vault) = (
+        format!("nookcisrc{}", std::process::id()),
+        format!("nookcidst{}", std::process::id()),
+    );
+    let _guards = [PoolGuard(tank.clone()), PoolGuard(vault.clone())];
+    for (i, pool) in [&tank, &vault].into_iter().enumerate() {
+        zpool(&["create", pool, h.vdev(i).to_str().unwrap()]);
+    }
+    let key = h.dir.path().join("key");
+    std::fs::write(&key, "correct horse battery").unwrap();
+    let (apps, secret) = (format!("{tank}/apps/db"), format!("{tank}/secret"));
+    let location = format!("keylocation=file://{}", key.display());
+    let encrypted = ["-o", "encryption=on", "-o", "keyformat=passphrase", "-o"];
+    zfs(&[&["create", "-p"], &encrypted[..], &[&location, &apps]].concat());
+    zfs(&["create", &secret]);
+    zfs(&["create", &format!("{vault}/home")]);
+    let write = |dataset: &str, name: &str| {
+        let mut random = std::fs::File::open("/dev/urandom").unwrap().take(8 << 20);
+        let mut f = std::fs::File::create(format!("/{dataset}/{name}")).unwrap();
+        std::io::copy(&mut random, &mut f).unwrap();
+        f.sync_all().unwrap();
+    };
+    write(&apps, "one");
+    write(&secret, "x");
+    zfs(&["snapshot", &format!("{apps}@nook-daily-1")]);
+    zfs(&["snapshot", &format!("{secret}@nook-daily-1")]);
+
+    let pki = nook_api::pki::generate(&["nas".into()], "admin", 1, 1).unwrap();
+    let approvals = Verifier::new(pki.ca.cert.as_bytes(), "nas").unwrap();
+    let sys = Arc::new(FakeSystem::new("nas"));
+    sys.set_replication(&Replication {
+        allow: vec![Reader {
+            name: "backup".into(),
+            datasets: vec![apps.clone()],
+        }],
+        pull: vec![Pull {
+            name: "home".into(),
+            from: "nas".into(),
+            ca: String::new(),
+            cert: String::new(),
+            datasets: vec![apps.clone()],
+            into: format!("{vault}/home"),
+            keep: Keep {
+                daily: 2,
+                ..Keep::default()
+            },
+        }],
+    })
+    .unwrap();
+    let inv = Arc::new(FakeInventory::new(vec![]));
+    let local = Local::new(inv, Arc::new(CliZfs::system()), approvals).with_system(sys);
+
+    let look = || {
+        let offer = &local.offers("backup").unwrap()[0];
+        let pulls = local.pulls().unwrap();
+        next(offer, &local.copies().unwrap()[0], &pulls[0].keep)
+    };
+    let fetch = |cut: Option<usize>| {
+        let Next::Fetch { snapshot, part } = look().unwrap() else {
+            panic!("nothing to fetch: {:?}", look())
+        };
+        let mut stream = Vec::new();
+        local
+            .send_snapshot("backup", &apps, &part, &mut stream)
+            .unwrap();
+        let mut input = &stream[..cut.unwrap_or(stream.len())];
+        let got = local.receive_snapshot("home", &apps, &snapshot, &mut input);
+        (part, stream.len(), got)
+    };
+
+    // A first copy that breaks off goes on where it stopped.
+    let (_, whole, got) = fetch(Some(5 << 20));
+    let e = got.unwrap_err();
+    assert!(whole > 8 << 20);
+    let (part, rest, got) = fetch(None);
+    assert!(matches!(part, Part::Resume { .. }), "{part:?} after {e}");
+    assert!(rest < whole, "{rest} of {whole}");
+    got.unwrap();
+    assert_eq!(look().unwrap(), Next::Nothing);
+
+    let copy = format!("{vault}/home/apps/db");
+    let prop = |name: &str| zfs(&["get", "-H", "-o", "value", name, &copy]);
+    assert_eq!(prop("keystatus"), "unavailable");
+    assert_eq!(prop("readonly"), "on");
+    assert_eq!(prop("canmount"), "noauto");
+    assert_eq!(prop("mounted"), "no");
+
+    // The bookmark is enough once the source deleted the snapshot.
+    write(&apps, "two");
+    for n in [2, 3] {
+        zfs(&["snapshot", &format!("{apps}@nook-daily-{n}")]);
+    }
+    zfs(&["destroy", &format!("{apps}@nook-daily-1")]);
+    for _ in 0..2 {
+        let (part, len, got) = fetch(None);
+        got.unwrap();
+        assert!(matches!(part, Part::Snapshot { since: Some(_), .. }));
+        assert!(len < whole + (1 << 20), "{len} isn't just the changes");
+    }
+    assert_eq!(look().unwrap(), Next::Nothing);
+    let names: Vec<_> = local.copies().unwrap()[0]
+        .snapshots
+        .iter()
+        .map(|p| p.snapshot().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["nook-daily-2", "nook-daily-3"]);
+
+    // With the key the copy can be read, so it is the same data.
+    zfs(&["load-key", "-L", &location["keylocation=".len()..], &copy]);
+    zfs(&["mount", &copy]);
+    let read = |dataset: &str| std::fs::read(format!("/{dataset}/two")).unwrap();
+    assert!(read(&apps) == read(&copy));
+    zfs(&["unmount", &copy]);
+
+    // Another dataset's token doesn't get it sent, and a package of several
+    // snapshots, which could bring properties, isn't received.
+    let sent = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "zfs send {secret}@nook-daily-1 | head -c 4000000 | zfs receive -s {vault}/x"
+        ))
+        .status()
+        .unwrap();
+    assert!(!sent.success());
+    let token = zfs(&[
+        "get",
+        "-H",
+        "-o",
+        "value",
+        "receive_resume_token",
+        &format!("{vault}/x"),
+    ]);
+    let mut out = Vec::new();
+    let e = local
+        .send_snapshot("backup", &apps, &Part::Resume { token }, &mut out)
+        .unwrap_err();
+    assert!(e.message.contains(&secret) && out.is_empty(), "{e}");
+    let package = Command::new("zfs")
+        .args(["send", "--raw", "-R", &format!("{apps}@nook-daily-3")])
+        .output()
+        .unwrap()
+        .stdout;
+    let e = local
+        .receive_snapshot("home", &apps, "nook-daily-3", &mut &package[..])
+        .unwrap_err();
+    assert!(e.message.contains("more in it"), "{e}");
+
+    // A copy that was written to is left as it is.
+    zfs(&["set", "readonly=off", &copy]);
+    zfs(&["mount", &copy]);
+    write(&copy, "mine");
+    zfs(&["unmount", &copy]);
+    zfs(&["snapshot", &format!("{apps}@nook-daily-4")]);
+    let (_, _, got) = fetch(None);
+    let e = got.unwrap_err();
+    assert!(e.message.contains("modified"), "{e}");
 }

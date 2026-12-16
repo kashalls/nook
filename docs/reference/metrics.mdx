@@ -55,6 +55,8 @@ description: "Every Prometheus metric Nook exports, and the alert rules it ships
 | --- | --- | --- |
 | `nook_build_info` | `version` | Build information |
 | `nook_snapshot_policy_failures` | | Datasets whose snapshots the [policies](/guides/storage#snapshots) can't take or delete |
+| `nook_replication_latest_timestamp_seconds` | `pull`, `dataset` | When the latest snapshot of a [copy](/guides/replication) was taken, or 0 before the first |
+| `nook_replication_interval_seconds` | `pull` | The time between the snapshots a pull fetches |
 | `nook_collector_error` | `source` | 1 if collecting from this source failed on this scrape |
 
 ## Alert rules
@@ -74,6 +76,8 @@ From [`dist/prometheus/nook-rules.yaml`](https://github.com/kashalls/nook/blob/m
 | `NookPoolAlmostFull` | warning | A pool is over 80% full for 30 minutes |
 | `NookPoolFull` | critical | A pool is over 90% full for 10 minutes |
 | `NookSnapshotsFailing` | warning | The snapshot policies fail for any dataset for 15 minutes |
+| `NookReplicationBehind` | warning | A copy has been older than two of the intervals it is fetched at for an hour |
+| `NookReplicationNoCopy` | warning | A dataset still has no copy after 2 days |
 | `NookDiskSmartFailing` | critical | A disk reports that it is failing |
 | `NookDiskUnreadableSectors` | warning | A disk has unreadable sectors for 10 minutes |
 | `NookDiskErrorsGrowing` | warning | Reallocations, timeouts, CRC or uncorrectable errors went up in the last day |

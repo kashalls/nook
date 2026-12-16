@@ -6,26 +6,31 @@ use nook_api::events::event;
 use nook_api::pki::Role;
 use nook_api::pki::approval::Approval;
 use nook_api::v1alpha1::{
-    ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, DisksRequest,
-    DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
-    LocateResponse, LogCertificateRequestRequest, LogCertificateRequestResponse, LogLine,
-    PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest, PoolsResponse, RebootRequest,
-    RebootResponse, RollBackRequest, RollBackResponse, SetPasswordRequest, SetPasswordResponse,
-    Severity, Snapshot, SnapshotsRequest, SystemRequest, SystemResponse, UnlockRequest,
-    UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
-    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, CopiesRequest,
+    CopiesResponse, Copy, DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest,
+    GetConfigResponse, LocateRequest, LocateResponse, LogCertificateRequestRequest,
+    LogCertificateRequestResponse, LogLine, Offer, OffersRequest, OffersResponse, PlanRequest,
+    PlanResponse, PlanRollbackRequest, Point, PoolsRequest, PoolsResponse, RebootRequest,
+    RebootResponse, ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse,
+    RollBackRequest, RollBackResponse, SendSnapshotRequest, SetPasswordRequest,
+    SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest, SystemRequest,
+    SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
+    UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest, VersionResponse,
+    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    send_snapshot_request as wire,
 };
 use nook_config::Config;
 use nook_host::workloads::MAX_LINES;
-use nook_host::{Action, ErrorKind, Host, HostError};
+use nook_host::{Action, ErrorKind, Host, HostError, Part};
 use nook_plan::Plan;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::events::Hub;
+use crate::replicate::{QUEUE, Replicator};
 use crate::store::Store;
 
 /// How often a client following a workload's log gets what is new.
@@ -68,6 +73,38 @@ pub struct Service {
     pub events: Arc<Hub>,
     /// Where nook-logship puts the request to sign its certificate.
     pub log_request: PathBuf,
+    pub replicator: Arc<Replicator>,
+    /// One for each stream that other hosts may fetch at once.
+    pub sends: Arc<Semaphore>,
+}
+
+/// How many snapshots other hosts may fetch at once.
+pub const MAX_SENDS: usize = 8;
+
+/// Passes a stream on in the pieces it is written in.
+struct Pieces(mpsc::Sender<Result<SnapshotData, Status>>);
+
+impl std::io::Write for Pieces {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let data = buf.to_vec();
+        self.0
+            .blocking_send(Ok(SnapshotData { data }))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The name of the host that calls, from its certificate, if it has the
+/// replicate role.
+fn reader<T>(req: &Request<T>) -> Result<String, Status> {
+    allow(req, Role::Replicate)?;
+    req.peer_certs()
+        .and_then(|c| nook_api::pki::name_of(c.first()?))
+        .ok_or_else(|| Status::permission_denied("the client certificate has no name"))
 }
 
 /// Who made a request: a short fingerprint of the client certificate.
@@ -514,6 +551,105 @@ impl nook_api::Nook for Service {
                 self.log_request.display()
             ))),
         }
+    }
+
+    async fn replication_certificate_request(
+        &self,
+        req: Request<ReplicationCertificateRequestRequest>,
+    ) -> Result<Response<ReplicationCertificateRequestResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let replicator = self.replicator.clone();
+        let host = self.hostname.clone().unwrap_or_else(nook_host::hostname);
+        let (pem, _) = tokio::task::spawn_blocking(move || replicator.request(&host))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        Ok(Response::new(ReplicationCertificateRequestResponse { pem }))
+    }
+
+    async fn copies(
+        &self,
+        req: Request<CopiesRequest>,
+    ) -> Result<Response<CopiesResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let copies = self.blocking(|h| h.copies()).await?;
+        let copies = copies
+            .into_iter()
+            .map(|c| {
+                let progress = self.replicator.progress_of(&c);
+                let latest = c.snapshots.last();
+                let (fetching, fetched_bytes) = progress.fetching.unwrap_or_default();
+                Copy {
+                    latest: latest.and_then(|p| p.snapshot()).unwrap_or_default().into(),
+                    latest_time: latest.map_or(0, |p| p.created),
+                    snapshots: c.snapshots.len() as u32,
+                    error: progress.error.unwrap_or_default(),
+                    fetching,
+                    fetched_bytes,
+                    pull: c.pull,
+                    dataset: c.dataset,
+                    copy: c.copy,
+                }
+            })
+            .collect();
+        Ok(Response::new(CopiesResponse { copies }))
+    }
+
+    async fn offers(
+        &self,
+        req: Request<OffersRequest>,
+    ) -> Result<Response<OffersResponse>, Status> {
+        let reader = reader(&req)?;
+        let offers = self.blocking(move |h| h.offers(&reader)).await?;
+        let offers = offers
+            .into_iter()
+            .map(|o| Offer {
+                dataset: o.dataset,
+                points: o
+                    .points
+                    .into_iter()
+                    .map(|p| Point {
+                        name: p.name,
+                        guid: p.guid,
+                        txg: p.txg,
+                        created: p.created,
+                    })
+                    .collect(),
+                error: o.error.unwrap_or_default(),
+            })
+            .collect();
+        Ok(Response::new(OffersResponse { offers }))
+    }
+
+    type SendSnapshotStream = ReceiverStream<Result<SnapshotData, Status>>;
+
+    async fn send_snapshot(
+        &self,
+        req: Request<SendSnapshotRequest>,
+    ) -> Result<Response<Self::SendSnapshotStream>, Status> {
+        let reader = reader(&req)?;
+        let SendSnapshotRequest { dataset, part } = req.into_inner();
+        let part = match part {
+            Some(wire::Part::Snapshot(wire::Whole { name, since })) => {
+                Part::Snapshot { name, since }
+            }
+            Some(wire::Part::ResumeToken(token)) => Part::Resume { token },
+            None => return Err(Status::invalid_argument("no part of the dataset")),
+        };
+        let permit = self.sends.clone().try_acquire_owned().map_err(|_| {
+            Status::resource_exhausted(format!("{MAX_SENDS} snapshots are being sent already"))
+        })?;
+        let host = self.host.clone();
+        let (tx, out) = mpsc::channel(QUEUE);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut pieces = Pieces(tx);
+            if let Err(e) = host.send_snapshot(&reader, &dataset, &part, &mut pieces) {
+                tracing::warn!(%reader, %dataset, error = %e, "sending a snapshot failed");
+                let _ = pieces.0.blocking_send(Err(status(e)));
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(out)))
     }
 
     async fn users(&self, req: Request<UsersRequest>) -> Result<Response<UsersResponse>, Status> {

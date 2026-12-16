@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CreatePool, Error, Importable, LOCKED, Pool, PoolStatus, PropValue, Result, Scan, Snapshot,
-    Zfs, parse_importable, parse_scan, parse_status,
+    CreatePool, Error, Importable, LOCKED, Point, Pool, PoolStatus, PropValue, Result, Scan,
+    Snapshot, Token, Zfs, parse_importable, parse_scan, parse_status,
 };
 
 #[derive(Debug)]
@@ -31,6 +31,43 @@ pub trait Runner: Send + Sync {
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
         self.run_with(program, args, &[], timeout)
     }
+
+    /// Run `program` for as long as it takes, copying what it prints to `out`.
+    /// It is killed if `out` fails.
+    fn read_from(&self, program: &str, args: &[String], out: &mut dyn Write) -> io::Result<Output> {
+        let _ = (program, args, out);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Run `program` for as long as it takes, feeding it `input`. If that fails
+    /// the program sees its input end.
+    fn write_to(&self, program: &str, args: &[String], input: &mut dyn Read) -> io::Result<Output> {
+        let _ = (program, args, input);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// How much of a stream is copied at once.
+const CHUNK: usize = 128 << 10;
+
+fn copy(from: &mut dyn Read, to: &mut dyn Write) -> io::Result<()> {
+    let mut buf = vec![0; CHUNK];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
 }
 
 pub struct SystemRunner;
@@ -59,15 +96,8 @@ impl Runner for SystemRunner {
             // One that ends without reading it says why itself.
             let _ = stdin.write_all(input);
         }
-        let drain = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                String::from_utf8_lossy(&buf).into_owned()
-            })
-        };
-        let stdout = drain(Box::new(child.stdout.take().expect("piped")));
-        let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+        let stdout = read_all(child.stdout.take().expect("piped"));
+        let stderr = read_all(child.stderr.take().expect("piped"));
 
         let deadline = Instant::now() + timeout;
         let status = loop {
@@ -88,6 +118,49 @@ impl Runner for SystemRunner {
         };
         Ok(Output {
             code: status.code(),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
+        })
+    }
+
+    fn read_from(&self, program: &str, args: &[String], out: &mut dyn Write) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stderr = read_all(child.stderr.take().expect("piped"));
+        let copied = copy(child.stdout.as_mut().expect("piped"), out);
+        if copied.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        copied?;
+        Ok(Output {
+            code: status.code(),
+            stdout: String::new(),
+            stderr: stderr.join().unwrap_or_default(),
+        })
+    }
+
+    fn write_to(&self, program: &str, args: &[String], input: &mut dyn Read) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdout = read_all(child.stdout.take().expect("piped"));
+        let stderr = read_all(child.stderr.take().expect("piped"));
+        let mut stdin = child.stdin.take().expect("piped");
+        // Whatever went wrong, what it made of its input is the answer.
+        let _ = copy(input, &mut stdin);
+        drop(stdin);
+        Ok(Output {
+            code: child.wait()?.code(),
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
         })
@@ -183,13 +256,18 @@ impl<R: Runner> CliZfs<R> {
         let cmd = format!("{program} {}", args.join(" "));
         let out = self.run(program, &args, input, kind)?;
         if out.code != Some(0) {
-            return Err(Error::Command {
-                cmd,
-                code: out.code,
-                stderr: out.stderr.trim().to_string(),
-            });
+            return Err(failed(cmd, out));
         }
         Ok(out)
+    }
+
+    fn send_to(&self, args: &[&str], out: &mut dyn Write) -> Result<()> {
+        let args: Vec<String> = args.iter().map(|a| s(a)).collect();
+        let o = self.runner.read_from(&self.zfs, &args, out)?;
+        match o.code {
+            Some(0) => Ok(()),
+            _ => Err(failed(format!("{} {}", self.zfs, args.join(" ")), o)),
+        }
     }
 
     fn zpool(&self, kind: Kind, args: Vec<String>) -> Result<String> {
@@ -331,6 +409,59 @@ impl Filesystem {
             .find_map(|dir| Some((dir, dir.canonicalize().ok()?)))?;
         (dir != real).then(|| format!("{} is a link to {}", dir.display(), real.display()))
     }
+}
+
+fn failed(cmd: String, out: Output) -> Error {
+    Error::Command {
+        cmd,
+        code: out.code,
+        stderr: out.stderr.trim().to_string(),
+    }
+}
+
+/// The properties of every copy.
+const COPY: [&str; 2] = ["readonly=on", "canmount=noauto"];
+
+/// What `zfs send -nvt` prints of a token. The token is the other host's to
+/// make up, so anything unknown in it, or there twice, is refused.
+fn parse_token(out: &str) -> std::result::Result<Token, String> {
+    const FLAGS: [&str; 4] = ["embedok", "compressok", "largeblockok", "rawok"];
+    const NUMBERS: [&str; 5] = ["object", "offset", "bytes", "toguid", "fromguid"];
+    let mut lines = out.lines();
+    if lines.next() != Some("resume token contents:") {
+        return Err("no contents".into());
+    }
+    let mut name = None;
+    let mut numbers = BTreeMap::new();
+    for line in lines {
+        if line.is_empty() || line.starts_with("nvlist version: ") {
+            continue;
+        }
+        // What follows the contents is about the send, such as its size.
+        let Some((key, value)) = line.strip_prefix('\t').and_then(|l| l.split_once(" = ")) else {
+            break;
+        };
+        let again = match key {
+            "toname" => name.replace(value.to_string()).is_some(),
+            k if NUMBERS.contains(&k) => {
+                let n = value.strip_prefix("0x").unwrap_or_default();
+                let n = u64::from_str_radix(n, 16).map_err(|_| format!("bad {key}"))?;
+                numbers.insert(key, n).is_some()
+            }
+            k if FLAGS.contains(&k) => false,
+            _ => return Err(format!("{key:?} isn't expected")),
+        };
+        if again {
+            return Err(format!("{key} is there twice"));
+        }
+    }
+    let snapshot = name.ok_or("no toname")?;
+    crate::one_snapshot(&snapshot).map_err(|e| e.to_string())?;
+    Ok(Token {
+        snapshot,
+        guid: *numbers.get("toguid").ok_or("no toguid")?,
+        from_guid: numbers.get("fromguid").copied().unwrap_or(0),
+    })
 }
 
 fn s(v: &str) -> String {
@@ -618,6 +749,100 @@ impl<R: Runner> Zfs for CliZfs<R> {
         .map(drop)
     }
 
+    fn points(&self, dataset: &str) -> Result<Vec<Point>> {
+        let columns = "name,guid,createtxg,creation";
+        let types = "snapshot,bookmark";
+        let args = [
+            "list", "-H", "-p", "-t", types, "-o", columns, "-d", "1", dataset,
+        ];
+        let out = self
+            .zfs(Kind::Query, args.map(s).into())
+            .map_err(|e| match e {
+                Error::Command { stderr, .. } if stderr.ends_with("dataset does not exist") => {
+                    Error::NotFound(format!("dataset {dataset} does not exist"))
+                }
+                e => e,
+            })?;
+        let mut points = out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let bad = || parse_err("zfs list -t snapshot,bookmark", format!("bad line {l:?}"));
+                let num = |v: &str| v.parse::<u64>().map_err(|_| bad());
+                let [name, guid, txg, created] = l.split('\t').collect::<Vec<_>>()[..] else {
+                    return Err(bad());
+                };
+                Ok(Point {
+                    name: name.into(),
+                    guid: num(guid)?,
+                    txg: num(txg)?,
+                    created: num(created)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        points.sort_by_key(|p| p.txg);
+        Ok(points)
+    }
+
+    fn bookmark(&self, snapshot: &str, bookmark: &str) -> Result<()> {
+        let (from, to) = (
+            crate::one_snapshot(snapshot)?,
+            crate::one_bookmark(bookmark)?,
+        );
+        self.zfs(Kind::Change, vec![s("bookmark"), s(from), s(to)])
+            .map(drop)
+    }
+
+    fn destroy_bookmark(&self, name: &str) -> Result<()> {
+        self.zfs(
+            Kind::Change,
+            vec![s("destroy"), s(crate::one_bookmark(name)?)],
+        )
+        .map(drop)
+    }
+
+    fn send(&self, snapshot: &str, base: Option<&str>, out: &mut dyn Write) -> Result<()> {
+        let snapshot = crate::one_snapshot(snapshot)?;
+        match base {
+            None => self.send_to(&["send", "--raw", snapshot], out),
+            Some(base) => {
+                crate::one_snapshot(base).or_else(|_| crate::one_bookmark(base))?;
+                self.send_to(&["send", "--raw", "-i", base, snapshot], out)
+            }
+        }
+    }
+
+    fn read_token(&self, token: &str) -> Result<Token> {
+        let args = vec![s("send"), s("-nvt"), s(crate::one_token(token)?)];
+        // It fails where the snapshot isn't, such as on the receiving host, but
+        // only after it has said what the token asks for.
+        let out = self.run(&self.zfs, &args, &[], Kind::Query)?;
+        parse_token(&out.stdout).map_err(|why| {
+            let said = out.stderr.lines().next().unwrap_or_default();
+            parse_err("zfs send -nvt", format!("{why}; {said}"))
+        })
+    }
+
+    fn resume_send(&self, token: &str, out: &mut dyn Write) -> Result<()> {
+        self.send_to(&["send", "--raw", "-t", crate::one_token(token)?], out)
+    }
+
+    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()> {
+        let mut args = vec![s("receive"), s("-s"), s("-u")];
+        args.extend(COPY.iter().flat_map(|p| [s("-o"), s(p)]));
+        args.push(s(crate::one_snapshot(snapshot)?));
+        let o = self.runner.write_to(&self.zfs, &args, input)?;
+        match o.code {
+            Some(0) => Ok(()),
+            _ => Err(failed(format!("{} {}", self.zfs, args.join(" ")), o)),
+        }
+    }
+
+    fn abandon_receive(&self, dataset: &str) -> Result<()> {
+        self.zfs(Kind::Change, vec![s("receive"), s("-A"), s(dataset)])
+            .map(drop)
+    }
+
     fn scrub(&self, pool: &str) -> Result<()> {
         self.zpool(Kind::Change, vec![s("scrub"), s(pool)])
             .map(drop)
@@ -702,6 +927,164 @@ mod tests {
                 stderr: stderr.into(),
             })
         }
+
+        fn read_from(
+            &self,
+            program: &str,
+            args: &[String],
+            out: &mut dyn Write,
+        ) -> io::Result<Output> {
+            let o = self.run_with(program, args, &[], Duration::ZERO)?;
+            out.write_all(o.stdout.as_bytes())?;
+            Ok(o)
+        }
+
+        fn write_to(
+            &self,
+            program: &str,
+            args: &[String],
+            input: &mut dyn Read,
+        ) -> io::Result<Output> {
+            let mut all = Vec::new();
+            input.read_to_end(&mut all)?;
+            self.run_with(program, args, &all, Duration::ZERO)
+        }
+    }
+
+    const TOKEN: &str = "resume token contents:
+nvlist version: 0
+\tobject = 0x2
+\toffset = 0x4e0000
+\tbytes = 0x10128df60
+\ttoguid = 0x3a
+\ttoname = tank/a@nook-daily-1
+\tcompressok = 1
+\trawok = 1
+";
+
+    #[test]
+    fn sends_and_receives_raw_and_never_forced() {
+        let script = Script::new(vec![
+            (0, "full", ""),
+            (0, "some", ""),
+            (0, "rest", ""),
+            (0, "", ""),
+            (1, "", "cannot receive: no\n"),
+        ]);
+        let z = CliZfs::new(&script);
+        let mut out = Vec::new();
+        z.send("tank/a@x", None, &mut out).unwrap();
+        z.send("tank/a@y", Some("tank/a#x"), &mut out).unwrap();
+        z.resume_send("1-e604ea4bf-e0", &mut out).unwrap();
+        assert_eq!(out, b"fullsomerest");
+        z.receive("vault/a@x", &mut &b"stream"[..]).unwrap();
+        assert_eq!(*script.inputs.lock().unwrap(), b"stream");
+        let e = z.receive("vault/a@x", &mut io::empty()).unwrap_err();
+        assert!(e.to_string().contains("cannot receive: no"), "{e}");
+        let receive = "zfs receive -s -u -o readonly=on -o canmount=noauto vault/a@x";
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            [
+                "zfs send --raw tank/a@x",
+                "zfs send --raw -i tank/a#x tank/a@y",
+                "zfs send --raw -t 1-e604ea4bf-e0",
+                receive,
+                receive,
+            ]
+        );
+        for bad in ["-R", "", "--help", "1 2", "x"] {
+            assert!(z.resume_send(bad, &mut out).is_err(), "{bad}");
+            assert!(z.read_token(bad).is_err(), "{bad}");
+        }
+        assert!(z.send("tank/a", None, &mut out).is_err());
+        assert!(z.send("tank/a@x", Some("-R"), &mut out).is_err());
+        for bad in ["tank/a", "tank/a@x", "tank/a#", "#x", "tank/a#x,y"] {
+            assert!(z.destroy_bookmark(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_what_a_token_asks_for() {
+        let mut token = Token {
+            snapshot: "tank/a@nook-daily-1".into(),
+            guid: 0x3a,
+            from_guid: 0,
+        };
+        assert_eq!(parse_token(TOKEN).unwrap(), token);
+        token.from_guid = 0x39;
+        let more = format!("{TOKEN}\tfromguid = 0x39\nfull send of x estimated size is 1K\n");
+        assert_eq!(parse_token(&more).unwrap(), token);
+
+        for (bad, why) in [
+            (String::new(), "no contents"),
+            (TOKEN.replace("\ttoguid = 0x3a\n", ""), "no toguid"),
+            (format!("{TOKEN}\ttoguid = 0x1\n"), "twice"),
+            (format!("{TOKEN}\ttoname = tank/b@x\n"), "twice"),
+            (
+                format!("{TOKEN}\tbook_redact_snaps = 0x1\n"),
+                "isn't expected",
+            ),
+            (TOKEN.replace("@nook-daily-1", ""), "not a single snapshot"),
+        ] {
+            let e = parse_token(&bad).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn lists_snapshots_and_bookmarks_in_the_order_they_were_taken() {
+        let script = Script::new(vec![
+            (0, "tank/a@y\t2\t20\t200\ntank/a#x\t1\t10\t100\n", ""),
+            (1, "", "cannot open 'tank/b': dataset does not exist\n"),
+        ]);
+        let z = CliZfs::new(&script);
+        let points = z.points("tank/a").unwrap();
+        assert_eq!(points[0].bookmark(), Some("x"));
+        assert_eq!((points[0].guid, points[0].txg), (1, 10));
+        assert_eq!(points[1].snapshot(), Some("y"));
+        assert!(matches!(z.points("tank/b"), Err(Error::NotFound(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_streams_both_ways_and_stops_when_the_other_end_does() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let sh = |script: &str| vec![s("-c"), s(script)];
+        let mut out = Vec::new();
+        let o = SystemRunner
+            .read_from(
+                "sh",
+                &sh("head -c 300000 /dev/zero; echo no >&2; exit 3"),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(
+            (out.len(), o.code, o.stderr.as_str()),
+            (300_000, Some(3), "no\n")
+        );
+        assert!(
+            SystemRunner
+                .read_from("sh", &sh("exec yes"), &mut Full)
+                .is_err()
+        );
+
+        let mut zeros = io::repeat(0).take(300_000);
+        let o = SystemRunner
+            .write_to("sh", &sh("wc -c"), &mut zeros)
+            .unwrap();
+        assert_eq!(o.stdout.trim(), "300000");
+        let o = SystemRunner
+            .write_to("sh", &sh("echo why >&2; exit 1"), &mut io::repeat(0))
+            .unwrap();
+        assert_eq!((o.code, o.stderr.as_str()), (Some(1), "why\n"));
     }
 
     const STATUS: &str = "  pool: tank

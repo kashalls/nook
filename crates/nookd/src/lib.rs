@@ -6,6 +6,7 @@ pub mod health;
 #[cfg(unix)]
 mod images;
 pub mod logship;
+pub mod replicate;
 pub mod service;
 pub mod store;
 pub mod system;

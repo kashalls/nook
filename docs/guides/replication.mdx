@@ -1,0 +1,137 @@
+---
+title: "Replication"
+description: "Keep a copy of a host's datasets on another Nook host."
+---
+
+The host that keeps the copies fetches them. The host that has the data never connects to it, and has no access to it.
+
+| If this host is taken over | What it can do to the other |
+| --- | --- |
+| The one with the data | Nothing: the copies stay, whatever it deletes |
+| The one with the copies | Read the datasets it copies, and nothing else |
+
+The host with the copies needs no open port, so it can be somewhere else, behind a router. It has to reach port 51000 of the other one.
+
+## Set it up
+
+Here `tank-01` has the data, and `backup-01` is to keep the copies.
+
+<Steps>
+  <Step title="Take snapshots">
+    Only snapshots that a [policy](/guides/storage#snapshots) took are copied, so each dataset needs one on `tank-01`, with the kinds you want to copy.
+  </Step>
+  <Step title="Ask for a certificate">
+    `backup-01` makes its own key, which never leaves it, and a request to sign:
+
+    ```sh
+    nookctl -e backup-01.lan replication-request > backup-01.csr
+    ```
+  </Step>
+  <Step title="Sign it with the CA of tank-01">
+    ```sh
+    nookctl pki client --ca-key tank-01/ca-key.pem --name backup-01 \
+      --role replicate --request backup-01.csr -o .
+    ```
+
+    This writes `backup-01.pem`, which isn't secret. It lasts 825 days unless you say otherwise with `--days`; to renew it, sign the same request again.
+  </Step>
+  <Step title="Allow it on tank-01">
+    ```yaml
+    storage:
+      replication:
+        allow:
+          - { name: backup-01, datasets: [tank/apps, tank/media] }
+    ```
+
+    `name` is the one in the certificate.
+  </Step>
+  <Step title="Fetch on backup-01">
+    ```yaml
+    storage:
+      datasets:
+        - name: vault/tank-01
+      replication:
+        pull:
+          - name: tank-01
+            from: tank-01.lan
+            ca: |            # tank-01's ca.pem
+              -----BEGIN CERTIFICATE-----
+              ...
+            cert: |          # backup-01.pem
+              -----BEGIN CERTIFICATE-----
+              ...
+            datasets: [tank/apps, tank/media]
+            into: vault/tank-01
+            keep: { daily: 30, monthly: 12 }
+    ```
+
+    The copy of `tank/apps` is `vault/tank-01/apps`.
+  </Step>
+</Steps>
+
+Then see how it goes:
+
+```sh
+nookctl -e backup-01.lan copies
+```
+
+```text
+PULL     DATASET     COPY                 SNAPSHOTS  LATEST                STATE
+tank-01  tank/apps   vault/tank-01/apps   31         2026-12-15 00:00:12Z  up to date
+tank-01  tank/media  vault/tank-01/media  0          -                     fetching nook-monthly-20261201T000008Z, 1.2 TiB so far
+```
+
+## What is copied
+
+- **The kinds in `keep`.** The host looks for new ones every 5 minutes. The first copy is of the latest snapshot of the kind that lasts longest; earlier ones aren't fetched.
+- **Each dataset by itself.** Its children are only copied if you list them. If you want both, list them from the start: once a child has a copy, its parent can't get one in the same place.
+- **Blocks as they are on disk.** Compression is kept, and an encrypted dataset stays encrypted: the host with the copies never needs its key.
+- **Only changes after the first copy.** `tank-01` bookmarks what was fetched. A bookmark takes next to no space, so `tank-01` can delete its snapshots on schedule even if `backup-01` is away for months.
+- **The rest, if it breaks off.** A transfer goes on where it stopped, after a reboot too. If the snapshot has been deleted meanwhile, it starts over with another.
+
+## What happens to the copies
+
+- They are read-only and not mounted, and none of the source's properties, such as a mountpoint, are applied.
+- `keep` is the host's own. What `tank-01` deletes, or how much it keeps, changes nothing.
+- They can't be shared, given to a workload or put in a snapshot policy while they are being fetched.
+- Dropping a `pull` from the config leaves its copies.
+- Keeping fewer destroys the oldest, so it needs approval.
+
+If a copy and its source no longer have a snapshot in common, such as after you replaced the source, replication of that dataset stops. It never rolls the copy back or starts over by itself, since that would destroy what you have. To start over, fetch into another dataset.
+
+## Know when it fails
+
+An [event](/guides/monitoring#dashboard-and-events) says so once a pull has failed three times in a row, and `nookctl copies` says why. The [alert rules](/reference/metrics#alert-rules) fire when a copy is older than two of the intervals it should be fetched at, or when there still is none after two days.
+
+## Get data back
+
+**Read a copy.** Take its `pull` out of the config of `backup-01` and have the copy mounted. Then you can [share](/guides/sharing) it:
+
+```yaml
+storage:
+  datasets:
+    - name: vault/tank-01/apps
+      properties: { canmount: "on" }
+```
+
+It is still read-only, so you can put the `pull` back afterwards, and it goes on from there. An encrypted one has to be [unlocked](/guides/storage#encrypted-datasets) first.
+
+**Bring a dataset back.** Set up the same thing the other way around: allow `tank-01` to fetch `vault/tank-01/apps`, and have it fetch into a new dataset, such as `tank/restored`. The copy of a copy works like any other. Once it is there, take the `pull` out of the config, and make the dataset an ordinary one:
+
+```yaml
+storage:
+  datasets:
+    - name: tank/restored/tank-01/apps
+      properties: { canmount: "on", readonly: "off" }
+```
+
+## Stop it
+
+Take the name out of `allow` on the host with the data. The certificate is then good for nothing, so there is none to revoke.
+
+## Limits
+
+- Both hosts have to run Nook.
+- There is no limit on bandwidth.
+- A host sends at most 8 snapshots at once.
+- The kernel of the host with the copies reads a stream from the other one. A source that was taken over could attack it through a bug in ZFS, so keep both [updated](/guides/updates).

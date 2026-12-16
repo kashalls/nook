@@ -118,6 +118,9 @@ pub fn run(zfs: &dyn Zfs, retention: &BTreeMap<String, Keep>, now: u64) -> Outco
                         tracing::info!("snapshots: destroyed {name}");
                         out.destroyed.push(name);
                     }
+                    // Another host is fetching it. It goes once that is done.
+                    Err(nook_zfs::Error::Command { stderr, .. })
+                        if stderr.ends_with("dataset is busy") => {}
                     Err(e) => out.fail(dataset, e),
                 }
             }

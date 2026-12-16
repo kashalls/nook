@@ -67,7 +67,7 @@ workloads:
 | `version` | Required. `v1alpha1` |
 | [`host`](#host) | Hostname, network and log shipping |
 | [`identity`](#identity) | Users and groups |
-| [`storage`](#storage) | Pools, datasets, snapshot policies and disks that may be wiped |
+| [`storage`](#storage) | Pools, datasets, snapshot policies, replication and disks that may be wiped |
 | [`shares`](#shares) | NFS exports |
 | [`workloads`](#workloads) | Containers |
 
@@ -154,6 +154,29 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 | `name` | required | |
 | `datasets` | required | A dataset can be in only one policy |
 | `keep` | required | How many to keep: at least one of `hourly`, `daily`, `weekly` and `monthly` |
+
+### storage.replication.allow
+
+Who may [fetch from this host](/guides/replication).
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | The name in the other host's certificate |
+| `datasets` | required | What it may fetch, not including their children |
+
+### storage.replication.pull
+
+What this host fetches from others.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | For `nookctl copies`, events and metrics |
+| `from` | required | The other host's name or address, with a port if it isn't 51000 |
+| `ca` | required | PEM certificate of the CA that signed the other host's |
+| `cert` | required | PEM certificate for this host, signed by the other's CA |
+| `datasets` | required | On the other host, not including their children |
+| `into` | required | A dataset that exists or is in `storage.datasets`. The copy of `tank/a/b` is `<into>/a/b`. |
+| `keep` | required | Which kinds to fetch, and how many to keep, as in `storage.snapshotPolicies` |
 
 ### storage.wipe
 

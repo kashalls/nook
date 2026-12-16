@@ -57,6 +57,7 @@ pub fn authorize<T>(req: &tonic::Request<T>, needed: pki::Role) -> Result<(), to
             pki::Role::Admin => "this call needs an admin client certificate",
             pki::Role::Read => "this call needs a read or admin client certificate",
             pki::Role::Metrics => "this call needs a client certificate with a role",
+            pki::Role::Replicate => "this call needs a replicate client certificate",
         })),
     }
 }
@@ -82,6 +83,8 @@ pub fn endpoint_url(endpoint: &str) -> String {
     }
 }
 
+/// How much a server may send before it hears that some has arrived.
+const WINDOW: u32 = 8 << 20;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
@@ -105,7 +108,10 @@ pub async fn connect(
         .identity(Identity::from_pem(cert_pem, key_pem));
     let endpoint = Endpoint::from_shared(endpoint_url(endpoint))?
         .tls_config(tls)?
-        .connect_timeout(CONNECT_TIMEOUT);
+        .connect_timeout(CONNECT_TIMEOUT)
+        // A window of 64 KiB, the default, would hold up snapshots.
+        .initial_stream_window_size(WINDOW)
+        .initial_connection_window_size(WINDOW);
     // connect_timeout covers only the TCP connect. A port forward, such as
     // QEMU's, accepts that at once and then may never answer the handshake.
     let channel = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect())

@@ -196,6 +196,7 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         Step::RemoveNetworkFile { file } => s(sys.remove_network_file(file)),
         Step::RestartNetwork => s(sys.restart_network()),
         Step::SetSnapshotRetention { to, .. } => s(sys.set_snapshot_retention(to)),
+        Step::SetReplication { to, .. } => s(sys.set_replication(to)),
         Step::SetLogDestinations { to, .. } => s(sys.set_log_destinations(to)),
         Step::SetOwner { dataset, to, .. } => {
             let path = crate::observe::mounted_at(zfs, dataset)

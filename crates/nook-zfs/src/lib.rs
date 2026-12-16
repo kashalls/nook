@@ -4,8 +4,10 @@
 mod cli;
 pub mod fake;
 mod parse;
+pub mod stream;
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -189,6 +191,41 @@ pub struct Snapshot {
     pub referenced: u64,
 }
 
+/// A snapshot or a bookmark: something to send, or to send the changes since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    /// `dataset@name`, or `dataset#name` for a bookmark.
+    pub name: String,
+    /// The same for a snapshot, its bookmarks and its copies.
+    pub guid: u64,
+    /// The order in which a pool's snapshots were taken. A bookmark has that of
+    /// its snapshot.
+    pub txg: u64,
+    pub created: u64,
+}
+
+impl Point {
+    /// The name after `dataset@`, if it is a snapshot.
+    pub fn snapshot(&self) -> Option<&str> {
+        self.name.split_once('@').map(|(_, n)| n)
+    }
+
+    /// The name after `dataset#`, if it is a bookmark.
+    pub fn bookmark(&self) -> Option<&str> {
+        self.name.split_once('#').map(|(_, n)| n)
+    }
+}
+
+/// What a token from an interrupted receive asks `zfs send` for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    /// `dataset@name` where it was sent.
+    pub snapshot: String,
+    pub guid: u64,
+    /// The GUID of the snapshot it builds on, or 0.
+    pub from_guid: u64,
+}
+
 pub trait Zfs: Send + Sync {
     fn pools(&self) -> Result<Vec<Pool>>;
     fn importable(&self) -> Result<Vec<Importable>>;
@@ -241,10 +278,61 @@ pub trait Zfs: Send + Sync {
     /// Put a dataset back to the snapshot `dataset@name`, losing what was
     /// written since. Fails if the dataset has a later snapshot.
     fn rollback(&self, name: &str) -> Result<()>;
+    /// The dataset's own snapshots and bookmarks, oldest first.
+    fn points(&self, dataset: &str) -> Result<Vec<Point>>;
+    /// Make the bookmark `dataset#name` of the snapshot `dataset@name`.
+    fn bookmark(&self, snapshot: &str, bookmark: &str) -> Result<()>;
+    /// Destroy the one bookmark `dataset#name`; anything else is refused.
+    fn destroy_bookmark(&self, name: &str) -> Result<()>;
+    /// Write the snapshot `dataset@name` to `out` as its blocks are on disk, so
+    /// encrypted ones stay so: all of it, or what changed since `base`.
+    fn send(&self, snapshot: &str, base: Option<&str>, out: &mut dyn Write) -> Result<()>;
+    /// What [`Zfs::resume_send`] would send. Fails on a token that asks for
+    /// anything but one snapshot.
+    fn read_token(&self, token: &str) -> Result<Token>;
+    /// Go on with a send where the receive that gave `token` was interrupted.
+    /// ZFS looks for the token's snapshot in the whole pool if it has to, so
+    /// check it with [`Zfs::read_token`] first.
+    fn resume_send(&self, token: &str, out: &mut dyn Write) -> Result<()>;
+    /// Receive a stream as the snapshot `dataset@name`, read-only and unmounted.
+    /// It only ever adds: a dataset that was changed, or whose latest snapshot
+    /// isn't what the stream builds on, is left alone. If the stream breaks off,
+    /// `receive_resume_token` is set on the dataset.
+    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()>;
+    /// Drop what an interrupted receive left.
+    fn abandon_receive(&self, dataset: &str) -> Result<()>;
 }
 
 /// Why [`Zfs::unmounted`] says an encrypted dataset is left out.
 pub const LOCKED: &str = "its key isn't loaded";
+
+/// `token` if it can be one, and so isn't an option to `zfs`.
+fn one_token(token: &str) -> Result<&str> {
+    let ok = token.starts_with(|c: char| c.is_ascii_hexdigit())
+        && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    ok.then_some(token)
+        .ok_or_else(|| invalid("not a token to resume with".into()))
+}
+
+/// `name` if it names exactly one bookmark.
+fn one_bookmark(name: &str) -> Result<&str> {
+    match name.split_once('#') {
+        Some((ds, mark))
+            if !ds.is_empty()
+                && !ds.contains('@')
+                && !mark.is_empty()
+                && !mark.contains(['@', '%', ',', '/', '#'])
+                && !name.contains(char::is_whitespace) =>
+        {
+            Ok(name)
+        }
+        _ => Err(invalid(format!("{name:?} is not a single bookmark"))),
+    }
+}
+
+fn invalid(m: String) -> Error {
+    Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, m))
+}
 
 /// `name` if it names exactly one snapshot. `zfs destroy` would also take a
 /// dataset, a range (`a@x%y`) or a list (`a@x,y`).
@@ -258,9 +346,6 @@ fn one_snapshot(name: &str) -> Result<&str> {
         {
             Ok(name)
         }
-        _ => Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{name:?} is not a single snapshot"),
-        ))),
+        _ => Err(invalid(format!("{name:?} is not a single snapshot"))),
     }
 }

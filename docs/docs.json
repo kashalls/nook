@@ -19,6 +19,7 @@
         "group": "Guides",
         "pages": [
           "guides/storage",
+          "guides/replication",
           "guides/sharing",
           "guides/workloads",
           "guides/monitoring",
@@ -42,8 +43,7 @@
           "internals/image",
           "internals/stagex",
           "internals/development",
-          "internals/ci",
-          "internals/replication"
+          "internals/ci"
         ]
       }
     ]
