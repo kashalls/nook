@@ -1,6 +1,6 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "maple",
+  "theme": "aspen",
   "version": 2,
   "name": "Tarn",
   "description": "An immutable, API-driven NAS operating system.",
