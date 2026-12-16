@@ -1,14 +1,14 @@
 #!/bin/bash
 # Boot an image in QEMU with two blank disks, then drive it from outside with
-# tarnctl: check the latest release on GitHub for an update, create a mirror and
+# nookctl: check the latest release on GitHub for an update, create a mirror and
 # a dataset, run a container, hard-reset the VM, and check that the pool and the
-# container come back. The host gets its keys from `tarnctl image prepare` and
+# container come back. The host gets its keys from `nookctl image prepare` and
 # seals them to an emulated TPM on first boot, and shows its status on the console.
 # Then power off and check the boot disk: a verity /usr in slot A, an empty
 # slot B and a root partition, all created on first boot, and no plain copy of
 # the server key anywhere.
 # Usage: test.sh BUILD-OUTPUT-DIR
-# With TARN_SCREENSHOT set, a PNG of the screen is saved there once a pool exists.
+# With NOOK_SCREENSHOT set, a PNG of the screen is saved there once a pool exists.
 # The image must trust the release key in keys/tarn-updates.asc.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,7 +19,7 @@ disk "$(image_in "$1")"
 # at GitHub, as releases are, with a systemd credential.
 for t in sysupdate/*.transfer; do
     printf 'f~ /etc/sysupdate.d/%s 0644 - - - %s\n' "$(basename "$t")" \
-        "$(sed 's|@URL@|https://github.com/kashalls/tarn/releases/latest/download|' "$t" | base64 -w 0)"
+        "$(sed 's|@URL@|https://github.com/kashalls/nook/releases/latest/download|' "$t" | base64 -w 0)"
 done >"$work/tmpfiles.extra"
 vm -smbios "type=11,value=io.systemd.credential.binary:tmpfiles.extra=$(base64 -w 0 "$work/tmpfiles.extra")"
 up
@@ -32,7 +32,7 @@ mirror_config
 c pools | tee "$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
 # networkd picked up the applied settings, not the image's fallback.
-wait_for 'Configuring with /etc/systemd/network/10-tarn-00.network' 60
+wait_for 'Configuring with /etc/systemd/network/10-nook-00.network' 60
 for _ in $(seq 15); do
     c events >"$work/events"
     grep -q 'pool tank imported' "$work/events" && break
@@ -41,11 +41,11 @@ done
 cat "$work/events"
 grep -q 'config generation 1 applied by' "$work/events"
 grep -q 'pool tank imported' "$work/events" || { echo "no event for the new pool" >&2; exit 1; }
-c version | grep -q '^host:   tarn-ci ' || { echo "the hostname wasn't applied" >&2; exit 1; }
-if [ -n "${TARN_SCREENSHOT:-}" ]; then
+c version | grep -q '^host:   nook-ci ' || { echo "the hostname wasn't applied" >&2; exit 1; }
+if [ -n "${NOOK_SCREENSHOT:-}" ]; then
     # Let the console redraw with the new pool first.
     sleep 6
-    monitor "screendump $TARN_SCREENSHOT -f png"
+    monitor "screendump $NOOK_SCREENSHOT -f png"
 fi
 
 # Ship the journal over TLS to a receiver on the runner, which the VM reaches
@@ -53,7 +53,7 @@ fi
 (
     cd "$work"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-        -subj /CN=tarn-test-ca -keyout ca.key -out ca.pem \
+        -subj /CN=nook-test-ca -keyout ca.key -out ca.pem \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2>/dev/null
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=10.0.2.2 \
         -keyout syslog.key -out syslog.csr 2>/dev/null
@@ -63,29 +63,29 @@ fi
 )
 python3 ./syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/syslog.out" 6514 &
 {
-    sed -n '1,/^  hostname:/p' "$work/tarn.yaml"
+    sed -n '1,/^  hostname:/p' "$work/nook.yaml"
     printf '  logging:\n    destinations:\n      - endpoint: "tls://10.0.2.2:6514"\n        format: rfc5424\n        ca: |\n'
     sed 's/^/          /' "$work/ca.pem"
-    sed '1,/^  hostname:/d' "$work/tarn.yaml"
+    sed '1,/^  hostname:/d' "$work/nook.yaml"
 } >"$work/logging.yaml"
-mv "$work/logging.yaml" "$work/tarn.yaml"
+mv "$work/logging.yaml" "$work/nook.yaml"
 # Shipping logs changes no data, so it applies without approval.
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 for _ in $(seq 30); do
-    grep -qa 'tarnd' "$work/syslog.out" 2>/dev/null && break
+    grep -qa 'nookd' "$work/syslog.out" 2>/dev/null && break
     sleep 2
 done
-grep -qa 'tarnd' "$work/syslog.out" || { echo "no logs reached the syslog receiver" >&2; exit 1; }
+grep -qa 'nookd' "$work/syslog.out" || { echo "no logs reached the syslog receiver" >&2; exit 1; }
 echo "syslog messages received: $(python3 ./syslog-receiver.py check "$work/syslog.out")"
 
 # Export tank/media over NFS and mount it from the runner. QEMU's user
 # networking makes the runner 10.0.2.2, from an unprivileged port.
-cat >>"$work/tarn.yaml" <<'YAML'
+cat >>"$work/nook.yaml" <<'YAML'
 shares:
   nfs:
     - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
 YAML
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 mkdir -p "$work/nfs"
 sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2 127.0.0.1:/tank/media "$work/nfs"
 owner=$(stat -c '%u:%g %a' "$work/nfs")
@@ -98,7 +98,7 @@ sudo umount "$work/nfs"
 
 # Containers from registries: one as a user that owns its dataset, and one that
 # answers on a port of the host's.
-cat >>"$work/tarn.yaml" <<'YAML'
+cat >>"$work/nook.yaml" <<'YAML'
 identity:
   groups: [ { name: media, gid: 2000 } ]
   users: [ { name: media, uid: 2000, groups: [media] } ]
@@ -133,7 +133,7 @@ running() {
     echo "the workload isn't running" >&2
     exit 1
 }
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 running
 answers
 c workload logs pause | tee "$work/logs"
@@ -154,7 +154,7 @@ running
 answers
 c pools | tee "$work/pools"
 grep -q 'pool:   tank' "$work/pools"
-c plan -f "$work/tarn.yaml" | tee "$work/plan"
+c plan -f "$work/nook.yaml" | tee "$work/plan"
 grep -q 'No changes' "$work/plan"
 # tank was created after the first boot's scrub check, so the helper scrubs it
 # when it starts again.
@@ -173,25 +173,25 @@ if grep -E 'systemd-sysctl\[[0-9]+\]: .*(Couldn.t|Failed)' "$work/console.log"; 
     echo "a sysctl didn't apply" >&2
     exit 1
 fi
-grep -q 'Started.*tarn-console.service' "$work/console.log"
-if grep -E 'tarn-console.service: (Main process exited|Failed|Scheduled restart)' "$work/console.log"; then
+grep -q 'Started.*nook-console.service' "$work/console.log"
+if grep -E 'nook-console.service: (Main process exited|Failed|Scheduled restart)' "$work/console.log"; then
     echo "the console status screen stopped" >&2
     exit 1
 fi
 grep -q 'Finished.*systemd-veritysetup@usr.service\|Started.*systemd-veritysetup@usr.service' "$work/console.log"
-for f in tarn.ca.pem tarn.server.pem tarn.server-key.pem; do
+for f in nook.ca.pem nook.server.pem nook.server-key.pem; do
     grep -q "sealed $f with host+tpm2" "$work/console.log" || { echo "$f was not sealed to the TPM" >&2; exit 1; }
 done
 poweroff
 layout | tee "$work/layout"
 check() { grep -qiP "$1" "$work/layout" || { echo "missing partition: $1" >&2; exit 1; }; }
-check "^tarn_[^\t]+\t$usr\t"
-check "^tarn_[^\t]+_verity\t$usr_verity\t"
-check "^tarn_[^\t]+_verity_sig\t$usr_sig\t"
+check "^nook_[^\t]+\t$usr\t"
+check "^nook_[^\t]+_verity\t$usr_verity\t"
+check "^nook_[^\t]+_verity_sig\t$usr_sig\t"
 check "^_empty\t$usr\t"
 check "^_empty\t$usr_verity\t"
 check "^_empty\t$usr_sig\t"
-check "^tarn_root\t$root\t"
+check "^nook_root\t$root\t"
 
 # The second boot came up from the sealed credentials alone: the plain key is gone.
 if grep -aqF "$(sed -n 2p "$work/pki/server-key.pem")" "$work/boot.raw"; then

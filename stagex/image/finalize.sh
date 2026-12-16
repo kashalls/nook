@@ -5,12 +5,12 @@ set -eu
 : "${IMAGE_VERSION:?}"
 
 cat >/usr/lib/os-release <<EOF
-NAME="Tarn"
-ID=tarn
-PRETTY_NAME="Tarn $IMAGE_VERSION"
-IMAGE_ID=tarn
+NAME="Nook"
+ID=nook
+PRETTY_NAME="Nook $IMAGE_VERSION"
+IMAGE_ID=nook
 IMAGE_VERSION=$IMAGE_VERSION
-HOME_URL="https://github.com/kashalls/tarn"
+HOME_URL="https://github.com/kashalls/nook"
 EOF
 rm -f /etc/os-release
 ln -s ../usr/lib/os-release /etc/os-release
@@ -70,8 +70,8 @@ find /usr/share/terminfo -mindepth 1 -type d -empty -delete
 ver=$(ls /usr/share/zfs/compatibility.d | sed -n 's/^openzfs-\([0-9]*\.[0-9]*\)$/\1/p' |
     sort -t. -k1,1n -k2,2n | tail -n 1)
 [ -n "$ver" ] || { echo "no OpenZFS compatibility list" >&2; exit 1; }
-mkdir -p /usr/share/tarn
-cp "/usr/share/zfs/compatibility.d/openzfs-$ver" /usr/share/tarn/zfs-features
+mkdir -p /usr/share/nook
+cp "/usr/share/zfs/compatibility.d/openzfs-$ver" /usr/share/nook/zfs-features
 
 # zed's scripts. Its own agents, which fault disks and activate spares, are
 # built in. /etc/zfs/zed.d links to this directory, which zed must find.

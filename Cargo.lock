@@ -1463,6 +1463,224 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-api"
+version = "0.3.0-rc.3"
+dependencies = [
+ "aws-lc-rs",
+ "nook-disks",
+ "nook-pki",
+ "nook-zfs",
+ "prost",
+ "protox",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+]
+
+[[package]]
+name = "nook-config"
+version = "0.3.0-rc.3"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "serde",
+ "serde_yaml_ng",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nook-dash"
+version = "0.3.0-rc.3"
+dependencies = [
+ "nook-api",
+ "ratatui",
+]
+
+[[package]]
+name = "nook-disks"
+version = "0.3.0-rc.3"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "nook-helper"
+version = "0.3.0-rc.3"
+dependencies = [
+ "anyhow",
+ "clap",
+ "netlink-sys",
+ "nook-disks",
+ "nook-host",
+ "nook-pki",
+ "nook-zfs",
+ "rustix",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "nook-host"
+version = "0.3.0-rc.3"
+dependencies = [
+ "nook-config",
+ "nook-disks",
+ "nook-pki",
+ "nook-plan",
+ "nook-zfs",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "nook-oci"
+version = "0.3.0-rc.3"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "flate2",
+ "hex",
+ "nook-config",
+ "rustls",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
+name = "nook-pki"
+version = "0.3.0-rc.3"
+dependencies = [
+ "aws-lc-rs",
+ "hex",
+ "rcgen",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "x509-parser",
+]
+
+[[package]]
+name = "nook-plan"
+version = "0.3.0-rc.3"
+dependencies = [
+ "hex",
+ "nook-config",
+ "nook-disks",
+ "nook-zfs",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nook-workload"
+version = "0.3.0-rc.3"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nix 0.32.0",
+ "nook-config",
+ "nook-oci",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nook-zfs"
+version = "0.3.0-rc.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nookctl"
+version = "0.3.0-rc.3"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dirs",
+ "fatfs",
+ "md4",
+ "nook-api",
+ "nook-config",
+ "nook-dash",
+ "nook-disks",
+ "nook-host",
+ "nook-pki",
+ "nook-plan",
+ "nook-zfs",
+ "nookd",
+ "ratatui",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
+name = "nookd"
+version = "0.3.0-rc.3"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "hex",
+ "hyper-util",
+ "if-addrs",
+ "nook-api",
+ "nook-config",
+ "nook-dash",
+ "nook-disks",
+ "nook-host",
+ "nook-oci",
+ "nook-plan",
+ "nook-zfs",
+ "ratatui",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2578,224 +2796,6 @@ checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
-]
-
-[[package]]
-name = "tarn-api"
-version = "0.3.0-rc.3"
-dependencies = [
- "aws-lc-rs",
- "prost",
- "protox",
- "rustls",
- "rustls-pki-types",
- "tarn-disks",
- "tarn-pki",
- "tarn-zfs",
- "thiserror 2.0.21",
- "tokio",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
-name = "tarn-config"
-version = "0.3.0-rc.3"
-dependencies = [
- "base64 0.23.1",
- "hex",
- "serde",
- "serde_yaml_ng",
- "sha2 0.11.3",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tarn-dash"
-version = "0.3.0-rc.3"
-dependencies = [
- "ratatui",
- "tarn-api",
-]
-
-[[package]]
-name = "tarn-disks"
-version = "0.3.0-rc.3"
-dependencies = [
- "libc",
- "serde",
- "tempfile",
-]
-
-[[package]]
-name = "tarn-helper"
-version = "0.3.0-rc.3"
-dependencies = [
- "anyhow",
- "clap",
- "netlink-sys",
- "rustix",
- "tarn-disks",
- "tarn-host",
- "tarn-pki",
- "tarn-zfs",
- "tempfile",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "tarn-host"
-version = "0.3.0-rc.3"
-dependencies = [
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tarn-config",
- "tarn-disks",
- "tarn-pki",
- "tarn-plan",
- "tarn-zfs",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "tarn-oci"
-version = "0.3.0-rc.3"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "flate2",
- "hex",
- "rustls",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tar",
- "tarn-config",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
-name = "tarn-pki"
-version = "0.3.0-rc.3"
-dependencies = [
- "aws-lc-rs",
- "hex",
- "rcgen",
- "rustls-pki-types",
- "rustls-webpki",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "x509-parser",
-]
-
-[[package]]
-name = "tarn-plan"
-version = "0.3.0-rc.3"
-dependencies = [
- "hex",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.11.3",
- "tarn-config",
- "tarn-disks",
- "tarn-zfs",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tarn-workload"
-version = "0.3.0-rc.3"
-dependencies = [
- "anyhow",
- "clap",
- "nix 0.32.0",
- "serde",
- "serde_json",
- "tarn-config",
- "tarn-oci",
-]
-
-[[package]]
-name = "tarn-zfs"
-version = "0.3.0-rc.3"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tarnctl"
-version = "0.3.0-rc.3"
-dependencies = [
- "anyhow",
- "clap",
- "dirs",
- "fatfs",
- "md4",
- "ratatui",
- "rpassword",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tarn-api",
- "tarn-config",
- "tarn-dash",
- "tarn-disks",
- "tarn-host",
- "tarn-pki",
- "tarn-plan",
- "tarn-zfs",
- "tarnd",
- "tempfile",
- "tokio",
- "tonic",
-]
-
-[[package]]
-name = "tarnd"
-version = "0.3.0-rc.3"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "hex",
- "hyper-util",
- "if-addrs",
- "ratatui",
- "rustls",
- "rustls-pki-types",
- "serde_json",
- "sha2 0.11.3",
- "tarn-api",
- "tarn-config",
- "tarn-dash",
- "tarn-disks",
- "tarn-host",
- "tarn-oci",
- "tarn-plan",
- "tarn-zfs",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tonic",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

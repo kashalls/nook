@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run workloads with tarn-workload and its systemd units, on a ZFS pool made of
+# Run workloads with nook-workload and its systemd units, on a ZFS pool made of
 # a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
 # cryptsetup-bin, iproute2, nftables, jq, setpriv, and the units, users and binary
 # installed as on a host. With SAMBA_IMAGE, what `docker save` wrote of the Samba
@@ -8,8 +8,8 @@ set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 
 base=$((1 << 30)) # the host's ID for the container's root
-work=/var/tmp/tarn-workloads-test
-etc=/etc/tarn/workloads
+work=/var/tmp/nook-workloads-test
+etc=/etc/nook/workloads
 host_ns=$(readlink /proc/self/ns/user)
 
 fail() {
@@ -18,19 +18,19 @@ fail() {
 }
 
 cleanup() {
-  systemctl stop 'tarn-workload@*.service' 'tarn-mount@*.service' 'tarn-network@*.service' 2>/dev/null || true
+  systemctl stop 'nook-workload@*.service' 'nook-mount@*.service' 'nook-network@*.service' 2>/dev/null || true
   if [ -n "${listener:-}" ]; then kill "$listener" 2>/dev/null || true; fi
-  ip netns delete tarntest-lan 2>/dev/null || true
-  rm -rf "$etc" /etc/tarn/passwords.json /etc/systemd/system/tarn-fetch@.service.d /var/lib/tarn-fetch /var/lib/tarn-images
+  ip netns delete nooktest-lan 2>/dev/null || true
+  rm -rf "$etc" /etc/nook/passwords.json /etc/systemd/system/nook-fetch@.service.d /var/lib/nook-fetch /var/lib/nook-images
   systemctl daemon-reload
-  zpool destroy tarnwl 2>/dev/null || true
+  zpool destroy nookwl 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 cleanup
 mkdir -p "$work" "$etc"
-# The host's own /etc/tarn may be closed to other users.
-chmod 755 /etc/tarn "$etc"
+# The host's own /etc/nook may be closed to other users.
+chmod 755 /etc/nook "$etc"
 
 digest() { sha256sum "$1" | cut -d' ' -f1; }
 
@@ -50,7 +50,7 @@ make_tree() {
 # image NAME USER SCRIPT: put an image made of NAME's tree where `fetch` would
 # have, and print its digest.
 image() {
-  local name=$1 user=$2 script=$3 dir=/var/lib/tarn-fetch/$1 layer config manifest
+  local name=$1 user=$2 script=$3 dir=/var/lib/nook-fetch/$1 layer config manifest
   mkdir -p "$dir"
   tar -C "$work/$name.tree" -cf "$dir/layer" .
   layer=$(digest "$dir/layer")
@@ -69,7 +69,7 @@ image() {
   mv "$dir/layer" "$dir/$layer"
   mv "$dir/config" "$dir/$config"
   mv "$dir/manifest" "$dir/$manifest"
-  chown -R tarn-fetch: "$dir"
+  chown -R nook-fetch: "$dir"
   echo "sha256:$manifest"
 }
 
@@ -83,11 +83,11 @@ deploy() {
   }' >"$etc/$1.json"
   chmod 600 "$etc/$1.json"
   jq '{ image: .workload.image, digest, mounts: ([.workload.bind[]?.path]
-    + if .workload.capabilities // [] | index("smb_passwords") then ["/run/tarn"] else [] end) }
+    + if .workload.capabilities // [] | index("smb_passwords") then ["/run/nook"] else [] end) }
     + (.workload | if .signedBy then { signedBy } else {} end)' "$etc/$1.json" >"$etc/$1.image.json"
 }
 
-logs() { journalctl --no-pager -o short-precise -u "tarn-*@$1.service"; }
+logs() { journalctl --no-pager -o short-precise -u "nook-*@$1.service"; }
 
 wait_for() {
   local what=$1 name=$2
@@ -102,7 +102,7 @@ wait_for() {
 # No process of the unit may have any ID outside the container's range.
 check_processes() {
   local cgroup pid name ns ids id seen=0 first=$((base + ${2:-0} * 65536))
-  cgroup=/sys/fs/cgroup$(systemctl show -P ControlGroup "tarn-workload@$1.service")
+  cgroup=/sys/fs/cgroup$(systemctl show -P ControlGroup "nook-workload@$1.service")
   for pid in $(cat "$cgroup/cgroup.procs"); do
     # The container's short-lived commands can be gone by now.
     { name=$(cat "/proc/$pid/comm") && ns=$(readlink "/proc/$pid/ns/user") &&
@@ -119,21 +119,21 @@ check_processes() {
 
 # Stopped workloads leave nothing mounted.
 stop() {
-  systemctl stop "tarn-workload@$1.service"
+  systemctl stop "nook-workload@$1.service"
   for _ in $(seq 20); do
-    if [ ! -e "/run/tarn-workloads/$1" ] && ! systemctl is-active -q "tarn-mount@$1.service"; then break; fi
+    if [ ! -e "/run/nook-workloads/$1" ] && ! systemctl is-active -q "nook-mount@$1.service"; then break; fi
     sleep 0.5
   done
-  [ ! -e "/run/tarn-workloads/$1" ] || { logs "$1"; fail "$1 left its folder behind"; }
-  [ ! -e "/dev/mapper/tarn-$1" ] || { logs "$1"; fail "$1 left its device behind"; }
-  [ ! -e "/run/netns/tarn-$1" ] || { logs "$1"; fail "$1 left its network behind"; }
+  [ ! -e "/run/nook-workloads/$1" ] || { logs "$1"; fail "$1 left its folder behind"; }
+  [ ! -e "/dev/mapper/nook-$1" ] || { logs "$1"; fail "$1 left its device behind"; }
+  [ ! -e "/run/netns/nook-$1" ] || { logs "$1"; fail "$1 left its network behind"; }
 }
 
 truncate -s 512M "$work/vdev"
-zpool create -m "$work/pool" tarnwl "$work/vdev"
-zfs create tarnwl/rw
-zfs create tarnwl/rw/child
-zfs create tarnwl/ro
+zpool create -m "$work/pool" nookwl "$work/vdev"
+zfs create nookwl/rw
+zfs create nookwl/rw/child
+zfs create nookwl/ro
 chown 3000:3000 "$work"/pool/{rw,ro}
 chmod 750 "$work"/pool/{rw,ro}
 echo mine >"$work/pool/ro/mine"
@@ -146,10 +146,10 @@ chmod 640 "$work"/pool/ro/*
 echo secret >"$work/pool/rw/child/secret"
 
 # These images are already where `fetch` would put them.
-mkdir -p /etc/systemd/system/tarn-fetch@.service.d
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/true\n' >/etc/systemd/system/tarn-fetch@.service.d/local.conf
+mkdir -p /etc/systemd/system/nook-fetch@.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/true\n' >/etc/systemd/system/nook-fetch@.service.d/local.conf
 systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/tarn-{fetch,pack,mount,network,workload}@.service
+systemd-analyze verify /etc/systemd/system/nook-{fetch,pack,mount,network,workload}@.service
 
 echo "--- an ordinary workload"
 make_tree "$work/app.tree"
@@ -176,13 +176,13 @@ shared" ]
 ')
 deploy app ghcr.io/test/app:1 "$d" '{
   "user": "media", "env": { "TZ": "UTC" },
-  "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" }, { "dataset": "tarnwl/ro", "path": "/media" } ]
+  "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" }, { "dataset": "nookwl/ro", "path": "/media" } ]
 }'
-systemctl start tarn-workload@app.service || { logs app; fail "it did not start"; }
+systemctl start nook-workload@app.service || { logs app; fail "it did not start"; }
 wait_for "$work/pool/rw/ready" app
 check_processes app
 [ "$(stat -c %u:%g "$work/pool/rw/file")" = 3000:3000 ] || fail "its file has the wrong owner"
-[ -z "$(ls -A /var/lib/tarn-fetch/app)" ] || fail "the download is still there"
+[ -z "$(ls -A /var/lib/nook-fetch/app)" ] || fail "the download is still there"
 stop app
 [ -e "$work/pool/rw/stopped" ] || { logs app; fail "it was killed instead of stopped"; }
 [ "$(cat "$work/pool/ro/mine" "$work/pool/rw/child/secret")" = "mine
@@ -190,7 +190,7 @@ secret" ] || fail "stopping it lost files"
 
 echo "--- starting again uses the packed image"
 rm "$work"/pool/rw/{ready,stopped}
-systemctl start tarn-workload@app.service
+systemctl start nook-workload@app.service
 wait_for "$work/pool/rw/ready" app
 [ "$(logs app | grep -c 'packing ghcr.io/test/app:1')" = 1 ] || fail "it was packed again"
 stop app
@@ -199,9 +199,9 @@ echo "--- a command of the config's"
 cp -p "$etc/app.json" "$work/app.json"
 deploy app ghcr.io/test/app:1 "$d" '{
   "user": "media", "command": ["sh", "-c"], "args": ["echo $0 >/data/command; while :; do sleep 1; done", "two words"],
-  "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" }, { "dataset": "tarnwl/ro", "path": "/media" } ]
+  "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" }, { "dataset": "nookwl/ro", "path": "/media" } ]
 }'
-systemctl start tarn-workload@app.service
+systemctl start nook-workload@app.service
 wait_for "$work/pool/rw/command" app
 sleep 1
 [ "$(cat "$work/pool/rw/command")" = "two words" ] || fail "it ran something else"
@@ -209,16 +209,16 @@ stop app
 mv "$work/app.json" "$etc/app.json"
 
 echo "--- a dataset that isn't mounted"
-zfs unmount tarnwl/ro
+zfs unmount nookwl/ro
 rm "$work/pool/rw/ready"
-systemctl start --no-block tarn-workload@app.service
+systemctl start --no-block nook-workload@app.service
 for _ in $(seq 30); do
-  if grep -q "dataset tarnwl/ro isn't mounted" <<<"$(logs app)"; then break; fi
+  if grep -q "dataset nookwl/ro isn't mounted" <<<"$(logs app)"; then break; fi
   sleep 1
 done
-grep -q "dataset tarnwl/ro isn't mounted" <<<"$(logs app)" || { logs app; fail "it didn't say why"; }
+grep -q "dataset nookwl/ro isn't mounted" <<<"$(logs app)" || { logs app; fail "it didn't say why"; }
 [ ! -e "$work/pool/rw/ready" ] || fail "it ran without its dataset"
-zfs mount tarnwl/ro
+zfs mount nookwl/ro
 wait_for "$work/pool/rw/ready" app
 stop app
 
@@ -227,16 +227,16 @@ mkdir -m 777 "$work/victim"
 make_tree "$work/linked.tree"
 ln -s "$work/victim" "$work/linked.tree/data"
 d=$(image linked 0 'echo owned >/data/owned')
-deploy linked ghcr.io/test/linked:1 "$d" '{ "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ] }'
-if systemctl start tarn-workload@linked.service; then logs linked; fail "it started"; fi
-logs linked | grep 'tarn-workload\[' || true
+deploy linked ghcr.io/test/linked:1 "$d" '{ "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ] }'
+if systemctl start nook-workload@linked.service; then logs linked; fail "it started"; fi
+logs linked | grep 'nook-workload\[' || true
 stop linked
 
 echo "--- an image from a packer that someone took over"
 make_tree "$work/hostile.tree"
 for m in data dev proc sys tmp; do ln -s "../../../../../../../../$work/victim" "$work/hostile.tree/$m"; done
-deploy hostile ghcr.io/test/hostile:1 "sha256:$(printf '%064d' 0)" '{ "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ] }'
-dir=/var/lib/tarn-images/hostile
+deploy hostile ghcr.io/test/hostile:1 "sha256:$(printf '%064d' 0)" '{ "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ] }'
+dir=/var/lib/nook-images/hostile
 mkdir -p "$dir"
 mkfs.erofs --quiet "$dir/image.erofs" "$work/hostile.tree"
 size=$(stat -c %s "$dir/image.erofs")
@@ -245,18 +245,18 @@ jq --arg root "sha256:$root" --argjson size "$size" '{
   wanted: ., rootHash: $root, hashOffset: $size, user: { uid: 0, gid: 0, groups: [] },
   config: { Cmd: ["sh", "-c", "echo owned >/data/owned; echo owned >/tmp/owned; echo owned >/dev/owned; sleep 5"] }
 }' "$etc/hostile.image.json" >"$dir/image.json"
-chown -R tarn-pack: "$dir"
-systemctl start tarn-workload@hostile.service || true
+chown -R nook-pack: "$dir"
+systemctl start nook-workload@hostile.service || true
 sleep 3
-logs hostile | grep 'crun\|tarn-workload\[' || true
+logs hostile | grep 'crun\|nook-workload\[' || true
 ! grep " $work/victim " /proc/mounts || fail "something was mounted on the host"
 stop hostile
 [ -z "$(ls -A "$work/victim")" ] || fail "a container wrote to the host"
 
 echo "--- a workload that acts as several users"
-zfs create tarnwl/shared
-zfs create tarnwl/team
-zfs create tarnwl/foreign
+zfs create nookwl/shared
+zfs create nookwl/team
+zfs create nookwl/foreign
 chown 3001:3100 "$work/pool/shared"
 chown 3001:3200 "$work/pool/team"
 chown 5000:3100 "$work/pool/foreign"
@@ -290,20 +290,20 @@ d=$(image users 0 '
   [ "$(as alice stat -c %U:%G /shared/alice /shared/bob)" = "alice:staff
 bob:staff" ]
   case $(cat /proc/self/status) in *"CapBnd:	00000000000000c2"*) ;; *) exit 1 ;; esac
-  if as alice cat /run/tarn/smbpasswd; then exit 1; fi
-  cat /run/tarn/smbpasswd
-  [ "$(cat /run/tarn/shares.conf)" = "[Team files]
+  if as alice cat /run/nook/smbpasswd; then exit 1; fi
+  cat /run/nook/smbpasswd
+  [ "$(cat /run/nook/shares.conf)" = "[Team files]
     path = /team
     read only = no" ]
   as alice touch /shared/ready
-  while ! grep -q "^bob:3002:" /run/tarn/smbpasswd; do sleep 1; done
+  while ! grep -q "^bob:3002:" /run/nook/smbpasswd; do sleep 1; done
   as bob touch /shared/reloaded
   while :; do sleep 1; done
 ')
 deploy users ghcr.io/test/users:1 "$d" '{
   "users": ["alice", "bob"], "capabilities": ["smb_passwords"],
   "shares": [ { "name": "Team files", "path": "/team" } ],
-  "bind": [ { "dataset": "tarnwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "tarnwl/team", "path": "/team", "access": "rw" }, { "dataset": "tarnwl/foreign", "path": "/foreign", "access": "rw" } ]
+  "bind": [ { "dataset": "nookwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "nookwl/team", "path": "/team", "access": "rw" }, { "dataset": "nookwl/foreign", "path": "/foreign", "access": "rw" } ]
 }'
 jq 'del(.owner) | .accounts = [
   { name: "alice", uid: 3001, groups: [ { name: "staff", gid: 3100 }, { name: "team", gid: 3200 } ] },
@@ -312,41 +312,41 @@ jq 'del(.owner) | .accounts = [
 cp "$work/users.json" "$etc/users.json"
 password() {
   jq -n --arg name "$1" --arg hash "$2" '{ ($name): { ntHash: ($hash * 16), setAt: 1700000000 }, carol: { ntHash: "cc", setAt: 1 } }' >"$work/passwords"
-  install -m 600 "$work/passwords" /etc/tarn/passwords.json
+  install -m 600 "$work/passwords" /etc/nook/passwords.json
 }
 password alice ab
-systemctl start tarn-workload@users.service || { logs users; fail "it did not start"; }
+systemctl start nook-workload@users.service || { logs users; fail "it did not start"; }
 wait_for "$work/pool/shared/ready" users
 check_processes users
 [ "$(stat -c %u:%g "$work"/pool/shared/{alice,bob} "$work/pool/team/alice" | tr '\n' ' ')" = "3001:3100 3002:3100 3001:3100 " ] ||
   fail "the files have the wrong owners"
-logs users | grep "nothing can be created in tarnwl/foreign itself" || fail "it did not say why /foreign is read-only"
-if logs users | grep -E "nothing can be created in tarnwl/(shared|team)"; then fail "it called a writable folder read-only"; fi
-! ls /run/tarn-workloads/*/passwords/new 2>/dev/null || fail "a half-written password file is left"
+logs users | grep "nothing can be created in nookwl/foreign itself" || fail "it did not say why /foreign is read-only"
+if logs users | grep -E "nothing can be created in nookwl/(shared|team)"; then fail "it called a writable folder read-only"; fi
+! ls /run/nook-workloads/*/passwords/new 2>/dev/null || fail "a half-written password file is left"
 logs users | grep -q "alice:3001:X*:$(printf 'AB%.0s' $(seq 16)):" || { logs users; fail "it has no password for alice"; }
 ! logs users | grep -q carol || fail "it has the password of someone else"
 password bob cd
-systemctl reload tarn-mount@users.service
+systemctl reload nook-mount@users.service
 wait_for "$work/pool/shared/reloaded" users
 stop users
 
 echo "--- what the network lets through"
 # A machine on the host's LAN, with a service of its own.
-ip netns add tarntest-lan
-ip link add tarntest0 type veth peer name eth0 netns tarntest-lan
-ip address add 10.99.0.1/24 dev tarntest0
-ip link set tarntest0 up
-ip -n tarntest-lan address add 10.99.0.2/24 dev eth0
-ip -n tarntest-lan link set eth0 up
-ip -n tarntest-lan route add 198.18.0.0/15 via 10.99.0.1
-ip address add fd00:99::1/64 dev tarntest0 nodad
-ip -n tarntest-lan address add fd00:99::2/64 dev eth0 nodad
-ip -n tarntest-lan route add fd54:6172:6e77::/64 via fd00:99::1
-echo 1 >/proc/sys/net/ipv6/conf/tarntest0/accept_ra
-lan() { ip netns exec tarntest-lan timeout 3 busybox "$@"; }
+ip netns add nooktest-lan
+ip link add nooktest0 type veth peer name eth0 netns nooktest-lan
+ip address add 10.99.0.1/24 dev nooktest0
+ip link set nooktest0 up
+ip -n nooktest-lan address add 10.99.0.2/24 dev eth0
+ip -n nooktest-lan link set eth0 up
+ip -n nooktest-lan route add 198.18.0.0/15 via 10.99.0.1
+ip address add fd00:99::1/64 dev nooktest0 nodad
+ip -n nooktest-lan address add fd00:99::2/64 dev eth0 nodad
+ip -n nooktest-lan route add fd4e:6f6f:6b77::/64 via fd00:99::1
+echo 1 >/proc/sys/net/ipv6/conf/nooktest0/accept_ra
+lan() { ip netns exec nooktest-lan timeout 3 busybox "$@"; }
 mkdir "$work/www"
 echo "a page" >"$work/www/page"
-ip netns exec tarntest-lan busybox httpd -p 9000 -h "$work/www"
+ip netns exec nooktest-lan busybox httpd -p 9000 -h "$work/www"
 busybox httpd -f -p 9001 -h "$work/www" &
 listener=$!
 make_tree "$work/web.tree"
@@ -365,10 +365,10 @@ d=$(image web 0 '
   while :; do sleep 1; done
 ')
 deploy web ghcr.io/test/web:1 "$d" '{
-  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ],
+  "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ],
   "ports": [ { "host": 8080, "container": 80 } ], "capabilities": ["net_bind_service"]
 }' 7
-systemctl start tarn-workload@web.service || { logs web; fail "it did not start"; }
+systemctl start nook-workload@web.service || { logs web; fail "it did not start"; }
 wait_for "$work/pool/rw/done" web
 [ -e "$work/pool/rw/out" ] || { logs web; fail "it can't reach the LAN"; }
 [ -e "$work/pool/rw/out6" ] || { logs web; ip -6 route; fail "it can't reach the LAN over IPv6"; }
@@ -380,10 +380,10 @@ if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its
 [ "$(timeout 3 busybox wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] \
   || fail "its port doesn't answer the host"
 [ "$(lan wget -qO- "http://[fd00:99::1]:8080/page")" = "from the container" ] || fail "its port doesn't answer over IPv6"
-if lan wget -qO- "http://[fd54:6172:6e77::8]/page"; then fail "it can be reached around its port over IPv6"; fi
+if lan wget -qO- "http://[fd4e:6f6f:6b77::8]/page"; then fail "it can be reached around its port over IPv6"; fi
 [ "$(timeout 3 busybox wget -qO- "http://[fd00:99::1]:8080/page")" = "from the container" ] \
   || fail "its port doesn't answer the host over IPv6"
-[ "$(cat /proc/sys/net/ipv6/conf/tarntest0/accept_ra)" = 2 ] || fail "the host stopped listening to routers"
+[ "$(cat /proc/sys/net/ipv6/conf/nooktest0/accept_ra)" = 2 ] || fail "the host stopped listening to routers"
 
 echo "--- a workload without IPv6"
 cp -r "$work/web.tree" "$work/four.tree"
@@ -397,10 +397,10 @@ d=$(image four 0 '
   while :; do sleep 1; done
 ')
 deploy four ghcr.io/test/four:1 "$d" '{
-  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ], "ipv6": false,
+  "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ], "ipv6": false,
   "ports": [ { "host": 8081, "container": 80 } ], "capabilities": ["net_bind_service"]
 }' 9
-systemctl start tarn-workload@four.service || { logs four; fail "it did not start"; }
+systemctl start nook-workload@four.service || { logs four; fail "it did not start"; }
 wait_for "$work/pool/rw/four-done" four
 for what in out name; do
   [ -e "$work/pool/rw/four-$what" ] || { logs four; fail "four-$what is missing"; }
@@ -424,16 +424,16 @@ d=$(image direct 0 '
   [ "$(get direct:8090)" = "on the host'"'"'s network" ] && touch /data/direct-name
   nslookup example.com && touch /data/direct-dns
   [ "$(get "[fd00:99::1]:8080")" = "from the container" ] && touch /data/direct-port6
-  if get 198.18.0.8 || get "[fd54:6172:6e77::8]"; then touch /data/direct-around; fi
+  if get 198.18.0.8 || get "[fd4e:6f6f:6b77::8]"; then touch /data/direct-around; fi
   if httpd -p 81 -h /www; then touch /data/direct-low-port; fi
-  if ip link set tarntest0 mtu 1400; then touch /data/direct-link; fi
+  if ip link set nooktest0 mtu 1400; then touch /data/direct-link; fi
   touch /data/direct-done
   while :; do sleep 1; done
 ')
 deploy direct ghcr.io/test/direct:1 "$d" '{
-  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ], "network": "host"
+  "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ], "network": "host"
 }' 8
-systemctl start tarn-workload@direct.service || { logs direct; fail "it did not start"; }
+systemctl start nook-workload@direct.service || { logs direct; fail "it did not start"; }
 wait_for "$work/pool/rw/direct-done" direct
 check_processes direct 8
 for what in host port port6 name dns; do
@@ -451,12 +451,12 @@ if lan wget -qO- http://10.99.0.1:8080/page; then fail "its port still answers";
 
 if [ -n "${SAMBA_IMAGE:-}" ]; then
   echo "--- an SMB server"
-  mkdir -p /var/lib/tarn-fetch/samba
-  cp "$SAMBA_IMAGE"/blobs/sha256/* /var/lib/tarn-fetch/samba/
-  chown -R tarn-fetch: /var/lib/tarn-fetch/samba
-  zfs create tarnwl/smb
-  zfs create tarnwl/private
-  zfs create tarnwl/archive
+  mkdir -p /var/lib/nook-fetch/samba
+  cp "$SAMBA_IMAGE"/blobs/sha256/* /var/lib/nook-fetch/samba/
+  chown -R nook-fetch: /var/lib/nook-fetch/samba
+  zfs create nookwl/smb
+  zfs create nookwl/private
+  zfs create nookwl/archive
   echo old >"$work/pool/archive/old"
   chown 3001:3100 "$work"/pool/{smb,private,archive}
   chmod 2770 "$work/pool/smb"
@@ -465,16 +465,16 @@ if [ -n "${SAMBA_IMAGE:-}" ]; then
   smb_passwords() {
     jq -n --arg alice "$(nt_hash "$1")" --arg bob "$(nt_hash "$2")" \
       '{ alice: { ntHash: $alice, setAt: 1700000000 }, bob: { ntHash: $bob, setAt: 1700000000 } }' >"$work/passwords"
-    install -m 600 "$work/passwords" /etc/tarn/passwords.json
+    install -m 600 "$work/passwords" /etc/nook/passwords.json
   }
-  smb() { ip netns exec tarntest-lan timeout 10 smbclient -U "$1" "//10.99.0.1/$2" -c "$3" 2>&1; }
+  smb() { ip netns exec nooktest-lan timeout 10 smbclient -U "$1" "//10.99.0.1/$2" -c "$3" 2>&1; }
   smb_passwords 'alices password' 'bobs password'
   deploy samba ghcr.io/test/samba:1 "$(jq -r '.manifests[0].digest' "$SAMBA_IMAGE/index.json")" '{
     "users": ["alice", "bob"], "capabilities": ["net_bind_service", "smb_passwords"],
     "bind": [
-      { "dataset": "tarnwl/smb", "path": "/shares/team", "access": "rw" },
-      { "dataset": "tarnwl/private", "path": "/shares/private", "access": "rw" },
-      { "dataset": "tarnwl/archive", "path": "/shares/archive" }
+      { "dataset": "nookwl/smb", "path": "/shares/team", "access": "rw" },
+      { "dataset": "nookwl/private", "path": "/shares/private", "access": "rw" },
+      { "dataset": "nookwl/archive", "path": "/shares/archive" }
     ],
     "shares": [
       { "name": "Team files", "path": "/shares/team" },
@@ -485,7 +485,7 @@ if [ -n "${SAMBA_IMAGE:-}" ]; then
   }' 8
   jq -s '.[0] + { accounts: .[1].accounts } | del(.owner)' "$etc/samba.json" "$work/users.json" >"$work/samba.json"
   cp "$work/samba.json" "$etc/samba.json"
-  systemctl start tarn-workload@samba.service || { logs samba; fail "it did not start"; }
+  systemctl start nook-workload@samba.service || { logs samba; fail "it did not start"; }
   for _ in $(seq 30); do
     if smb 'alice%alices password' 'Team files' ls >/dev/null; then break; fi
     sleep 1
@@ -505,7 +505,7 @@ if [ -n "${SAMBA_IMAGE:-}" ]; then
   if smb 'alice%wrong' 'Team files' ls; then fail "a wrong password works"; fi
   check_processes samba 8
   smb_passwords 'a new password' 'bobs password'
-  systemctl reload tarn-mount@samba.service
+  systemctl reload nook-mount@samba.service
   smb 'alice%a new password' 'Team files' ls || { logs samba; fail "the new password doesn't work"; }
   if smb 'alice%alices password' 'Team files' ls; then fail "the old password still works"; fi
   logs samba | tail -30
@@ -513,15 +513,15 @@ if [ -n "${SAMBA_IMAGE:-}" ]; then
 fi
 
 echo "--- a real download"
-rm -r /etc/systemd/system/tarn-fetch@.service.d
+rm -r /etc/systemd/system/nook-fetch@.service.d
 systemctl daemon-reload
 deploy busybox public.ecr.aws/docker/library/busybox:1.37 \
   sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 '{}'
-systemctl start tarn-workload@busybox.service || { logs busybox; fail "it did not start"; }
-[ -s /var/lib/tarn-images/busybox/image.erofs ]
+systemctl start nook-workload@busybox.service || { logs busybox; fail "it did not start"; }
+[ -s /var/lib/nook-images/busybox/image.erofs ]
 # More than one if the registry failed at first.
 downloads=$(logs busybox | grep -c 'downloading public.ecr.aws')
-systemctl restart tarn-workload@busybox.service
+systemctl restart nook-workload@busybox.service
 [ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = "$downloads" ] || { logs busybox; fail "it was downloaded again"; }
 stop busybox
 
@@ -532,19 +532,19 @@ if [ -n "${SIGNED_IMAGE:-}" ]; then
   for what in BUNDLE OLD; do
     digest=SIGNED_$what
     deploy signed.next "$SIGNED_IMAGE" "${!digest}" "$signed_by"
-    systemctl start tarn-pack@signed.next.service || { logs signed.next; fail "$what: its signature isn't accepted"; }
-    [ "$(jq -r .wanted.digest /var/lib/tarn-images/signed.next/image.json)" = "${!digest}" ] || fail "$what: not packed"
+    systemctl start nook-pack@signed.next.service || { logs signed.next; fail "$what: its signature isn't accepted"; }
+    [ "$(jq -r .wanted.digest /var/lib/nook-images/signed.next/image.json)" = "${!digest}" ] || fail "$what: not packed"
   done
   deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" "$signed_by"
-  if systemctl start tarn-pack@theirs.next.service; then fail "another's signature is accepted"; fi
+  if systemctl start nook-pack@theirs.next.service; then fail "another's signature is accepted"; fi
   logs theirs.next | grep 'has no signature by the key' || { logs theirs.next; fail "it failed for another reason"; }
-  [ -z "$(ls /var/lib/tarn-fetch/theirs.next)" ] || fail "it was downloaded all the same"
+  [ -z "$(ls /var/lib/nook-fetch/theirs.next)" ] || fail "it was downloaded all the same"
   # The packer checks too, whatever the downloader left for it.
   deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" '{}'
-  systemctl start tarn-fetch@theirs.next.service
+  systemctl start nook-fetch@theirs.next.service
   deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" "$signed_by"
-  cp /var/lib/tarn-fetch/{signed,theirs}.next/signatures.json
-  if tarn-workload pack theirs.next 2>"$work/err"; then fail "the packer doesn't check signatures"; fi
+  cp /var/lib/nook-fetch/{signed,theirs}.next/signatures.json
+  if nook-workload pack theirs.next 2>"$work/err"; then fail "the packer doesn't check signatures"; fi
   grep 'has no signature by the key' "$work/err" || { cat "$work/err"; fail "it failed for another reason"; }
 fi
 

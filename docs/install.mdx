@@ -1,15 +1,15 @@
 ---
 title: "Install a release"
-description: "Boot Tarn in a virtual machine or on a spare computer, build a pool and share it over NFS."
+description: "Boot Nook in a virtual machine or on a spare computer, build a pool and share it over NFS."
 ---
 
-Everything happens from your workstation through `tarnctl`: the host has no shell, no SSH and no login prompt.
+Everything happens from your workstation through `nookctl`: the host has no shell, no SSH and no login prompt.
 
 ## What you need
 
 - **A workstation** with Linux, macOS or Windows.
 - **For a VM:** QEMU with KVM and OVMF (UEFI) on Linux, or Proxmox, libvirt or anything else that boots UEFI. Give it 2 CPUs, 2 GiB of memory, a boot disk of 8 GiB or more, and at least two blank data disks.
-- **For hardware:** an x86-64 machine that boots UEFI, a boot disk for Tarn alone, and the disks for the pool.
+- **For hardware:** an x86-64 machine that boots UEFI, a boot disk for Nook alone, and the disks for the pool.
 - **Secure Boot off.** Releases sign the kernel, its modules and ZFS with our own keys, but booting with Secure Boot on [isn't tested yet](/internals/image#keys-we-need-to-hold).
 
 <Warning>
@@ -20,30 +20,30 @@ The boot disk is wiped. Data disks are never touched until a config names them.
 
 <Steps>
   <Step title="Download and check the release">
-    From the [releases page](https://github.com/kashalls/tarn/releases), take the `tarn-os_<version>.raw.xz`, `SHA256SUMS` and `SHA256SUMS.gpg` of the release you want, and the `tarnctl` archive for your workstation. Releases up to v0.2.0 name the image `tarn_<version>.raw.xz`.
+    From the [releases page](https://github.com/kashalls/nook/releases), take the `nook-os_<version>.raw.xz`, `SHA256SUMS` and `SHA256SUMS.gpg` of the release you want, and the `nookctl` archive for your workstation. Releases up to v0.3.0-rc.3 have the project's old name, Tarn.
 
     ```sh
     gpg --import image/keys/tarn-updates.asc        # from the repository
     gpg --verify SHA256SUMS.gpg SHA256SUMS
     sha256sum --ignore-missing -c SHA256SUMS
-    gh attestation verify tarn-os_<version>.raw.xz -R kashalls/tarn   # build provenance
-    tar xzf tarnctl-<target>.tar.gz                 # .zip on Windows
+    gh attestation verify nook-os_<version>.raw.xz -R kashalls/nook   # build provenance
+    tar xzf nookctl-<target>.tar.gz                 # .zip on Windows
     ```
 
-    On macOS and Linux, Homebrew also has the latest release's `tarnctl`, though never a pre-release's:
+    On macOS and Linux, Homebrew also has the latest release's `nookctl`, though never a pre-release's:
 
     ```sh
-    brew install kashalls/tap/tarnctl
+    brew install kashalls/tap/nookctl
     ```
   </Step>
   <Step title="Make the keys">
     Everything the host trusts comes from a CA you hold. Name the host by the address you will reach it at: `localhost` for a VM with a forwarded port, or its DNS name or IP address on a LAN. Repeat `--san` for several.
 
     ```sh
-    tarnctl pki init -o ./pki --san localhost        # or --san nas.lan --san 10.0.10.40
+    nookctl pki init -o ./pki --san localhost        # or --san nas.lan --san 10.0.10.40
     ```
 
-    This writes the CA, the host's server certificate, an admin client certificate, and a `tarnctl` context that uses them.
+    This writes the CA, the host's server certificate, an admin client certificate, and a `nookctl` context that uses them.
 
     <Warning>
     Keep `pki/ca-key.pem` offline. Anyone who holds it can issue admin certificates, and nothing but issuing certificates needs it.
@@ -51,8 +51,8 @@ The boot disk is wiped. Data disks are never touched until a config names them.
   </Step>
   <Step title="Put the keys on the image">
     ```sh
-    xz -d tarn-os_<version>.raw.xz
-    tarnctl image prepare tarn-os_<version>.raw --pki ./pki
+    xz -d nook-os_<version>.raw.xz
+    nookctl image prepare nook-os_<version>.raw --pki ./pki
     ```
 
     This copies the server certificate, its key and the CA to the image's EFI partition, and never `ca-key.pem`. On first boot the host seals them with its TPM, or with a host key when there is no TPM, and destroys the plain copies. Until then, anyone holding the image can read the server key.
@@ -66,14 +66,14 @@ The boot disk is wiped. Data disks are never touched until a config names them.
     The root partition is created on first boot in the free space after the image, so give the boot disk room:
 
     ```sh
-    truncate -s 16G tarn-os_<version>.raw
+    truncate -s 16G nook-os_<version>.raw
     for i in 0 1; do truncate -s 8G data$i.img; done
     cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
     qemu-system-x86_64 \
         -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file=vars.fd \
-        -drive if=virtio,format=raw,file=tarn-os_<version>.raw \
+        -drive if=virtio,format=raw,file=nook-os_<version>.raw \
         -device virtio-scsi-pci,id=scsi \
         -drive if=none,id=d0,format=raw,file=data0.img \
         -device scsi-hd,drive=d0,serial=DATA0,wwn=0x5000c50000000001 \
@@ -85,13 +85,13 @@ The boot disk is wiped. Data disks are never touched until a config names them.
 
     The data disks get serial numbers and WWNs because a config names disks by them, never by `/dev/sdX`. In Proxmox, set `serial=` on each data disk; in libvirt, `<serial>` and `<wwn>`.
 
-    You can add a TPM with swtpm, as the CI test does in [`image/lib.sh`](https://github.com/kashalls/tarn/blob/main/image/lib.sh).
+    You can add a TPM with swtpm, as the CI test does in [`image/lib.sh`](https://github.com/kashalls/nook/blob/main/image/lib.sh).
   </Tab>
   <Tab title="Hardware">
     Write the prepared image to the boot disk from another machine, with `dd` or an image writer such as balenaEtcher or Rufus in DD mode:
 
     ```sh
-    sudo dd if=tarn-os_<version>.raw of=/dev/<boot disk> bs=4M conv=fsync status=progress
+    sudo dd if=nook-os_<version>.raw of=/dev/<boot disk> bs=4M conv=fsync status=progress
     ```
 
     Boot it with UEFI and Secure Boot off. The root partition grows into the rest of the boot disk. Every wired interface takes an address by DHCP until a config says otherwise.
@@ -103,21 +103,21 @@ The console shows the version, addresses, pool health and the server certificate
 ## Connect
 
 ```sh
-tarnctl version
-tarnctl disks
-tarnctl dashboard        # l for the disk layout, q to quit
+nookctl version
+nookctl disks
+nookctl dashboard        # l for the disk layout, q to quit
 ```
 
 `pki init` made a context that points at the first `--san`, so no address is needed. Use `-e <host>` to reach another one.
 
 ## Build a pool
 
-This config makes a mirror and a dataset, keeps snapshots, shares the dataset over NFS and ships logs to your workstation. Use the serials `tarnctl disks` shows.
+This config makes a mirror and a dataset, keeps snapshots, shares the dataset over NFS and ships logs to your workstation. Use the serials `nookctl disks` shows.
 
-```yaml tarn.yaml
+```yaml nook.yaml
 version: v1alpha1
 host:
-  hostname: tarn-test
+  hostname: nook-test
   logging:
     destinations:
       - endpoint: "tcp://<workstation address>:5170"
@@ -148,10 +148,10 @@ The host has no shell, so log shipping is how you read its journal. Start a list
 ```sh
 nc -lk 5170                                  # in another terminal
 
-tarnctl validate -f tarn.yaml
-tarnctl plan -f tarn.yaml                    # what would change; changes nothing
-tarnctl apply -f tarn.yaml --approve <hash>  # the hash plan printed
-tarnctl pools
+nookctl validate -f nook.yaml
+nookctl plan -f nook.yaml                    # what would change; changes nothing
+nookctl apply -f nook.yaml --approve <hash>  # the hash plan printed
+nookctl pools
 ```
 
 If a disk has old partitions or filesystems, the plan says so and is blocked until the config lists the disk under [`storage.wipe`](/reference/config#storage-wipe).
@@ -166,23 +166,23 @@ If a disk has old partitions or filesystems, the plan says so and is blocked unt
     ```
   </Accordion>
   <Accordion title="Pull a disk">
-    Run `tarnctl events -f`, then use `device_del` in QEMU's monitor, detach the disk in Proxmox, or pull it on hardware. Within about 10 seconds the events show the disk removed from the pool, the device REMOVED and the pool DEGRADED. Put the disk back and watch `tarnctl pools`.
+    Run `nookctl events -f`, then use `device_del` in QEMU's monitor, detach the disk in Proxmox, or pull it on hardware. Within about 10 seconds the events show the disk removed from the pool, the device REMOVED and the pool DEGRADED. Put the disk back and watch `nookctl pools`.
   </Accordion>
   <Accordion title="Press the power button">
     Press it, or send an ACPI power-off with `virsh shutdown` or `system_powerdown` in QEMU's monitor. The host shuts down cleanly and logs `power button pressed: powering off`.
   </Accordion>
   <Accordion title="Reboot">
-    After `tarnctl reboot`, the pool is imported again and `tarnctl plan -f tarn.yaml` shows no changes.
+    After `nookctl reboot`, the pool is imported again and `nookctl plan -f nook.yaml` shows no changes.
   </Accordion>
   <Accordion title="Rebuild from nothing">
     Follow [Losing the boot disk](/guides/updates#losing-the-boot-disk) with a fresh image and the same data disks.
   </Accordion>
 </AccordionGroup>
 
-In a VM, the HEALTH column of `tarnctl disks` shows `-`, because QEMU's SCSI disks report no SMART.
+In a VM, the HEALTH column of `nookctl disks` shows `-`, because QEMU's SCSI disks report no SMART.
 
 ## When something goes wrong
 
 - The console shows the host's addresses, health problems and certificate fingerprint.
-- `tarnctl plan` explains why a plan is blocked.
-- [Open an issue](https://github.com/kashalls/tarn/issues) with the plan's output, `tarnctl events`, and the shipped log lines around the problem.
+- `nookctl plan` explains why a plan is blocked.
+- [Open an issue](https://github.com/kashalls/nook/issues) with the plan's output, `nookctl events`, and the shipped log lines around the problem.

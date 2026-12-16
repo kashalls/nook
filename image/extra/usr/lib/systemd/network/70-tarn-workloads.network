@@ -1,6 +1,0 @@
-# tarn-workload sets these up.
-[Match]
-Name=tarn-w*
-
-[Link]
-Unmanaged=yes

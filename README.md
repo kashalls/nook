@@ -1,8 +1,8 @@
-# tarn
+# nook
 
 An immutable, API-driven NAS operating system. The host owns disks, ZFS and identity; everything else runs as containers.
 
-You describe a host in one YAML file and apply it with `tarnctl`. There is no shell, SSH or package manager on the host.
+You describe a host in one YAML file and apply it with `nookctl`. There is no shell, SSH or package manager on the host.
 
 **Status: early prototype.** It has not been run against production pools.
 
@@ -36,8 +36,8 @@ workloads:
 ```
 
 ```sh
-tarnctl plan -f tarn.yaml     # shows every step; changes nothing
-tarnctl apply -f tarn.yaml    # anything that destroys data needs the plan's hash
+nookctl plan -f nook.yaml     # shows every step; changes nothing
+nookctl apply -f nook.yaml    # anything that destroys data needs the plan's hash
 ```
 
 ## Documentation
@@ -46,7 +46,7 @@ tarnctl apply -f tarn.yaml    # anything that destroys data needs the plan's has
 | --- | --- |
 | **Start** | [Try it without hardware](docs/quickstart.mdx) · [Install a release](docs/install.mdx) |
 | **Guides** | [Storage](docs/guides/storage.mdx) · [File sharing](docs/guides/sharing.mdx) · [Workloads](docs/guides/workloads.mdx) · [Monitoring and logs](docs/guides/monitoring.mdx) · [Updates and recovery](docs/guides/updates.mdx) · [Run on an existing Linux host](docs/guides/existing-host.mdx) |
-| **Reference** | [Config](docs/reference/config.mdx) · [tarnctl](docs/reference/tarnctl.mdx) · [Metrics and alerts](docs/reference/metrics.mdx) · [Safety model](docs/reference/safety.mdx) |
+| **Reference** | [Config](docs/reference/config.mdx) · [nookctl](docs/reference/nookctl.mdx) · [Metrics and alerts](docs/reference/metrics.mdx) · [Safety model](docs/reference/safety.mdx) |
 | **Internals** | [Design](docs/internals/design.md) · [Host image](docs/internals/image.md) · [Building on StageX](docs/internals/stagex.md) · [Development and releases](docs/internals/development.mdx) |
 
 ## Development

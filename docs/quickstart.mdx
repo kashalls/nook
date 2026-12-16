@@ -1,36 +1,36 @@
 ---
 title: "Try it without hardware"
-description: "Run Tarn's API on your workstation with four fake disks. Nothing real is touched."
+description: "Run Nook's API on your workstation with four fake disks. Nothing real is touched."
 ---
 
-You need a Rust toolchain and a checkout of [the repository](https://github.com/kashalls/tarn).
+You need a Rust toolchain and a checkout of [the repository](https://github.com/kashalls/nook).
 
 <Steps>
   <Step title="Build">
     ```sh
     cargo build --release
-    alias tarnctl=target/release/tarnctl
+    alias nookctl=target/release/nookctl
     ```
   </Step>
   <Step title="Make the keys">
-    This creates a CA, a server certificate, an admin client certificate, and a `tarnctl` context that uses them.
+    This creates a CA, a server certificate, an admin client certificate, and a `nookctl` context that uses them.
 
     ```sh
-    tarnctl pki init -o ./pki --san 127.0.0.1
+    nookctl pki init -o ./pki --san 127.0.0.1
     ```
   </Step>
   <Step title="Start the daemon">
     The fake backend has four blank 4 TiB disks.
 
     ```sh
-    target/release/tarnd --backend fake --state-dir ./state \
+    target/release/nookd --backend fake --state-dir ./state \
       --tls-cert pki/server.pem --tls-key pki/server-key.pem --client-ca pki/ca.pem &
 
-    tarnctl disks
+    nookctl disks
     ```
   </Step>
   <Step title="Write a config">
-    ```yaml tarn.yaml
+    ```yaml nook.yaml
     version: v1alpha1
     storage:
       pools:
@@ -47,7 +47,7 @@ You need a Rust toolchain and a checkout of [the repository](https://github.com/
     A plan shows every step and changes nothing.
 
     ```sh
-    tarnctl plan -f tarn.yaml
+    nookctl plan -f nook.yaml
     ```
 
     ```text
@@ -57,21 +57,21 @@ You need a Rust toolchain and a checkout of [the repository](https://github.com/
 
     Steps marked ! destroy data or can't be undone.
 
-    To apply: tarnctl apply -f tarn.yaml --approve 0f5fd6e2578d99a5
+    To apply: nookctl apply -f nook.yaml --approve 0f5fd6e2578d99a5
     ```
   </Step>
   <Step title="Apply">
     Creating a pool destroys what is on its disks, so `apply` refuses until you pass the plan's hash.
 
     ```sh
-    tarnctl apply -f tarn.yaml --approve <hash>
+    nookctl apply -f nook.yaml --approve <hash>
     ```
   </Step>
   <Step title="Look around">
     ```sh
-    tarnctl pools
-    tarnctl events -f     # what happens, as it happens
-    tarnctl dashboard     # live view; l for the disk layout, q to quit
+    nookctl pools
+    nookctl events -f     # what happens, as it happens
+    nookctl dashboard     # live view; l for the disk layout, q to quit
     ```
   </Step>
 </Steps>

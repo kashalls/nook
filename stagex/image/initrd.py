@@ -38,7 +38,7 @@ GLOBS = [
 ]
 
 # Parts of the image the initrd never runs: networking, updates, the boot
-# loader (already in the UKI and the ESP), the user manager, Tarn, ZFS and NFS
+# loader (already in the UKI and the ESP), the user manager, Nook, ZFS and NFS
 # with their udev rules, and the hardware database.
 SKIP = [
     "usr/lib/systemd/boot",
@@ -54,7 +54,7 @@ SKIP = [
     "usr/lib/systemd/systemd-export",
     "usr/lib/systemd/systemd-bless-boot",
     "usr/lib/systemd/systemd-boot-*",
-    "usr/lib/systemd/system/*tarn*",
+    "usr/lib/systemd/system/*nook*",
     "usr/lib/systemd/system/*zfs*",
     "usr/lib/udev/rules.d/90-zfs.rules",
     "usr/lib/udev/rules.d/*-nfs.rules",

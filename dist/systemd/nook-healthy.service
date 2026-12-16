@@ -1,0 +1,30 @@
+[Unit]
+Description=Check that Nook came up healthy
+Documentation=https://github.com/kashalls/nook
+Wants=nookd.service nook-helper.service
+After=nookd.service nook-helper.service zfs-import.target
+Before=boot-complete.target
+OnFailure=nook-unhealthy.service
+
+[Service]
+Type=oneshot
+User=nook
+Group=nook
+ExecStart=/usr/local/bin/nook-health
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+RequiredBy=boot-complete.target

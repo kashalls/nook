@@ -1,0 +1,406 @@
+//! Drives the real nookctl binary against an in-process nookd with fake disks and ZFS.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use nook_disks::fake::FakeInventory;
+use nook_host::Local;
+use nook_host::os::FakeOs;
+use nook_pki::approval::Verifier;
+use nook_zfs::fake::FakeZfs;
+use nookd::Service;
+use nookd::store::Store;
+use tokio::net::TcpListener;
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    endpoint: String,
+}
+
+impl Env {
+    fn nookconfig(&self) -> PathBuf {
+        self.dir.path().join("nookconfig.yaml")
+    }
+
+    fn pki(&self) -> PathBuf {
+        self.dir.path().join("pki")
+    }
+
+    async fn nookctl(&self, args: &[&str]) -> Run {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+        cmd.arg("--nookconfig").arg(self.nookconfig());
+        if !self.endpoint.is_empty() {
+            cmd.args(["--endpoint", &self.endpoint]);
+        }
+        cmd.args(args)
+            .env_remove("NOOK_ENDPOINT")
+            .env_remove("NOOKCONFIG");
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    fn write(&self, name: &str, contents: &str) -> String {
+        let p = self.dir.path().join(name);
+        std::fs::write(&p, contents).unwrap();
+        p.to_str().unwrap().to_string()
+    }
+}
+
+fn read(p: &Path) -> Vec<u8> {
+    std::fs::read(p).unwrap()
+}
+
+/// Generate certificates with `nookctl pki init`, then start nookd with them.
+async fn setup() -> Env {
+    let mut env = Env {
+        dir: tempfile::tempdir().unwrap(),
+        endpoint: String::new(),
+    };
+    let pki = env.pki();
+    let r = env
+        .nookctl(&[
+            "pki",
+            "init",
+            "-o",
+            pki.to_str().unwrap(),
+            "--san",
+            "127.0.0.1",
+            "--context-name",
+            "test",
+        ])
+        .await;
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Context \"test\""), "{}", r.stdout);
+
+    let inv = FakeInventory::new(
+        ["a", "b", "c"]
+            .iter()
+            .map(|n| {
+                (
+                    FakeInventory::disk(
+                        &format!("sd{n}"),
+                        &format!("0x500000000000000{n}"),
+                        &n.to_uppercase(),
+                        2 << 40,
+                    ),
+                    vec![],
+                )
+            })
+            .collect(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    env.endpoint = listener.local_addr().unwrap().to_string();
+    let state = env.dir.path().join("state");
+    let svc = Service {
+        host: Arc::new(
+            Local::new(
+                Arc::new(inv),
+                Arc::new(FakeZfs::new()),
+                Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
+            )
+            .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
+        ),
+        store: Arc::new(Store::open(&state).unwrap()),
+        hostname: Some("cli-test".into()),
+        events: Arc::new(nookd::events::Hub::new()),
+    };
+    let tls = nook_api::server_tls(
+        &read(&pki.join("server.pem")),
+        &read(&pki.join("server-key.pem")),
+        &read(&pki.join("ca.pem")),
+    );
+    tokio::spawn(nookd::serve_api(listener, tls, svc, std::future::pending()));
+    env
+}
+
+const CONFIG: &str = r#"
+version: v1alpha1
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { serial: A }, { serial: B } ]
+  datasets:
+    - name: tank/media
+"#;
+
+fn approval_hash(out: &str) -> String {
+    out.split("--approve ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no hash in {out}"))
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_workflow() {
+    let env = setup().await;
+
+    let v = env.nookctl(&["version"]).await;
+    assert_eq!(v.code, 0, "{}", v.stderr);
+    assert!(v.stdout.contains("host:   cli-test"), "{}", v.stdout);
+
+    let d = env.nookctl(&["disks"]).await;
+    assert_eq!(d.code, 0, "{}", d.stderr);
+    assert!(d.stdout.starts_with("NAME"), "{}", d.stdout);
+    assert!(d.stdout.contains("0x500000000000000a"), "{}", d.stdout);
+
+    let cfg = env.write("nook.yaml", CONFIG);
+    let first = env.nookctl(&["apply", "-f", &cfg]).await;
+    assert_eq!(
+        first.code, 3,
+        "destructive plan needs approval: {}{}",
+        first.stdout, first.stderr
+    );
+    assert!(first.stdout.contains("! "), "{}", first.stdout);
+    let hash = approval_hash(&first.stdout);
+
+    let wrong = env
+        .nookctl(&["apply", "-f", &cfg, "--approve", "deadbeefdeadbeef"])
+        .await;
+    assert_eq!(wrong.code, 1, "{}{}", wrong.stdout, wrong.stderr);
+    assert!(wrong.stderr.contains("does not match"), "{}", wrong.stderr);
+
+    let ok = env
+        .nookctl(&["apply", "-f", &cfg, "--approve", &hash])
+        .await;
+    assert_eq!(ok.code, 0, "{}{}", ok.stdout, ok.stderr);
+    assert!(
+        ok.stdout
+            .contains("Applied 2 step(s); config generation 1."),
+        "{}",
+        ok.stdout
+    );
+
+    let plan = env.nookctl(&["plan", "-f", &cfg]).await;
+    assert_eq!(plan.code, 0);
+    assert!(plan.stdout.contains("No changes"), "{}", plan.stdout);
+
+    let again = env.nookctl(&["apply", "-f", &cfg]).await;
+    assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
+    assert!(
+        again
+            .stdout
+            .contains("Applied 0 step(s); config generation 1."),
+        "{}",
+        again.stdout
+    );
+
+    let pools = env.nookctl(&["pools"]).await;
+    assert!(pools.stdout.contains("mirror-0"), "{}", pools.stdout);
+
+    let snapshots = env.nookctl(&["snapshots", "tank/media"]).await;
+    assert_eq!(snapshots.code, 0, "{}", snapshots.stderr);
+    assert_eq!(snapshots.stdout, "no snapshots\n");
+    let option = env.nookctl(&["snapshots", "--", "-r"]).await;
+    assert_eq!(option.code, 1, "{}", option.stdout);
+    assert!(
+        option.stderr.contains("must start with a letter"),
+        "{}",
+        option.stderr
+    );
+
+    let got = env.nookctl(&["config", "get"]).await;
+    assert!(got.stdout.starts_with("# generation 1"), "{}", got.stdout);
+
+    let json = env.nookctl(&["plan", "-f", &cfg, "--json"]).await;
+    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(parsed["steps"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_plans_exit_2() {
+    let env = setup().await;
+    let cfg = env.write("bad.yaml", &CONFIG.replace("serial: B", "serial: NOPE"));
+    for cmd in ["plan", "apply"] {
+        let r = env.nookctl(&[cmd, "-f", &cfg]).await;
+        assert_eq!(r.code, 2, "{cmd}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stdout.contains("no disk with serial NOPE"),
+            "{}",
+            r.stdout
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_validation_and_safety() {
+    let env = Env {
+        dir: tempfile::tempdir().unwrap(),
+        endpoint: String::new(),
+    };
+    let good = env.write("good.yaml", CONFIG);
+    let r = env.nookctl(&["validate", "-f", &good]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+
+    let bad = env.write(
+        "bad.yaml",
+        "version: v1alpha1\nstorage: { pools: [ { name: mirror, mode: import } ] }\n",
+    );
+    let r = env.nookctl(&["validate", "-f", &bad]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("reserved by ZFS"), "{}", r.stderr);
+    assert!(r.stderr.contains("numeric GUID"), "{}", r.stderr);
+
+    let r = env.nookctl(&["disks"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("nookctl pki init"), "{}", r.stderr);
+
+    let out = env.pki();
+    let args = [
+        "pki",
+        "init",
+        "-o",
+        out.to_str().unwrap(),
+        "--san",
+        "nas.lan",
+    ];
+    assert_eq!(env.nookctl(&args).await.code, 0);
+    let again = env.nookctl(&args).await;
+    assert_eq!(
+        again.code, 1,
+        "must not overwrite certificates without --force"
+    );
+    assert!(again.stderr.contains("--force"), "{}", again.stderr);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(out.join("ca-key.pem"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let client_dir = env.dir.path().join("bob");
+    let r = env
+        .nookctl(&[
+            "pki",
+            "client",
+            "--ca-key",
+            out.join("ca-key.pem").to_str().unwrap(),
+            "--name",
+            "bob",
+            "-o",
+            client_dir.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(client_dir.join("bob-key.pem").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issued_client_certs_are_accepted() {
+    let env = setup().await;
+    let bob = env.dir.path().join("bob");
+    let r = env
+        .nookctl(&[
+            "pki",
+            "client",
+            "--ca-key",
+            env.pki().join("ca-key.pem").to_str().unwrap(),
+            "--name",
+            "bob",
+            "-o",
+            bob.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = env
+        .nookctl(&[
+            "--cert",
+            bob.join("bob.pem").to_str().unwrap(),
+            "--key",
+            bob.join("bob-key.pem").to_str().unwrap(),
+            "version",
+        ])
+        .await;
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+
+    let issue = |name: &'static str, force: bool| {
+        let mut args = vec![
+            "pki".to_string(),
+            "client".into(),
+            "--ca-key".into(),
+            env.pki().join("ca-key.pem").to_str().unwrap().into(),
+            "--name".into(),
+            name.into(),
+            "-o".into(),
+            env.pki().to_str().unwrap().into(),
+        ];
+        if force {
+            args.push("--force".into());
+        }
+        args
+    };
+    let args = issue("ca", true);
+    let r = env
+        .nookctl(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("would overwrite the ca certificate"),
+        "{}",
+        r.stderr
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let key = env.pki().join("client-key.pem");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let args = issue("client", true);
+        let r = env
+            .nookctl(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .await;
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "overwritten keys are private again");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrades_install_reboot_and_wait_for_the_new_version() {
+    let env = setup().await;
+    let r = env.nookctl(&["updates"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("running:   0.1.0"), "{}", r.stdout);
+    assert!(r.stdout.contains("available: 0.2.0"), "{}", r.stdout);
+
+    let r = env.nookctl(&["upgrade", "--reboot"]).await;
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Installed 0.2.0."), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("cli-test is running 0.2.0."),
+        "{}",
+        r.stdout
+    );
+
+    let r = env.nookctl(&["upgrade"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("runs 0.2.0 and nothing newer is offered"),
+        "{}",
+        r.stdout
+    );
+    let r = env.nookctl(&["upgrade", "--to", "0.9.0"]).await;
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("isn't offered"), "{}", r.stderr);
+    let r = env.nookctl(&["reboot"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}

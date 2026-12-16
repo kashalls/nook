@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tarn NAS design</title>
-<meta name="claude:search" content="Design doc for Tarn, an immutable, API-driven NAS operating system where the host owns disks and ZFS and everything else runs as containers. Covers architecture, the dataset binding model, safety, updates, recovery and milestones. Reads like an engineering RFC with an architecture diagram on a green band.">
+<title>Nook NAS design</title>
+<meta name="claude:search" content="Design doc for Nook, an immutable, API-driven NAS operating system where the host owns disks and ZFS and everything else runs as containers. Covers architecture, the dataset binding model, safety, updates, recovery and milestones. Reads like an engineering RFC with an architecture diagram on a green band.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
 <style>
@@ -51,7 +51,7 @@ footer{color:var(--mute);font-size:14px;border-top:1px solid var(--rule)}
 </head>
 <body>
 <header class="band"><div class="wrap">
-<h1>Tarn: an immutable, container-native NAS OS</h1>
+<h1>Nook: an immutable, container-native NAS OS</h1>
 <p class="st">The design. Early prototype; working name.</p>
 <p>The host owns only disks, ZFS and identity, behind an mTLS API with no shell. Everything else, file sharing included, runs as containers you choose. Workloads get storage only through declared dataset bindings.</p>
 <p><b>Ask:</b> build a single-node MVP (M0 to M2), dogfood it on a real raidz2 pool before any UI, and settle the build system and ZFS-shipping questions first.</p>
@@ -59,7 +59,7 @@ footer{color:var(--mute);font-size:14px;border-top:1px solid var(--rule)}
 <nav><div class="scroll" id="toc"></div></nav>
 <section class="band fig"><figure id="arch"><p>Loading diagram…</p></figure></section>
 <main class="band"><div class="wrap" id="doc"><p>Loading the design doc…</p></div></main>
-<footer class="band"><div class="wrap">Source: docs/internals/design.md in the tarn repo. This page renders that file.</div></footer>
+<footer class="band"><div class="wrap">Source: docs/internals/design.md in the nook repo. This page renders that file.</div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
 <script>
 {
@@ -68,10 +68,10 @@ const slug=t=>t.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){
   const [md,svg]=await Promise.all([fetch('internals/design.md').then(r=>r.text()),fetch('architecture.svg').then(r=>r.text())]);
-  arch.innerHTML=svg+'<figcaption>Clients reach containers, except NFS, which the host serves. storaged binds datasets into each container and is the only thing that touches the pool; healthd watches disks; tarnctl drives everything through apid.</figcaption>';
+  arch.innerHTML=svg+'<figcaption>Clients reach containers, except NFS, which the host serves. storaged binds datasets into each container and is the only thing that touches the pool; healthd watches disks; nookctl drives everything through apid.</figcaption>';
   const body=md.replace(/^---\n[\s\S]*?\n---\n+/,'').replace(/^> .*\n+/,'').replace(/^## Summary[\s\S]*?(?=^## )/m,'').replace(/^!\[.*\]\(\.\.\/architecture\.svg\)\n/m,'');
   doc.innerHTML=marked.parse(body);
-  doc.querySelectorAll('a[href]').forEach(a=>{const h=a.getAttribute('href');if(!/^([a-z]+:|#)/.test(h))a.href='https://github.com/kashalls/tarn/blob/main/docs/internals/'+h});
+  doc.querySelectorAll('a[href]').forEach(a=>{const h=a.getAttribute('href');if(!/^([a-z]+:|#)/.test(h))a.href='https://github.com/kashalls/nook/blob/main/docs/internals/'+h});
   doc.querySelectorAll('table').forEach(t=>{const w=document.createElement('div');w.className='tw';t.before(w);w.append(t);if(t.rows[0].cells.length>4)t.classList.add('stack')});
   doc.querySelectorAll('pre').forEach(p=>{const w=document.createElement('div');w.className='cb';p.before(w);w.append(p);const b=document.createElement('button');b.type='button';b.textContent='Copy';b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(p.innerText);b.textContent='Copied'}catch{b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1600)});w.prepend(b)});
   toc.innerHTML=[...doc.querySelectorAll('h2')].map(h=>{h.id=slug(h.textContent);return `<a href="#${h.id}">${esc(h.textContent)}</a>`}).join('');

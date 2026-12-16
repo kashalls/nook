@@ -14,7 +14,7 @@ BIN_DIRS = ["usr/bin", "usr/sbin"]
 UNIT_DIR = "usr/lib/systemd/system"
 RULE_DIR = "usr/lib/udev/rules.d"
 
-# Units and udev rules that only run a shell or a script, none of which Tarn
+# Units and udev rules that only run a shell or a script, none of which Nook
 # uses. Each must match something.
 DROP = [
     f"{UNIT_DIR}/debug-shell.service",
@@ -31,7 +31,7 @@ DROP = [
     f"{RULE_DIR}/69-vdev.rules",
 ]
 
-# What Tarn's binaries, sysupdate and libzfs run, which no unit names.
+# What Nook's binaries, sysupdate and libzfs run, which no unit names.
 NEEDED = [
     "bootctl", "crun", "exportfs", "gpg", "ip", "journalctl", "mke2fs",
     "mkfs.erofs", "modprobe", "mount", "nft", "smartctl", "systemctl",
@@ -105,7 +105,7 @@ def exists(program):
     return os.path.lexists(path(program.lstrip("/")))
 
 
-# Distributions' units name programs no Tarn image has, so only a program
+# Distributions' units name programs no Nook image has, so only a program
 # removed here is an error.
 names = {os.path.basename(r) for r in removed}
 errors = []

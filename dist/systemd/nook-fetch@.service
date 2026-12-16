@@ -1,0 +1,46 @@
+[Unit]
+Description=Download the image of workload %i
+Documentation=https://github.com/kashalls/nook
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nook-workload fetch %i
+User=nook-fetch
+StateDirectory=nook-fetch/%i
+# The workload waits through retries instead of failing with the first.
+Restart=on-failure
+RestartMode=direct
+RestartSec=30
+# Getting the next image of a workload that runs fails at once.
+RestartPreventExitStatus=3
+
+# It reads what registries send, so it sees nothing of the host but this.
+TemporaryFileSystem=/:ro
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr -/bin -/lib -/lib64 -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf /etc/ssl/certs
+BindReadOnlyPaths=/etc/nook/workloads/%i.image.json -/var/lib/nook-images/%i
+BindPaths=/var/lib/nook-fetch/%i
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

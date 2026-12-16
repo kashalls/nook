@@ -1,0 +1,29 @@
+[Unit]
+Description=Workload %i
+Documentation=https://github.com/kashalls/nook
+Requires=nook-mount@%i.service nook-network@%i.service
+After=nook-mount@%i.service nook-network@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/nook-workload run %i
+Restart=always
+RestartSec=10
+# crun passes the signal on to the container.
+KillMode=mixed
+# If the host runs out of memory, a container goes before the host's services.
+OOMScoreAdjust=500
+
+# `run` starts as root with only the right to change IDs, and gives that up
+# for the workload's own IDs before it starts crun.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+TemporaryFileSystem=/:ro /state:mode=1777,size=1m
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr -/bin -/lib -/lib64
+BindPaths=/run/nook-workloads/%i
+NetworkNamespacePath=/run/netns/nook-%i
+
+[Install]
+WantedBy=multi-user.target

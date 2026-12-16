@@ -3,7 +3,7 @@ title: "Storage"
 description: "Create, import and expand pools, manage datasets, replace disks and keep snapshots."
 ---
 
-Storage is declared under [`storage`](/reference/config#storage) in the config. Tarn only touches disks that the config names, by WWN or serial. `tarnctl disks` shows both.
+Storage is declared under [`storage`](/reference/config#storage) in the config. Nook only touches disks that the config names, by WWN or serial. `nookctl disks` shows both.
 
 ## Pools
 
@@ -35,13 +35,13 @@ Storage is declared under [`storage`](/reference/config#storage) in the config. 
           readOnly: false
     ```
 
-    Pools are imported by GUID, never by name, so a second pool called `tank` from another machine is never imported by accident. `tarnctl pools` lists the pools available to import. They are never upgraded, and one that another system may still use needs [your approval](#when-the-old-system-is-gone).
+    Pools are imported by GUID, never by name, so a second pool called `tank` from another machine is never imported by accident. `nookctl pools` lists the pools available to import. They are never upgraded, and one that another system may still use needs [your approval](#when-the-old-system-is-gone).
   </Tab>
 </Tabs>
 
 ### Disks that already hold data
 
-A disk with anything on it blocks the plan. To allow Tarn to destroy what is there, name its serial:
+A disk with anything on it blocks the plan. To allow Nook to destroy what is there, name its serial:
 
 ```yaml
 storage:
@@ -65,7 +65,7 @@ storage:
 
 ## Adopt a pool from another system
 
-Tarn can take over a pool from TrueNAS, Proxmox or any other system with OpenZFS. It changes nothing on it beyond what your config says: it doesn't rename, upgrade or reformat anything, and leaves datasets and snapshots you don't name alone.
+Nook can take over a pool from TrueNAS, Proxmox or any other system with OpenZFS. It changes nothing on it beyond what your config says: it doesn't rename, upgrade or reformat anything, and leaves datasets and snapshots you don't name alone.
 
 <Steps>
   <Step title="Export it on the old system">
@@ -76,25 +76,25 @@ Tarn can take over a pool from TrueNAS, Proxmox or any other system with OpenZFS
     If that system is gone, see [below](#when-the-old-system-is-gone).
   </Step>
   <Step title="Move the disks and find the pool">
-    `tarnctl pools` lists it with its GUID.
+    `nookctl pools` lists it with its GUID.
   </Step>
   <Step title="Import it">
     Use `mode: import` and the GUID, as [above](#pools).
   </Step>
   <Step title="Read the plan again">
-    `tarnctl plan` now names what Tarn leaves alone, and the datasets it doesn't mount, with the reason.
+    `nookctl plan` now names what Nook leaves alone, and the datasets it doesn't mount, with the reason.
   </Step>
 </Steps>
 
-Tarn mounts datasets only under `/<pool>`, also when it boots. The disks of a system installed on ZFS have datasets for `/` or `/var/lib`, and mounting those would hide the host's own files.
+Nook mounts datasets only under `/<pool>`, also when it boots. The disks of a system installed on ZFS have datasets for `/` or `/var/lib`, and mounting those would hide the host's own files.
 
 | The plan says | What to do |
 | --- | --- |
 | `it mounts at /srv/media` | To use the dataset, give it a place under the pool: `properties: { mountpoint: /tank/media }` |
-| `its key isn't loaded` | Nothing yet. Tarn can't unlock encrypted datasets, so copy their files to an unencrypted one on the old system |
-| `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Tarn release that has it too |
+| `its key isn't loaded` | Nothing yet. Nook can't unlock encrypted datasets, so copy their files to an unencrypted one on the old system |
+| `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Nook release that has it too |
 
-Volumes, such as the disks of virtual machines, stay on the pool, but Tarn can't share them yet.
+Volumes, such as the disks of virtual machines, stay on the pool, but Nook can't share them yet.
 
 ### When the old system is gone
 
@@ -105,10 +105,10 @@ A pool that was never exported, because the old system died, can be taken over. 
 ```
 
 <Warning>
-Tarn can't tell whether the other system is still running. If both write to the pool, it is lost. Approve this only if that system is off, or the disks are no longer connected to it.
+Nook can't tell whether the other system is still running. If both write to the pool, it is lost. Approve this only if that system is off, or the disks are no longer connected to it.
 </Warning>
 
-What the old system wrote in its last seconds, without syncing it, can be missing. If the pool's `multihost` property is on, Tarn can't import it.
+What the old system wrote in its last seconds, without syncing it, can be missing. If the pool's `multihost` property is on, Nook can't import it.
 
 ## Add disks to a pool
 
@@ -120,7 +120,7 @@ This can't be undone. The disks stay in the pool for as long as it exists, and l
 
 <Steps>
   <Step title="Name the disks the pool has">
-    All of them have to be in the config, in `disks` or `extraVdevs`. If the pool was imported without its disks, add them to `disks`. `tarnctl disks` shows which those are.
+    All of them have to be in the config, in `disks` or `extraVdevs`. If the pool was imported without its disks, add them to `disks`. `nookctl disks` shows which those are.
   </Step>
   <Step title="Add the new vdev">
     List its disks in `extraVdevs`, not in `disks`:
@@ -147,7 +147,7 @@ This can't be undone. The disks stay in the pool for as long as it exists, and l
     Disks that already hold data need an entry in [`storage.wipe`](#disks-that-already-hold-data).
   </Step>
   <Step title="Plan and approve">
-    `tarnctl plan` names every disk and what the pool looks like afterwards. Check both, then apply with the plan's hash.
+    `nookctl plan` names every disk and what the pool looks like afterwards. Check both, then apply with the plan's hash.
   </Step>
 </Steps>
 
@@ -161,7 +161,7 @@ The plan is blocked if:
 
 An exported pool is imported first. Apply again to add the vdev.
 
-ZFS itself refuses a vdev whose disks differ in size by more than 16 MiB, and Tarn never forces it.
+ZFS itself refuses a vdev whose disks differ in size by more than 16 MiB, and Nook never forces it.
 
 Adding a single disk to an existing raidz vdev (RAIDZ expansion) or to a mirror isn't supported.
 
@@ -169,26 +169,26 @@ Adding a single disk to an existing raidz vdev (RAIDZ expansion) or to a mirror 
 
 <Steps>
   <Step title="Attach the new disk">
-    Find its serial with `tarnctl disks`.
+    Find its serial with `nookctl disks`.
   </Step>
   <Step title="Swap it in the config">
     Put the new disk in the old one's place in the pool's `disks` or `extraVdevs` list. If it already holds data, name it in `storage.wipe` too. Several disks swapped at once pair up in order. An `extraVdevs` entry of only new disks is a vdev to add, so to replace all the disks of one, or the only one, list the new ones in `disks` instead.
   </Step>
   <Step title="Plan and approve">
-    `tarnctl plan` shows which device it replaces. Apply with the plan's hash.
+    `nookctl plan` shows which device it replaces. Apply with the plan's hash.
   </Step>
   <Step title="Wait for the resilver">
-    `tarnctl pools` shows its progress. The old disk leaves the pool when it finishes.
+    `nookctl pools` shows its progress. The old disk leaves the pool when it finishes.
   </Step>
 </Steps>
 
 ### Find the disk in the rack
 
-On hardware whose drive bays the kernel knows, `tarnctl disks` shows each disk's bay. This turns on its locate light:
+On hardware whose drive bays the kernel knows, `nookctl disks` shows each disk's bay. This turns on its locate light:
 
 ```sh
-tarnctl disks locate ZCH0FFE1
-tarnctl disks locate ZCH0FFE1 --off
+nookctl disks locate ZCH0FFE1
+nookctl disks locate ZCH0FFE1 --off
 ```
 
 The bay's fault light comes on by itself, within about 15 seconds, when a disk fails its SMART check or ZFS reports it as faulted. It stays on if the disk disappears, and goes off when the disk recovers, is replaced, or another disk is put in the bay.
@@ -203,7 +203,7 @@ storage:
       keep: { hourly: 48, daily: 14, weekly: 8, monthly: 12 }
 ```
 
-Each kind is taken once a period, in UTC, and named `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`. Past the count, the oldest of that kind is destroyed. Other snapshots are never touched.
+Each kind is taken once a period, in UTC, and named `<dataset>@nook-<kind>-<time>`, such as `tank/apps@nook-hourly-20261213T050000Z`. Past the count, the oldest of that kind is destroyed. Other snapshots are never touched.
 
 - Snapshots are per dataset, not recursive.
 - Keeping fewer of a kind destroys the oldest, so it needs approval.
@@ -215,15 +215,15 @@ Workloads can also take a [snapshot before each update](/guides/workloads#snapsh
 ### List snapshots
 
 ```sh
-tarnctl snapshots              # every imported pool's
-tarnctl snapshots tank/apps    # this dataset's own, not its children's
+nookctl snapshots              # every imported pool's
+nookctl snapshots tank/apps    # this dataset's own, not its children's
 ```
 
 ```text
 NAME                                             CREATED               USED       REFERENCED  MADE BY
 tank/apps@before-move                            2026-12-01 18:20:11Z  1.2 GiB    40.1 GiB    -
-tank/apps@tarn-daily-20261213T000012Z            2026-12-13 00:00:12Z  310.0 MiB  41.0 GiB    daily policy
-tank/apps@tarn-update-jellyfin-20261213T043107Z  2026-12-13 04:31:07Z  0 B        41.2 GiB    update of jellyfin
+tank/apps@nook-daily-20261213T000012Z            2026-12-13 00:00:12Z  310.0 MiB  41.0 GiB    daily policy
+tank/apps@nook-update-jellyfin-20261213T043107Z  2026-12-13 04:31:07Z  0 B        41.2 GiB    update of jellyfin
 ```
 
 They are sorted by dataset, then oldest first.
@@ -236,4 +236,4 @@ With tens of thousands of snapshots, listing them all can take longer than the m
 
 ## Scrubs
 
-Each pool is scrubbed 30 days after its last scrub, and after a resilver. One that was never scrubbed starts at the next hourly check. `tarnctl pools` shows the last scan.
+Each pool is scrubbed 30 days after its last scrub, and after a resilver. One that was never scrubbed starts at the next hourly check. `nookctl pools` shows the last scan.

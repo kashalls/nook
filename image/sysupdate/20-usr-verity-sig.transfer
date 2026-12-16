@@ -4,12 +4,12 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn-os_@v.usr-%a-verity-sig.@u.raw tarn-os_@v.usr-%a-verity-sig.@u.raw.xz
+MatchPattern=nook-os_@v.usr-%a-verity-sig.@u.raw nook-os_@v.usr-%a-verity-sig.@u.raw.xz
 
 [Target]
 Type=partition
 Path=auto
-MatchPattern=tarn_@v_verity_sig
+MatchPattern=nook_@v_verity_sig
 MatchPartitionType=usr-verity-sig
 PartitionFlags=0
 ReadOnly=1

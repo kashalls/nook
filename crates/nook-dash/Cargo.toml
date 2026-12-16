@@ -1,0 +1,13 @@
+[package]
+name = "nook-dash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+ratatui = "0.30.0"
+nook-api = { version = "0.3.0-rc.3", path = "../nook-api" }
+
+[lints]
+workspace = true

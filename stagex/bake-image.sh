@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the image in a workflow:  stagex/bake-image.sh [CACHE]
 # CACHE is the repository with the packages' build caches; without it, nothing
-# is cached. IMAGE_VERSION and the TARN_* keys are docker-bake.hcl's variables.
+# is cached. IMAGE_VERSION and the NOOK_* keys are docker-bake.hcl's variables.
 #
 # docker/bake-action can't do this: it hands the resolved definition to its
 # clean-up step in one environment variable, and the image's is over the

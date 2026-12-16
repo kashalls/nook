@@ -19,12 +19,12 @@ disk "$image"
 vm
 up
 mirror_config
-cat >>"$work/tarn.yaml" <<'YAML'
+cat >>"$work/nook.yaml" <<'YAML'
 shares:
   nfs:
     - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
 YAML
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 nfs
 echo hello | sudo tee "$work/nfs/hello.txt" >/dev/null
 sudo sync -f "$work/nfs/hello.txt"
@@ -35,12 +35,12 @@ before=$(guid)
 
 # No clean shutdown, so the pool is never exported.
 cut_power
-rm -rf "$work/boot.raw" "$work/pki" "$work/tpm" "$work/tarnconfig.yaml"
+rm -rf "$work/boot.raw" "$work/pki" "$work/tpm" "$work/nookconfig.yaml"
 
 disk "$image"
 vm
 up
-# The config says to create the pool. Tarn must refuse, and say what to change.
+# The config says to create the pool. Nook must refuse, and say what to change.
 c plan -f "$work/saved.yaml" 2>&1 | tee "$work/plan" || true
 grep -q "set mode: import and guid: \"$before\"" "$work/plan"
 sed -i "s/^\( *\)mode: create$/\1mode: import\n\1guid: \"$before\"/" "$work/saved.yaml"
@@ -53,7 +53,7 @@ grep -q 'No changes' "$work/plan"
 c pools >"$work/pools"
 grep -q 'health: ONLINE' "$work/pools"
 c version >"$work/version"
-grep -q '^host:   tarn-ci ' "$work/version"
+grep -q '^host:   nook-ci ' "$work/version"
 nfs
 grep -q hello "$work/nfs/hello.txt"
 owner=$(stat -c '%u:%g %a' "$work/nfs")

@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "aspen",
   "version": 2,
-  "name": "Tarn",
+  "name": "Nook",
   "description": "An immutable, API-driven NAS operating system.",
   "colors": {
     "primary": "#007a47",
@@ -30,7 +30,7 @@
         "group": "Reference",
         "pages": [
           "reference/config",
-          "reference/tarnctl",
+          "reference/nookctl",
           "reference/metrics",
           "reference/safety"
         ]
@@ -48,9 +48,9 @@
   },
   "navbar": {
     "links": [
-      { "label": "Releases", "href": "https://github.com/kashalls/tarn/releases" }
+      { "label": "Releases", "href": "https://github.com/kashalls/nook/releases" }
     ],
-    "primary": { "type": "github", "href": "https://github.com/kashalls/tarn" }
+    "primary": { "type": "github", "href": "https://github.com/kashalls/nook" }
   },
   "icons": {
     "library": "fontawesome"

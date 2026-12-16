@@ -1,0 +1,34 @@
+[Unit]
+Description=Show Nook's status on the console
+Documentation=https://github.com/kashalls/nook
+After=nook-provision.service nook-helper.service nookd.service
+
+[Service]
+User=nook
+Group=nook
+ImportCredential=nook.server.pem
+ExecStart=/usr/local/bin/nook-console --server-cert ${CREDENTIALS_DIRECTORY}/nook.server.pem
+StandardInput=null
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,53 @@
+[Unit]
+Description=Nook host API
+Documentation=https://github.com/kashalls/nook
+Requires=nook-helper.service
+After=nook-helper.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=nook
+Group=nook
+ExecStart=/usr/local/bin/nookd \
+  --helper-socket /run/nook/helper.sock \
+  --state-dir /var/lib/nook \
+  --tls-cert ${CREDENTIALS_DIRECTORY}/server.pem \
+  --tls-key ${CREDENTIALS_DIRECTORY}/server-key.pem \
+  --client-ca ${CREDENTIALS_DIRECTORY}/ca.pem
+# Keys stay root-only on disk; systemd hands this service a private copy.
+LoadCredential=server.pem:/etc/nook/pki/server.pem
+LoadCredential=server-key.pem:/etc/nook/pki/server-key.pem
+LoadCredential=ca.pem:/etc/nook/pki/ca.pem
+StateDirectory=nook
+StateDirectoryMode=0700
+Restart=on-failure
+UMask=0077
+
+# No privileges at all: everything that needs them goes through nook-helper.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

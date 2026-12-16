@@ -1,0 +1,253 @@
+rule_files:
+  - nook-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="nook",instance="nas"}'
+        values: "1 0x10"
+      - series: 'nook_collector_error{instance="nas",source="zfs"}'
+        values: "1x15"
+      - series: 'nook_collector_error{instance="nas",source="disks"}'
+        values: "0x15"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NookDown
+      - eval_time: 7m
+        alertname: NookDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: nook, instance: nas }
+            exp_annotations:
+              summary: "nas has not answered a metrics scrape for 5 minutes"
+      - eval_time: 12m
+        alertname: NookCollectorFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, source: zfs }
+            exp_annotations:
+              summary: "nas can't read zfs, so its metrics are incomplete"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_pool_info{instance="nas",pool="tank",guid="1",health="DEGRADED"}'
+        values: "1x5"
+      - series: 'nook_pool_info{instance="nas",pool="fast",guid="2",health="ONLINE"}'
+        values: "1x5"
+      - series: 'nook_vdev_healthy{instance="nas",pool="tank",vdev="/dev/sda1",state="REMOVED"}'
+        values: "0x5"
+      - series: 'nook_vdev_healthy{instance="nas",pool="tank",vdev="/dev/sdb1",state="ONLINE"}'
+        values: "1x5"
+      - series: 'nook_vdev_errors{instance="nas",pool="tank",vdev="/dev/sdb1",type="read"}'
+        values: "0 0 3 3 3 3"
+      - series: 'nook_vdev_errors{instance="nas",pool="tank",vdev="/dev/sdb1",type="write"}'
+        values: "0x5"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NookPoolUnhealthy
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: nas, pool: tank, guid: "1", health: DEGRADED }
+            exp_annotations:
+              summary: "Pool tank on nas is DEGRADED"
+      - eval_time: 3m
+        alertname: NookDeviceUnhealthy
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: nas, pool: tank, vdev: /dev/sda1, state: REMOVED }
+            exp_annotations:
+              summary: "/dev/sda1 in pool tank on nas is REMOVED"
+      - eval_time: 4m
+        alertname: NookDeviceErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pool: tank, vdev: /dev/sdb1, type: read }
+            exp_annotations:
+              summary: "/dev/sdb1 in pool tank on nas has new read errors"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_pool_spares_available{instance="nas",pool="tank"}'
+        values: "0x10"
+      - series: 'nook_vdev_healthy{instance="nas",pool="tank",vdev="/dev/sdd1",state="INUSE"}'
+        values: "1x10"
+      - series: 'nook_pool_spares_available{instance="nas",pool="fast"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NookPoolNoHotSpare
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pool: tank }
+            exp_annotations:
+              summary: "Pool tank on nas is using its last hot spare"
+
+  - interval: 1d
+    input_series:
+      - series: 'nook_pool_last_scrub_end_timestamp_seconds{instance="nas",pool="tank"}'
+        values: "0x45"
+      - series: 'nook_pool_read_only{instance="nas",pool="tank"}'
+        values: "0x45"
+      - series: 'nook_pool_last_scrub_end_timestamp_seconds{instance="nas",pool="old"}'
+        values: "0x45"
+      - series: 'nook_pool_read_only{instance="nas",pool="old"}'
+        values: "1x45"
+    alert_rule_test:
+      - eval_time: 39d
+        alertname: NookScrubOverdue
+      - eval_time: 42d
+        alertname: NookScrubOverdue
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pool: tank }
+            exp_annotations:
+              summary: "Pool tank on nas hasn't finished a scrub in 40 days"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_pool_scan_errors{instance="nas",pool="tank",function="SCRUB"}'
+        values: "2x5"
+      - series: 'nook_pool_size_bytes{instance="nas",pool="tank"}'
+        values: "100x40"
+      - series: 'nook_pool_allocated_bytes{instance="nas",pool="tank"}'
+        values: "85x40"
+      - series: 'nook_pool_size_bytes{instance="nas",pool="fast"}'
+        values: "100x40"
+      - series: 'nook_pool_allocated_bytes{instance="nas",pool="fast"}'
+        values: "95x40"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NookScanFoundErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pool: tank, function: SCRUB }
+            exp_annotations:
+              summary: "The last SCRUB of pool tank on nas found errors"
+      - eval_time: 35m
+        alertname: NookPoolAlmostFull
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, pool: tank }
+            exp_annotations:
+              summary: "Pool tank on nas is over 80% full"
+      - eval_time: 35m
+        alertname: NookPoolFull
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: nas, pool: fast }
+            exp_annotations:
+              summary: "Pool fast on nas is over 90% full"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_disk_smart_passed{instance="nas",disk="sda"}'
+        values: "0x20"
+      - series: 'nook_disk_smart_passed{instance="nas",disk="sdb"}'
+        values: "1x20"
+      - series: 'nook_disk_ata_attribute_raw{instance="nas",disk="sdb",id="197",name="Current_Pending_Sector"}'
+        values: "3x20"
+      - series: 'nook_disk_ata_attribute_raw{instance="nas",disk="sdb",id="5",name="Reallocated_Sector_Ct"}'
+        values: "0 0 8x18"
+      - series: 'nook_disk_ata_attribute_raw{instance="nas",disk="sdc",id="199",name="UDMA_CRC_Error_Count"}'
+        values: "4x20"
+      - series: 'nook_disk_temperature_celsius{instance="nas",disk="sdb"}'
+        values: "58x20"
+      - series: 'nook_disk_temperature_celsius{instance="nas",disk="nvme0n1"}'
+        values: "65x20"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NookDiskSmartFailing
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: nas, disk: sda }
+            exp_annotations:
+              summary: "Disk sda on nas reports that it is failing"
+      - eval_time: 12m
+        alertname: NookDiskUnreadableSectors
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: sdb, id: "197", name: Current_Pending_Sector }
+            exp_annotations:
+              summary: "Disk sdb on nas has 3 Current_Pending_Sector"
+      - eval_time: 5m
+        alertname: NookDiskErrorsGrowing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: sdb, id: "5", name: Reallocated_Sector_Ct }
+            exp_annotations:
+              summary: "Disk sdb on nas: Reallocated_Sector_Ct went up in the last day"
+      - eval_time: 12m
+        alertname: NookDiskHot
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: sdb }
+            exp_annotations:
+              summary: "Disk sdb on nas is at 58C"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_disk_nvme_critical_warning{instance="nas",disk="nvme0n1"}'
+        values: "4x5"
+      - series: 'nook_disk_nvme_percentage_used{instance="nas",disk="nvme0n1"}'
+        values: "93x5"
+      - series: 'nook_disk_nvme_available_spare_percent{instance="nas",disk="nvme0n1"}'
+        values: "5x5"
+      - series: 'nook_disk_nvme_media_errors{instance="nas",disk="nvme0n1"}'
+        values: "0 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NookNvmeCriticalWarning
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: nas, disk: nvme0n1 }
+            exp_annotations:
+              summary: "NVMe drive nvme0n1 on nas raised critical warning 4"
+      - eval_time: 3m
+        alertname: NookNvmeWornOut
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: nvme0n1 }
+            exp_annotations:
+              summary: "NVMe drive nvme0n1 on nas has used 93% of its rated endurance"
+      - eval_time: 3m
+        alertname: NookNvmeSpareLow
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: nvme0n1 }
+            exp_annotations:
+              summary: "NVMe drive nvme0n1 on nas has 5% of its spare capacity left"
+      - eval_time: 3m
+        alertname: NookNvmeMediaErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, disk: nvme0n1 }
+            exp_annotations:
+              summary: "NVMe drive nvme0n1 on nas had media errors in the last day"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_snapshot_policy_failures{instance="nas"}'
+        values: "0 2x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NookSnapshotsFailing
+      - eval_time: 18m
+        alertname: NookSnapshotsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas }
+            exp_annotations:
+              summary: "nas can't follow its snapshot policies for 2 dataset(s); nookctl events says why"
+
+  - interval: 1m
+    input_series:
+      - series: 'nook_workload_running{instance="nas",workload="files"}'
+        values: "1 0x20"
+      - series: 'nook_workload_info{instance="nas",workload="files",image="i",digest="d",state="failed"}'
+        values: "_ 1x20"
+      - series: 'nook_workload_running{instance="nas",workload="web"}'
+        values: "0x21"
+      - series: 'nook_workload_info{instance="nas",workload="web",image="i",digest="d",state="stopped"}'
+        values: "1x21"
+      - series: 'nook_workload_restarts{instance="nas",workload="files"}'
+        values: "0x21"
+      - series: 'nook_workload_restarts{instance="nas",workload="web"}'
+        values: "0+1x21"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NookWorkloadDown
+      - eval_time: 18m
+        alertname: NookWorkloadDown
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, workload: files }
+            exp_annotations:
+              summary: "Workload files on nas has been down for 15 minutes"
+      - eval_time: 18m
+        alertname: NookWorkloadRestarting
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: nas, workload: web }
+            exp_annotations:
+              summary: "Workload web on nas keeps stopping by itself"

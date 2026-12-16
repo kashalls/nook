@@ -1,6 +1,6 @@
-# The Tarn OS image, assembled from StageX packages and Tarn's own. It writes
-# tarn-os_<v>.raw.xz, the split usr partitions and the signed UKI,
-# tarn-os_<v>.efi: the file names sysupdate's transfer definitions match.
+# The Nook OS image, assembled from StageX packages and Nook's own. It writes
+# nook-os_<v>.raw.xz, the split usr partitions and the signed UKI,
+# nook-os_<v>.efi: the file names sysupdate's transfer definitions match.
 #
 # Named contexts: extra (image/extra, after image/stage.sh) and repart
 # (image/repart). Secrets: image_key and image_cert sign systemd-boot,
@@ -32,21 +32,21 @@ COPY --from=stagex/user-libksba . /
 COPY --from=stagex/user-libseccomp . /
 COPY --from=stagex/user-npth . /
 COPY --from=stagex/user-tpm2-tss . /
-COPY --from=tarn/lvm2 . /
-COPY --from=tarn/popt . /
-COPY --from=tarn/cryptsetup . /
-COPY --from=tarn/libtirpc . /
+COPY --from=nook/lvm2 . /
+COPY --from=nook/popt . /
+COPY --from=nook/cryptsetup . /
+COPY --from=nook/libtirpc . /
 COPY --from=stagex/core-sqlite3 . /
 COPY --from=stagex/user-libevent . /
-COPY --from=tarn/libnl . /
-COPY --from=tarn/rpcbind . /
-COPY --from=tarn/nfs-utils . /
-COPY --from=tarn/smartmontools . /
+COPY --from=nook/libnl . /
+COPY --from=nook/rpcbind . /
+COPY --from=nook/nfs-utils . /
+COPY --from=nook/smartmontools . /
 # Only what workloads need: the rest is programs no host runs.
 COPY --from=stagex/user-libcap /usr/lib/ /usr/lib/
-COPY --from=tarn/lz4 /usr/lib/ /usr/lib/
-COPY --from=tarn/erofs-utils /usr/bin/mkfs.erofs /usr/bin/
-COPY --from=tarn/crun . /
+COPY --from=nook/lz4 /usr/lib/ /usr/lib/
+COPY --from=nook/erofs-utils /usr/bin/mkfs.erofs /usr/bin/
+COPY --from=nook/crun . /
 COPY --from=stagex/core-gmp /usr/lib/ /usr/lib/
 COPY --from=stagex/core-libedit /usr/lib/ /usr/lib/
 COPY --from=stagex/user-elfutils /usr/lib/libelf.so.1 /usr/lib/
@@ -56,9 +56,9 @@ COPY --from=stagex/user-libnftnl /usr/lib/ /usr/lib/
 COPY --from=stagex/user-nftables /usr/lib/ /usr/lib/
 COPY --from=stagex/user-nftables /usr/*/nft /usr/sbin/
 COPY --from=stagex/user-iproute2 /usr/*/ip /usr/sbin/
-COPY --from=tarn/systemd . /
-COPY --from=tarn/zfs . /
-COPY --from=tarn/linux . /
+COPY --from=nook/systemd . /
+COPY --from=nook/zfs . /
+COPY --from=nook/linux . /
 COPY --from=extra . /
 COPY services /etc/services
 ARG IMAGE_VERSION

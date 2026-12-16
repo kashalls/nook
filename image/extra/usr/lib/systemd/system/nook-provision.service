@@ -1,0 +1,11 @@
+[Unit]
+Description=Seal the keys from nookctl image prepare into credentials
+After=tpm2.target
+Before=nookd.service nook-helper.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nook-helper seal-keys
+
+[Install]
+WantedBy=multi-user.target

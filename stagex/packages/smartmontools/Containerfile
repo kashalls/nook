@@ -1,4 +1,4 @@
-# smartctl, which tarn-helper runs for disk health, with its built-in drive
+# smartctl, which nook-helper runs for disk health, with its built-in drive
 # database; smartd and the database updater are left out. It is C++ and the
 # image carries no C++ runtime, so it is linked statically. Linking
 # statically, clang adds libc++ but not the libc++abi and libunwind it needs,

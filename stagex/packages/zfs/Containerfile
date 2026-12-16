@@ -8,8 +8,8 @@ COPY --from=stagex/core-pkgconf . /
 COPY --from=stagex/core-util-linux . /
 COPY --from=stagex/core-zlib . /
 COPY --from=stagex/user-libaio . /
-COPY --from=tarn/libtirpc . /
-COPY --from=tarn/systemd . /
+COPY --from=nook/libtirpc . /
+COPY --from=nook/systemd . /
 ADD --checksum=sha256:d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec \
     https://github.com/openzfs/zfs/releases/download/zfs-2.4.5/zfs-2.4.5.tar.gz /src/
 WORKDIR /src

@@ -15,7 +15,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
 openssl req -x509 -CA ca.pem -CAkey ca-key.pem -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
   -subj "/CN=registry.test" -addext "subjectAltName=DNS:registry.test" \
   -addext "basicConstraints=critical,CA:FALSE" -keyout tls-key.pem -out tls.pem
-cp ca.pem /usr/local/share/ca-certificates/tarn-test.crt
+cp ca.pem /usr/local/share/ca-certificates/nook-test.crt
 update-ca-certificates
 docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$dir:/tls:ro" \
   -e REGISTRY_HTTP_TLS_CERTIFICATE=/tls/tls.pem -e REGISTRY_HTTP_TLS_KEY=/tls/tls-key.pem registry:3.1.4
