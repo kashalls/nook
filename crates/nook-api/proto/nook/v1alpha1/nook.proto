@@ -230,7 +230,10 @@ message SystemResponse {
   repeated string problems = 15;
 }
 
-message UpdatesRequest {}
+message UpdatesRequest {
+  // Leave out what is offered, which needs the update server.
+  bool offline = 1;
+}
 message UpdatesResponse {
   string running = 1;
   // Upgrade and reboot approvals name this, so they can't be replayed later.

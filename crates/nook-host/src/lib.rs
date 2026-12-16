@@ -150,7 +150,7 @@ pub trait Host: Send + Sync {
     /// Prometheus text for disks and pools.
     fn metrics(&self) -> Result<String, HostError>;
     /// The running image version, what is installed and what is offered.
-    fn updates(&self) -> Result<Updates, HostError>;
+    fn updates(&self, check: bool) -> Result<Updates, HostError>;
     /// Start installing image `version` into the inactive slot, with an admin's
     /// approval of exactly that for this boot.
     fn upgrade(
@@ -596,8 +596,8 @@ impl Host for Local {
         ))
     }
 
-    fn updates(&self) -> Result<Updates, HostError> {
-        self.os.updates().map_err(unavailable)
+    fn updates(&self, check: bool) -> Result<Updates, HostError> {
+        self.os.updates(check).map_err(unavailable)
     }
 
     fn upgrade(
@@ -613,7 +613,7 @@ impl Host for Local {
             ));
         }
         let _guard = self.guard();
-        let u = self.os.updates().map_err(unavailable)?;
+        let u = self.os.updates(false).map_err(unavailable)?;
         if u.installed.iter().any(|v| v == version) {
             return Err(HostError::new(
                 ErrorKind::Precondition,
@@ -639,7 +639,7 @@ impl Host for Local {
 
     fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
         let _guard = self.guard();
-        let u = self.os.updates().map_err(unavailable)?;
+        let u = self.os.updates(false).map_err(unavailable)?;
         let signer = self.approve("rebooting", &reboot_digest(&u.boot_id), approval, caller)?;
         let next = u
             .installed
@@ -880,7 +880,7 @@ pub(crate) mod tests {
     fn upgrades_and_reboots_need_a_signature_for_this_boot() {
         let pki = pki();
         let host = fake(&pki);
-        let u = host.updates().unwrap();
+        let u = host.updates(true).unwrap();
         assert_eq!(
             (u.running.as_str(), u.available.as_deref()),
             ("0.1.0", Some("0.2.0"))
@@ -898,14 +898,14 @@ pub(crate) mod tests {
 
         let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
         host.upgrade("0.2.0", Some(&ok), "t").unwrap();
-        let u = host.updates().unwrap();
+        let u = host.updates(true).unwrap();
         assert_eq!(u.upgrade.unwrap().state, UpgradeState::Done);
         let err = host.upgrade("0.2.0", Some(&ok), "t").unwrap_err();
         assert!(err.message.contains("already installed"), "{err}");
 
         let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
         host.reboot(Some(&reboot), "t").unwrap();
-        let after = host.updates().unwrap();
+        let after = host.updates(true).unwrap();
         assert_eq!(after.running, "0.2.0");
         // An approval names the boot it was made in, so it can't be replayed after.
         assert_eq!(
@@ -1061,7 +1061,7 @@ pub(crate) mod tests {
         let list = dir.path().join("nook_0.2.0.zfs-features");
         std::fs::write(&list, "# OpenZFS 2.2\nasync_destroy\nlz4_compress\n").unwrap();
 
-        let u = host.updates().unwrap();
+        let u = host.updates(true).unwrap();
         let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
         host.upgrade("0.2.0", Some(&ok), "t").unwrap();
         let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
@@ -1072,7 +1072,7 @@ pub(crate) mod tests {
 
         // Marked bad, 0.2.0 is passed over and the host comes back on 0.1.0.
         host.reboot(Some(&reboot), "t").unwrap();
-        assert_eq!(host.updates().unwrap().running, "0.1.0");
+        assert_eq!(host.updates(true).unwrap().running, "0.1.0");
     }
 
     #[test]

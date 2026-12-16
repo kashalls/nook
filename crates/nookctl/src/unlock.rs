@@ -19,7 +19,7 @@ pub async fn unlock(
     dataset: String,
     key_file: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let (host, u) = hostname_and_updates(conn).await?;
+    let (host, u) = hostname_and_updates(conn, false).await?;
     let key = match key_file {
         Some(f) => fs::read(&f).with_context(|| format!("read {}", f.display()))?,
         None if stdin().is_terminal() => {

@@ -367,7 +367,8 @@ impl nook_api::Nook for Service {
         req: Request<UpdatesRequest>,
     ) -> Result<Response<UpdatesResponse>, Status> {
         allow(&req, Role::Read)?;
-        let u = self.blocking(|h| h.updates()).await?;
+        let check = !req.get_ref().offline;
+        let u = self.blocking(move |h| h.updates(check)).await?;
         let (upgrade_version, upgrade_state) = u
             .upgrade
             .map(|up| {
