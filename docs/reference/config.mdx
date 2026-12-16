@@ -70,7 +70,7 @@ workloads:
 | [`host`](#host) | Hostname, network and log shipping |
 | [`identity`](#identity) | Users and groups |
 | [`storage`](#storage) | Pools, datasets, volumes, snapshot policies, replication and disks that may be wiped |
-| [`shares`](#shares) | NFS exports |
+| [`shares`](#shares) | NFS exports and volumes over NVMe |
 | [`workloads`](#workloads) | Containers |
 
 ## host
@@ -207,6 +207,13 @@ What this host fetches from others.
 | `clients[].access` | `ro` | `ro` or `rw` |
 | `clients[].squash` | `root` | Who becomes the anonymous user: `root`, `none` or `all` |
 | `clients[].insecure` | `false` | Accept clients on ports above 1024 |
+
+### shares.nvme
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `volume` | required | One in `storage.volumes`, offered [over NVMe/TCP](/guides/nvme) on port 4420. Needs `host.hostname`. |
+| `hosts` | required | The NQNs of the machines that may use it, as in their `/etc/nvme/hostnqn`. Each needs a key from `nookctl nvme-key`. |
 
 ## workloads
 

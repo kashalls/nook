@@ -236,24 +236,26 @@ jobs:
           save: false
       - uses: $/.github/actions/apt
         with:
-          packages: crun erofs-utils iproute2 nftables systemd-cryptsetup zfsutils-linux
+          packages: crun erofs-utils iproute2 nftables nvme-cli systemd-cryptsetup zfsutils-linux
       - name: Load the modules
         run: |
           sudo modprobe zfs
           sudo modprobe dm-verity
+          # NVMe over TCP can be in a package of its own.
+          modinfo nvmet-tcp nvme-tcp >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
           # Ubuntu's own limit on who may use user namespaces; Nook's kernel has none.
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build
-        run: cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload
+        run: cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-nvmet
       - name: Install the units as shipped
         run: |
-          sudo install -m 0755 target/debug/nookd target/debug/nook-helper target/debug/nook-workload /usr/local/bin/
+          sudo install -m 0755 target/debug/nookd target/debug/nook-helper target/debug/nook-workload target/debug/nook-nvmet /usr/local/bin/
           sudo install -D -m 0644 dist/systemd/nook.sysusers.conf /usr/lib/sysusers.d/nook.conf
           sudo install -D -m 0644 dist/systemd/resolved-workloads.conf /etc/systemd/resolved.conf.d/nook-workloads.conf
           sudo systemctl restart systemd-resolved.service
           sudo systemd-sysusers
-          sudo install -m 0644 dist/systemd/nook-helper.service dist/systemd/nookd.service dist/systemd/nook-{fetch,pack,mount,network,workload}@.service /etc/systemd/system/
-          systemd-analyze verify /etc/systemd/system/nook-helper.service /etc/systemd/system/nookd.service
+          sudo install -m 0644 dist/systemd/nook-helper.service dist/systemd/nookd.service dist/systemd/nook-nvme.service dist/systemd/nook-{fetch,pack,mount,network,workload}@.service /etc/systemd/system/
+          systemd-analyze verify /etc/systemd/system/nook-helper.service /etc/systemd/system/nookd.service /etc/systemd/system/nook-nvme.service
           # File-backed vdevs stand in for disks.
           sudo mkdir -p /etc/systemd/system/nook-helper.service.d /var/tmp/nook-vdevs
           printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/nook-helper --socket /run/nook/helper.sock --socket-group nook --approval-ca /etc/nook/pki/ca.pem --zfs-search-dir /var/tmp/nook-vdevs\n' \
@@ -296,6 +298,25 @@ jobs:
           test "$(sudo zfs get -H -o value compression nookci/media)" = zstd
           # Mounted by the helper, and visible outside its service.
           findmnt -n /nookci/media
+      - name: Offer a volume over NVMe
+        run: |
+          host=nqn.2014-08.org.nvmexpress:uuid:5d1c8a52-6f0e-4a3b-9f35-0d6f0a7c2b11
+          { cat import.yaml; cat <<EOF; } > nvme.yaml
+            volumes:
+              - { name: nookci/vm/disk, size: 64M, sparse: true }
+          host: { hostname: $(hostname) }
+          shares:
+            nvme:
+              - { volume: nookci/vm/disk, hosts: [ "$host" ] }
+          EOF
+          target/debug/nookctl apply -f nvme.yaml
+          systemctl is-active nook-nvme.service
+          test "$(stat -c %a /sys/kernel/config/nvmet)" = 700
+          tests/nvme.sh nvme.yaml nookci/vm/disk "$host" target/debug/nookctl
+          target/debug/nookctl plan -f nvme.yaml | grep 'No changes'
+          target/debug/nookctl apply -f import.yaml
+          test "$(systemctl is-active nook-nvme.service)" = inactive
+          test -z "$(sudo ls /sys/kernel/config/nvmet/subsystems)"
       - name: Run a workload
         run: |
           set -x

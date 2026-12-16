@@ -23,8 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, target: x86_64-unknown-linux-musl, bins: nookctl nookd nook-helper nook-health nook-console nook-logship nook-workload, native: true, stagex: true }
-          - { os: ubuntu-26.04-arm, target: aarch64-unknown-linux-musl, bins: nookctl nookd nook-helper nook-health nook-console nook-logship nook-workload, native: true }
+          - { os: ubuntu-26.04, target: x86_64-unknown-linux-musl, bins: nookctl nookd nook-helper nook-health nook-console nook-logship nook-workload nook-nvmet, native: true, stagex: true }
+          - { os: ubuntu-26.04-arm, target: aarch64-unknown-linux-musl, bins: nookctl nookd nook-helper nook-health nook-console nook-logship nook-workload nook-nvmet, native: true }
           - { os: macos-latest, target: aarch64-apple-darwin, bins: nookctl, native: true }
           - { os: macos-latest, target: x86_64-apple-darwin, bins: nookctl, native: false }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, bins: nookctl, native: true }

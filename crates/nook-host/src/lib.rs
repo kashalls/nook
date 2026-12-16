@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use nook_config::{Config, Password, Pull, Replication};
+use nook_config::{Config, NvmeKey, Password, Pull, Replication};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
-    Approval, Refused, Verifier, password_digest, reboot_digest, unlock_digest, upgrade_digest,
-    workload_digest,
+    Approval, Refused, Verifier, nvme_key_digest, password_digest, reboot_digest, unlock_digest,
+    upgrade_digest, workload_digest,
 };
 use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use nook_zfs::fake::FakeZfs;
@@ -203,6 +203,18 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// The volumes offered over NVMe/TCP, and which hosts have a key, but never
+    /// the keys.
+    fn nvme_shares(&self) -> Result<NvmeShares, HostError>;
+    /// Set the key that the machine `name` uses volumes with, or remove it if
+    /// `key` is empty, with an admin's approval of exactly that for this boot.
+    fn set_nvme_key(
+        &self,
+        name: &str,
+        key: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// A workload's last `lines` log lines, or the first that many after the
     /// line with the cursor `after`.
     fn workload_logs(
@@ -240,6 +252,26 @@ pub trait Host: Send + Sync {
 
 /// A passphrase is the longest key ZFS takes, at 512 bytes and a line's end.
 const MAX_KEY: usize = 514;
+
+/// What is offered over NVMe/TCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NvmeShares {
+    /// The running boot, which approvals to set a key name.
+    pub boot_id: String,
+    pub shares: Vec<NvmeShareInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NvmeShareInfo {
+    pub nqn: String,
+    pub volume: String,
+    /// Whether it can be connected to: its volume is there, and one of its
+    /// hosts has a key.
+    pub offered: bool,
+    /// Who may connect, and when their key was set, in Unix seconds; 0 if they
+    /// have none.
+    pub hosts: Vec<(String, u64)>,
+}
 
 pub use os::{Updates, Upgrade, UpgradeState};
 pub use replicate::{Copy, Next, Offer, Part, Partial};
@@ -623,6 +655,11 @@ impl Host for Local {
             .and_then(|r| Ok((r.pull, self.copies()?)))
             .inspect_err(|e| tracing::warn!("metrics: list copies: {}", e.message))
             .unwrap_or_default();
+        let shares = self
+            .nvme_shares()
+            .inspect_err(|e| tracing::warn!("metrics: list NVMe shares: {}", e.message))
+            .map(|s| s.shares)
+            .unwrap_or_default();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
@@ -630,7 +667,8 @@ impl Host for Local {
             workloads.as_ref().map(|l| l.workloads.as_slice()),
             snapshots_failing,
             VERSION,
-        ) + &metrics::replication(&copies.0, &copies.1))
+        ) + &metrics::replication(&copies.0, &copies.1)
+            + &metrics::nvme(&shares))
     }
 
     fn updates(&self, check: bool) -> Result<Updates, HostError> {
@@ -856,7 +894,82 @@ impl Host for Local {
             unavailable(format!(
                 "{dataset} is unlocked, but not everything in {pool} could be mounted: {e}"
             ))
+        })?;
+        self.sys.refresh_nvme().map_err(|e| {
+            unavailable(format!(
+                "{dataset} is unlocked, but its volumes aren't offered again: {e}"
+            ))
         })
+    }
+
+    fn nvme_shares(&self) -> Result<NvmeShares, HostError> {
+        let keys = self.sys.nvme_keys().map_err(unavailable)?;
+        let offered = self.sys.nvme_offered().map_err(unavailable)?;
+        let set_at = |h: &String| keys.get(h).map_or(0, |k| k.set_at);
+        Ok(NvmeShares {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            shares: (self.sys.nvme_devices().map_err(unavailable)?.into_iter())
+                .map(|d| NvmeShareInfo {
+                    offered: offered.contains(&d.target.nqn),
+                    hosts: (d.target.hosts.iter())
+                        .map(|h| (h.clone(), set_at(h)))
+                        .collect(),
+                    nqn: d.target.nqn,
+                    volume: d.target.volume,
+                })
+                .collect(),
+        })
+    }
+
+    fn set_nvme_key(
+        &self,
+        name: &str,
+        key: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let valid = key.is_empty() || nook_config::valid_nvme_key(key);
+        if !nook_config::valid_host_nqn(name) || !valid {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                "not a machine's NQN and a key with 32 bytes",
+            ));
+        }
+        let _guard = self.guard();
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let signer = self.approve(
+            "setting a key",
+            &nvme_key_digest(name, key, &boot_id),
+            approval,
+            caller,
+        )?;
+        let shares = self.sys.nvme_devices().map_err(unavailable)?;
+        if !key.is_empty()
+            && !shares
+                .iter()
+                .any(|d| d.target.hosts.iter().any(|h| h == name))
+        {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                format!("no share in the config is for {name}"),
+            ));
+        }
+        let mut keys = self.sys.nvme_keys().map_err(unavailable)?;
+        if key.is_empty() {
+            keys.remove(name);
+        } else {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let key = NvmeKey {
+                key: key.into(),
+                set_at: now.unwrap_or_default().as_secs(),
+            };
+            keys.insert(name.into(), key);
+        }
+        self.sys.set_nvme_keys(&keys).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, host = %name, removed = key.is_empty(), "NVMe key changed");
+        self.sys
+            .refresh_nvme()
+            .map_err(|e| unavailable(format!("the key is saved, but not in use yet: {e}")))
     }
 
     fn workload_logs(
@@ -1028,6 +1141,52 @@ pub(crate) mod tests {
         let gone = approve_digest(&pki, &password_digest("alice", "", &boot));
         set("alice", "", Some(&gone)).unwrap();
         assert!(host.passwords().unwrap().set.is_empty());
+    }
+
+    #[test]
+    fn nvme_keys_are_set_with_approval_for_hosts_in_the_config() {
+        let pki = pki();
+        let host = fake(&pki);
+        let target = nook_config::NvmeTarget {
+            nqn: "nqn.x:vm".into(),
+            volume: "tank/vm".into(),
+            hosts: vec!["nqn.one".into()],
+        };
+        let device = nook_config::NvmeDevice { target, guid: 1 };
+        host.sys.set_nvme_devices(&[device]).unwrap();
+        let boot = host.nvme_shares().unwrap().boot_id;
+        let key = nook_config::nvme_key(&[7; 32]);
+        let approved = |name: &str, key: &str| {
+            let ok = approve_digest(&pki, &nvme_key_digest(name, key, &boot));
+            host.set_nvme_key(name, key, Some(&ok), "t")
+        };
+        assert!(!host.nvme_shares().unwrap().shares[0].offered);
+        let refused = |r: Result<(), HostError>| r.unwrap_err().kind;
+        assert_eq!(
+            refused(host.set_nvme_key("nqn.one", &key, None, "t")),
+            ErrorKind::Precondition
+        );
+        let other = approve_digest(&pki, &nvme_key_digest("nqn.two", &key, &boot));
+        assert_eq!(
+            refused(host.set_nvme_key("nqn.one", &key, Some(&other), "t")),
+            ErrorKind::Precondition
+        );
+        for (name, key) in [("nqn.two", &key[..]), ("nqn.one", "x"), ("one", &key)] {
+            assert_eq!(refused(approved(name, key)), ErrorKind::Invalid, "{name}");
+        }
+
+        approved("nqn.one", &key).unwrap();
+        let now = host.nvme_shares().unwrap();
+        assert!(now.shares[0].offered && now.shares[0].hosts[0].1 > 1_700_000_000);
+        assert!(!serde_json::to_string(&now).unwrap().contains(&key));
+        assert!(
+            host.metrics()
+                .unwrap()
+                .contains("nook_nvme_share_offered{volume=\"tank/vm\"} 1\n")
+        );
+
+        approved("nqn.one", "").unwrap();
+        assert!(!host.nvme_shares().unwrap().shares[0].offered);
     }
 
     #[test]

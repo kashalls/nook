@@ -2,7 +2,7 @@
 # Stage what the image build needs: Nook's binaries and units, and the update
 # settings. Environment:
 #   NOOK_BIN_DIR         where nookd, nook-helper, nook-health, nook-console,
-#                        nook-logship and nook-workload are
+#                        nook-logship, nook-workload and nook-nvmet are
 #                        (../target/release)
 #   NOOK_UPDATE_URL      where sysupdate looks for new versions (GitHub releases)
 #   NOOK_UPDATE_KEYRING  OpenPGP public keyring that signs SHA256SUMS
@@ -17,11 +17,11 @@ install -D -m 0644 ../dist/systemd/nook.sysusers.conf extra/usr/lib/sysusers.d/n
 install -D -m 0644 sysusers/nfs.conf extra/usr/lib/sysusers.d/nook-nfs.conf
 install -D -m 0644 sysusers/tpm.conf extra/usr/lib/sysusers.d/nook-tpm.conf
 install -D -m 0755 "$bin/nook-health" "$bin/nook-console" "$bin/nook-logship" \
-    "$bin/nook-workload" -t extra/usr/local/bin/
+    "$bin/nook-workload" "$bin/nook-nvmet" -t extra/usr/local/bin/
 install -D -m 0644 ../dist/systemd/nook-healthy.service ../dist/systemd/nook-logship.service \
     ../dist/systemd/nook-fetch@.service ../dist/systemd/nook-pack@.service \
     ../dist/systemd/nook-mount@.service ../dist/systemd/nook-network@.service \
-    ../dist/systemd/nook-workload@.service \
+    ../dist/systemd/nook-workload@.service ../dist/systemd/nook-nvme.service \
     -t extra/usr/lib/systemd/system/
 install -D -m 0644 ../dist/systemd/resolved-workloads.conf \
     extra/usr/lib/systemd/resolved.conf.d/nook-workloads.conf

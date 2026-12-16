@@ -49,6 +49,11 @@ service Nook {
   // Set or remove a user's SMB password. Needs an admin's approval of exactly
   // that for the current boot.
   rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
+  // The volumes offered over NVMe/TCP, and which hosts have a key.
+  rpc NvmeShares(NvmeSharesRequest) returns (NvmeSharesResponse);
+  // Set or remove the key a host uses volumes with. Needs an admin's approval of
+  // exactly that for the current boot.
+  rpc SetNvmeKey(SetNvmeKeyRequest) returns (SetNvmeKeyResponse);
   // Load the key of an encrypted dataset until the next reboot, and mount it.
   // Needs an admin's approval of exactly that for the current boot.
   rpc Unlock(UnlockRequest) returns (UnlockResponse);
@@ -176,6 +181,40 @@ message SetPasswordRequest {
 }
 
 message SetPasswordResponse {}
+
+message NvmeSharesRequest {}
+
+message NvmeHost {
+  // The machine's NQN.
+  string name = 1;
+  // Unix seconds; 0 if it has none, and can't connect.
+  uint64 key_set = 2;
+}
+
+message NvmeShare {
+  // What to connect to.
+  string nqn = 1;
+  string volume = 2;
+  // Whether the volume is there and one of the hosts has a key.
+  bool offered = 3;
+  repeated NvmeHost hosts = 4;
+}
+
+message NvmeSharesResponse {
+  repeated NvmeShare shares = 1;
+  // Changes with every boot. Approvals to set a key name it.
+  string boot_id = 2;
+}
+
+message SetNvmeKeyRequest {
+  // The NQN of a machine in shares.nvme.
+  string host = 1;
+  // As in `nvme connect --dhchap-secret`, with 32 bytes; empty to remove it.
+  string key = 2;
+  Approval approval = 3;
+}
+
+message SetNvmeKeyResponse {}
 
 message UnlockRequest {
   string dataset = 1;

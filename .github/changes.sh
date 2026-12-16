@@ -52,7 +52,7 @@ if changed 'stagex/nook\.Containerfile$|\.github/workflows/build\.yaml$'; then j
 if uses nookd; then jobs+=(zfs); fi
 if uses nook-oci; then jobs+=(pack); fi
 if uses nook-workload || changed 'dist/systemd/|tests/(install-workloads|sign-images|workloads)\.sh$'; then jobs+=(workloads); fi
-if uses nookd nook-helper nookctl nook-workload || changed 'dist/systemd/'; then jobs+=(systemd); fi
+if uses nookd nook-helper nookctl nook-workload nook-nvmet || changed 'dist/systemd/|tests/nvme\.sh$'; then jobs+=(systemd); fi
 if changed 'dist/prometheus/'; then jobs+=(alert-rules); fi
 if changed '\.github/'; then jobs+=(workflows); fi
 if changed '\.github/|Cargo\.lock$'; then jobs+=(dependencies); fi

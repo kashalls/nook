@@ -2,6 +2,7 @@ mod context;
 mod copies;
 mod dashboard;
 mod image;
+mod nvme;
 mod output;
 mod unlock;
 mod upgrade;
@@ -142,6 +143,17 @@ enum Cmd {
     /// Set the passwords users log in to file shares with.
     #[command(subcommand)]
     User(UserCmd),
+    /// List the volumes shared over NVMe/TCP, and which machines have a key.
+    Nvme,
+    /// Make the key that a machine uses shared volumes with, and print it. Its
+    /// old one stops working.
+    NvmeKey {
+        /// The machine's NQN, as in its /etc/nvme/hostnqn and in shares.nvme.
+        host: String,
+        /// Remove the key instead, so that the machine can't connect.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Print the request to sign the host's certificate for log servers that ask
     /// for one. The key stays on the host.
     LogRequest,
@@ -551,6 +563,10 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             print!("{}", r.await.map_err(status)?.into_inner().pem);
         }
         Cmd::Copies => copies::list(&cli.conn).await?,
+        Cmd::Nvme => nvme::list(&cli.conn).await?,
+        Cmd::NvmeKey { host, remove } => {
+            nvme::key(&cli.conn, &resolve(&cli.conn)?, host, remove).await?;
+        }
         Cmd::User(UserCmd::Password { name, remove }) => {
             user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;
         }

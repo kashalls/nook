@@ -101,6 +101,16 @@ sudo mount -t nfs4 -o port=2049,ro 127.0.0.1:/tank/media "$work/nfs"
 grep -q hello "$work/nfs/hello.txt" || { echo "the file written over NFS didn't come back" >&2; exit 1; }
 sudo umount "$work/nfs"
 
+# Offer a volume over NVMe/TCP and use it from the runner.
+nvme=nqn.2014-08.org.nvmexpress:uuid:5d1c8a52-6f0e-4a3b-9f35-0d6f0a7c2b11
+cat >>"$work/nook.yaml" <<YAML
+  nvme:
+    - { volume: tank/disk, hosts: [ "$nvme" ] }
+YAML
+sed -i 's|^  datasets:|  volumes:\n    - { name: tank/disk, size: 64M, sparse: true }\n&|' "$work/nook.yaml"
+c apply -f "$work/nook.yaml"
+../tests/nvme.sh "$work/nook.yaml" tank/disk "$nvme" "$nookctl" -e localhost:51000
+
 # Containers from registries: one as a user that owns its dataset, and one that
 # answers on a port of the host's.
 cat >>"$work/nook.yaml" <<'YAML'

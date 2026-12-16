@@ -1,6 +1,7 @@
 //! Nook host configuration: the single declarative document applied to a host.
 
 mod image;
+mod nvme;
 pub mod props;
 mod validate;
 mod workload;
@@ -10,6 +11,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, SignedBy};
+pub use nvme::{
+    NVME_DEVICES, NVME_KEYS, NVME_PORT, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare, NvmeTarget,
+    nvme_key, valid_host_nqn, valid_nvme_key,
+};
 pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,
 };
@@ -37,12 +42,14 @@ pub struct Config {
     pub workloads: Vec<Workload>,
 }
 
-/// File shares the host serves itself.
+/// What the host shares itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Shares {
     #[serde(default)]
     pub nfs: Vec<NfsExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nvme: Vec<NvmeShare>,
 }
 
 /// A dataset exported over NFS by the kernel server.

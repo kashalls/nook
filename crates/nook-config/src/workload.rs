@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::nvme::NVME_PORT;
 use crate::props::parse_size;
 use crate::validate::{Errs, valid_dataset_name, valid_label};
 use crate::{Access, Config, Digest, Group, Reference, SignedBy};
@@ -317,6 +318,9 @@ fn host_ports(cfg: &Config) -> BTreeMap<(Protocol, u16), String> {
                 ports.insert((protocol, port), "NFS".into());
             }
         }
+    }
+    if !cfg.shares.nvme.is_empty() {
+        ports.insert((Protocol::Tcp, NVME_PORT), "NVMe".into());
     }
     ports
 }

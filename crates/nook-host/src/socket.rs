@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::snapshots::Report;
 use crate::{
-    Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, LogLine, Offer, Part,
-    PasswordList, PoolsInfo, Updates, WorkloadList,
+    Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, LogLine, NvmeShares,
+    Offer, Part, PasswordList, PoolsInfo, Updates, WorkloadList,
 };
 
 /// Longest request the helper reads. Configs are small; this bounds what a
@@ -79,6 +79,13 @@ enum Request {
     SetPassword {
         name: String,
         nt_hash: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    NvmeShares {},
+    SetNvmeKey {
+        name: String,
+        key: String,
         approval: Option<Approval>,
         caller: String,
     },
@@ -204,6 +211,13 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
             approval,
             caller,
         } => reply(host.set_password(&name, &nt_hash, approval.as_ref(), &caller)),
+        Request::NvmeShares {} => reply(host.nvme_shares()),
+        Request::SetNvmeKey {
+            name,
+            key,
+            approval,
+            caller,
+        } => reply(host.set_nvme_key(&name, &key, approval.as_ref(), &caller)),
         Request::Unlock {
             dataset,
             key,
@@ -457,6 +471,25 @@ impl Host for Remote {
         })
     }
 
+    fn nvme_shares(&self) -> Result<NvmeShares, HostError> {
+        self.call(&Request::NvmeShares {})
+    }
+
+    fn set_nvme_key(
+        &self,
+        name: &str,
+        key: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::SetNvmeKey {
+            name: name.into(),
+            key: key.into(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
     fn unlock(
         &self,
         dataset: &str,
@@ -617,6 +650,8 @@ mod tests {
             roll_back(n: &str, a: Option<&Approval>, c: &str) -> Applied;
             passwords() -> PasswordList;
             set_password(n: &str, h: &str, a: Option<&Approval>, c: &str) -> ();
+            nvme_shares() -> NvmeShares;
+            set_nvme_key(n: &str, k: &str, a: Option<&Approval>, c: &str) -> ();
             unlock(d: &str, k: &[u8], a: Option<&Approval>, c: &str) -> ();
             workload_logs(n: &str, a: Option<&str>, l: u32) -> Vec<LogLine>;
             offers(r: &str) -> Vec<Offer>;

@@ -57,6 +57,7 @@ description: "Every Prometheus metric Nook exports, and the alert rules it ships
 | `nook_snapshot_policy_failures` | | Datasets whose snapshots the [policies](/guides/storage#snapshots) can't take or delete |
 | `nook_replication_latest_timestamp_seconds` | `pull`, `dataset` | When the latest snapshot of a [copy](/guides/replication) was taken, or 0 before the first |
 | `nook_replication_interval_seconds` | `pull` | The time between the snapshots a pull fetches |
+| `nook_nvme_share_offered` | `volume` | 1 if a [shared volume](/guides/nvme) can be connected to |
 | `nook_collector_error` | `source` | 1 if collecting from this source failed on this scrape |
 
 ## Alert rules

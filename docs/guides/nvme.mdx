@@ -1,0 +1,77 @@
+---
+title: "Block storage"
+description: "Use a volume on the host as a disk of another machine, over NVMe/TCP."
+---
+
+With NVMe over TCP, a [volume](/guides/storage#volumes) on the host becomes a disk of another Linux machine, such as `/dev/nvme0n1`. Use it for what needs a disk of its own, such as virtual machines and databases. For files that several machines use, [share a dataset](/guides/sharing) instead.
+
+## Share a volume
+
+<Steps>
+  <Step title="Get the machine's name">
+    Every machine has an NVMe Qualified Name (NQN). On the one that will use the volume, install `nvme-cli` and read it:
+
+    ```sh
+    cat /etc/nvme/hostnqn
+    ```
+  </Step>
+  <Step title="Share the volume with it">
+    ```yaml
+    host:
+      hostname: nas               # part of the share's name, so required
+    storage:
+      volumes:
+        - { name: tank/vm/web, size: 100G }
+    shares:
+      nvme:
+        - volume: tank/vm/web
+          hosts: [ "nqn.2014-08.org.nvmexpress:uuid:1b4e28ba-2fa1-11d2-883f-b9a761bde3fb" ]
+    ```
+  </Step>
+  <Step title="Make its key">
+    A machine can only connect with a key. `nookctl` makes it and prints it once:
+
+    ```sh
+    nookctl nvme-key nqn.2014-08.org.nvmexpress:uuid:1b4e28ba-2fa1-11d2-883f-b9a761bde3fb
+    nookctl nvme              # each share's NQN, and who has a key
+    ```
+  </Step>
+  <Step title="Connect">
+    On the machine, with the share's NQN and the key:
+
+    ```sh
+    sudo modprobe nvme-tcp
+    sudo nvme connect -t tcp -a nas.lan -s 4420 \
+      -n nqn.2026-12.io.github.kashalls:nook:nas:tank:vm:web \
+      --dhchap-secret 'DHHC-1:00:...:'
+    sudo nvme list
+    ```
+
+    The machine's kernel has to support NVMe in-band authentication (`CONFIG_NVME_HOST_AUTH`).
+  </Step>
+</Steps>
+
+<Warning>
+  Don't share a volume with two machines at once unless its filesystem is made for that. Ordinary ones, such as ext4 and XFS, are damaged when two machines mount them.
+</Warning>
+
+## What to know
+
+- **Security.** Keys prove who connects, but nothing on the way is encrypted, so use a network you trust. The host accepts connections on port 4420 on all of its addresses. Any machine that reaches it can try, but not see which volumes there are without the name of a machine in `hosts`.
+- **Change or remove a key.** `nvme-key` again makes a new one, and `--remove` takes it away. Both end the machine's connections at once. Others that share the volume reconnect within seconds.
+- **Take a machine out of `hosts`** and its connection ends too. Its key is deleted once no share names it, so it needs a new one to come back.
+- **Grow a volume** with a larger `size`. Connected machines see it without reconnecting; then grow the filesystem on it.
+- **Rename the host** and the shares' names change with it, so machines have to connect to the new ones.
+- **Restarts.** When the host reboots, connected machines wait and go on when it's back, for 10 minutes unless `--ctrl-loss-tmo` says otherwise.
+
+## When a share isn't offered
+
+`nookctl nvme` shows `OFFERED no` when nobody can connect:
+
+| Reason | What to do |
+| --- | --- |
+| None of its `hosts` has a key | `nookctl nvme-key <host>` |
+| The volume is encrypted and locked | [Unlock it](/guides/storage#encrypted-datasets) |
+| Something else | The log of `nook-nvme.service` says why, if you [ship logs](/guides/monitoring) |
+
+The metric `nook_nvme_share_offered` has the same.
