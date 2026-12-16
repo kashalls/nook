@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use tarn_config::{
     Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, SHARES_FILE,
-    WantedImage, Workload,
+    WantedImage, Workload, WorkloadNetwork,
 };
 use tarn_oci::{Container, Mount, User};
 
@@ -21,7 +21,7 @@ use crate::accounts;
 use crate::image::{Packed, packed, read};
 use crate::linux::Paths;
 use crate::network;
-use crate::run::IDS;
+use crate::run::{HOST_NETWORK, IDS};
 
 /// Where the helper keeps every user's password.
 const PASSWORDS: &str = "/etc/tarn/passwords.json";
@@ -310,7 +310,12 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             });
         }
     }
-    let mut files = vec![("hosts", network::hosts(&workload.name, base)?)];
+    let hosts = network::hosts(workload.network, &workload.name, base)?;
+    let mut files = vec![("hosts", hosts)];
+    if workload.network == WorkloadNetwork::Host {
+        files.push(("resolv.conf", network::HOST_RESOLVER.into()));
+        fs::write(dir(HOST_NETWORK), "")?;
+    }
     if !users.is_empty() {
         files.push(("passwd", accounts::passwd(&users, &passwd)));
         files.push(("group", accounts::group(&users, &group)));
@@ -452,7 +457,15 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
         }
     }
     // Never recursively: a dataset that is still mounted would be emptied.
-    for name in ["config.json", "ids", "hosts", "passwd", "group"] {
+    for name in [
+        "config.json",
+        "ids",
+        HOST_NETWORK,
+        "hosts",
+        "resolv.conf",
+        "passwd",
+        "group",
+    ] {
         remove(fs::remove_file(paths.bundle.join(name)))?;
     }
     let passwords = paths.bundle.join("passwords");

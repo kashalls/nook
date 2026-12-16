@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use tarn_config::{
-    Config, Deployment, DiskRef, ID_BASE, Pool as PoolCfg, PoolMode, Reference, Workload,
-    WorkloadNetwork, props,
+    Config, Deployment, DiskRef, ID_BASE, Pool as PoolCfg, PoolMode, Reference, Workload, props,
 };
 use tarn_zfs::{Pool, Vdev};
 
@@ -577,12 +576,6 @@ impl Planner<'_> {
                     continue;
                 }
             };
-            if w.network == WorkloadNetwork::Host {
-                self.blockers.push(format!(
-                    "workload {}: this version of Tarn can't give workloads the host's network yet",
-                    w.name
-                ));
-            }
             for b in &w.bind {
                 let known = cfg.storage.datasets.iter().any(|d| d.name == b.dataset)
                     || obs.datasets.values().flatten().any(|d| *d == b.dataset);

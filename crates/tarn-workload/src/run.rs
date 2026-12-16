@@ -19,6 +19,8 @@ use crate::network::CONTAINER_LINK;
 
 /// How many user and group IDs each workload has.
 pub const IDS: u32 = 1 << 16;
+/// In the bundle of a workload that is meant to have the host's network.
+pub const HOST_NETWORK: &str = "host-network";
 /// A directory of the unit's own, writable by anyone in it.
 const STATE: &str = "/state";
 
@@ -29,6 +31,7 @@ fn mapping(base: u32) -> String {
 pub fn run(paths: &Paths) -> anyhow::Result<()> {
     let base = fs::read_to_string(paths.bundle.join("ids"))?;
     let base: u32 = base.trim().parse().context("the workload's first ID")?;
+    let host_network = paths.bundle.join(HOST_NETWORK).exists();
     // Only a process outside the namespace can map IDs that aren't its own.
     let mut mapper = Command::new(env::current_exe()?)
         .args([
@@ -70,7 +73,7 @@ pub fn run(paths: &Paths) -> anyhow::Result<()> {
     let dev = fs::read_to_string("/proc/self/net/dev")?;
     let found = interfaces(&dev);
     ensure!(
-        found == [CONTAINER_LINK, "lo"],
+        host_network || found == [CONTAINER_LINK, "lo"],
         "has the network interfaces {found:?}; not starting the container"
     );
 

@@ -396,6 +396,9 @@ impl fmt::Display for Step {
                     };
                     write!(f, "; {} at {} {access}", b.dataset, b.path)?;
                 }
+                if w.network == tarn_config::WorkloadNetwork::Host {
+                    write!(f, "; on the host's network, with any port it opens")?;
+                }
                 for p in &w.ports {
                     let protocol = match p.protocol {
                         tarn_config::Protocol::Tcp => "tcp",

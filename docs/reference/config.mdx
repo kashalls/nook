@@ -180,7 +180,7 @@ Identity says who owns workloads' files. It doesn't create logins on the host.
 | `env` | `{}` | Added to the image's environment |
 | `memory` | no limit | The most memory it may use, such as `2G`. At least `16M`. |
 | `bind` | `[]` | The datasets it can see |
-| `network` | `private` | `host` isn't supported yet |
+| `network` | `private` | `host` gives it [the host's network](/guides/workloads#use-the-host-network). Not together with `ports` or `net_bind_service`. |
 | `ports` | `[]` | Ports of the host's that lead to it |
 | `capabilities` | `[]` | `net_bind_service` opens ports below 1024 in the container. `smb_passwords` reads the SMB password hashes of its `users`. |
 | `shares` | `[]` | SMB shares. Needs `smb_passwords`. |

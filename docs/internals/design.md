@@ -176,9 +176,9 @@ The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious imag
 - Each workload has its own range of host UIDs. Datasets are bound with ID-mapped mounts, so files keep their real owner on disk while the container sees the user it runs as.
 - Root filesystem read-only, no new privileges, a system call filter, and no capabilities unless the config grants them.
 - `crun` is built without checkpoint/restore, libkrun and the WebAssembly handlers, which Tarn doesn't use and which have had bugs of their own.
-- Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is a capability like any other.
+- Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is for apps that need broadcast or multicast, and the plan says so. Such a workload has no rights over the network, because its user namespace doesn't own it, but it does reach what listens on the host's loopback.
 - That namespace belongs to the host, so even the container's root can't change its addresses or firewall. The kernel forwards its traffic, which costs far less than a proxy in user space; a step of its own sets up the link and the nftables rules, and has the right to change the network but none to files.
-- A container can't reach the host's own services, only its DNS resolver.
+- A container with its own network can't reach the host's services, only its DNS resolver.
 
 ## Dataset bindings and the capability model
 
