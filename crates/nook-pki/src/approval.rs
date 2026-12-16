@@ -93,6 +93,12 @@ pub fn password_digest(name: &str, nt_hash: &str, boot_id: &str) -> String {
     ))
 }
 
+/// What an admin approves to unlock the encrypted dataset `dataset` during the
+/// boot `boot_id`. The key isn't part of it: only the right one does anything.
+pub fn unlock_digest(dataset: &str, boot_id: &str) -> String {
+    action_digest(&format!("unlock dataset {dataset}\nboot {boot_id}\n"))
+}
+
 fn action_digest(action: &str) -> String {
     let d = aws_lc_rs::digest::digest(
         &aws_lc_rs::digest::SHA256,

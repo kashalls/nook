@@ -2,6 +2,7 @@ mod context;
 mod dashboard;
 mod image;
 mod output;
+mod unlock;
 mod upgrade;
 mod user;
 mod workload;
@@ -108,6 +109,14 @@ enum Cmd {
         /// Hash of the plan you reviewed, from `nookctl plan`.
         #[arg(long)]
         approve: Option<String>,
+    },
+    /// Unlock an encrypted dataset until the host reboots. Asks for its
+    /// passphrase, or reads it from standard input.
+    Unlock {
+        dataset: String,
+        /// File with the key, for a dataset that was encrypted with one.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
     },
     /// Show the Nook OS version running, installed and offered.
     Updates,
@@ -505,6 +514,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             if !plan.blockers.is_empty() {
                 return Ok(EXIT_BLOCKED);
             }
+        }
+        Cmd::Unlock { dataset, key_file } => {
+            unlock::unlock(&cli.conn, &resolve(&cli.conn)?, dataset, key_file).await?;
         }
         Cmd::Updates => upgrade::updates(&cli.conn).await?,
         Cmd::Upgrade { to, reboot } => {

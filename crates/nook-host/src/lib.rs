@@ -26,7 +26,8 @@ use nook_config::{Config, Password};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
-    Approval, Refused, Verifier, password_digest, reboot_digest, upgrade_digest, workload_digest,
+    Approval, Refused, Verifier, password_digest, reboot_digest, unlock_digest, upgrade_digest,
+    workload_digest,
 };
 use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use nook_zfs::fake::FakeZfs;
@@ -191,6 +192,15 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// Load the key of an encrypted dataset until the next reboot, and mount what
+    /// that unlocks. Needs an admin's approval for this boot.
+    fn unlock(
+        &self,
+        dataset: &str,
+        key: &[u8],
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// A workload's last `lines` log lines, or the first that many after the
     /// line with the cursor `after`.
     fn workload_logs(
@@ -200,6 +210,9 @@ pub trait Host: Send + Sync {
         lines: u32,
     ) -> Result<Vec<LogLine>, HostError>;
 }
+
+/// A passphrase is the longest key ZFS takes, at 512 bytes and a line's end.
+const MAX_KEY: usize = 514;
 
 pub use os::{Updates, Upgrade, UpgradeState};
 pub use workloads::{Action, LogLine, PasswordList, WorkloadInfo, WorkloadList};
@@ -774,6 +787,41 @@ impl Host for Local {
         Ok(())
     }
 
+    fn unlock(
+        &self,
+        dataset: &str,
+        key: &[u8],
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        nook_config::valid_dataset_name(dataset)
+            .map_err(|e| HostError::new(ErrorKind::Invalid, e))?;
+        if key.is_empty() || key.len() > MAX_KEY {
+            return Err(HostError::new(ErrorKind::Invalid, "not a key"));
+        }
+        let _guard = self.guard();
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let signer = self.approve(
+            "unlocking a dataset",
+            &unlock_digest(dataset, &boot_id),
+            approval,
+            caller,
+        )?;
+        self.zfs.load_key(dataset, key).map_err(|e| match e {
+            nook_zfs::Error::Command { stderr, .. } => {
+                HostError::new(ErrorKind::Precondition, stderr)
+            }
+            e => unavailable(e),
+        })?;
+        tracing::info!(%caller, %signer, %dataset, "unlocked");
+        let pool = dataset.split('/').next().unwrap_or(dataset);
+        self.zfs.mount(pool).map_err(|e| {
+            unavailable(format!(
+                "{dataset} is unlocked, but not everything in {pool} could be mounted: {e}"
+            ))
+        })
+    }
+
     fn workload_logs(
         &self,
         name: &str,
@@ -904,6 +952,48 @@ pub(crate) mod tests {
         let gone = approve_digest(&pki, &password_digest("alice", "", &boot));
         set("alice", "", Some(&gone)).unwrap();
         assert!(host.passwords().unwrap().set.is_empty());
+    }
+
+    #[test]
+    fn a_dataset_is_unlocked_with_its_key_and_approval() {
+        let pki = pki();
+        let host = fake(&pki);
+        let boot = host.passwords().unwrap().boot_id;
+        let unlock = |dataset: &str, key: &[u8], approval: Option<&Approval>| {
+            host.unlock(dataset, key, approval, "t").map_err(|e| e.kind)
+        };
+        let ok = approve_digest(&pki, &unlock_digest("tank/a", &boot));
+        assert_eq!(
+            unlock("tank/a", b"right", None),
+            Err(ErrorKind::Precondition)
+        );
+        assert_eq!(
+            unlock("tank/b", b"right", Some(&ok)),
+            Err(ErrorKind::Precondition)
+        );
+        assert_eq!(unlock("-a", b"right", Some(&ok)), Err(ErrorKind::Invalid));
+        assert_eq!(unlock("tank/a", b"", Some(&ok)), Err(ErrorKind::Invalid));
+        assert_eq!(
+            unlock("tank/a", &[0; 515], Some(&ok)),
+            Err(ErrorKind::Invalid)
+        );
+        let wrong = host.unlock("tank/a", b"wrong", Some(&ok), "t").unwrap_err();
+        assert!(wrong.to_string().contains("Incorrect key"), "{wrong}");
+        let unmounted = host.unlock("tank/a", b"right", Some(&ok), "t").unwrap_err();
+        assert!(
+            unmounted.to_string().contains("is unlocked, but"),
+            "{unmounted}"
+        );
+        let tank = nook_zfs::CreatePool {
+            name: "tank".into(),
+            vdev_type: None,
+            devices: vec!["/dev/sda".into()],
+            spares: vec![],
+            properties: Default::default(),
+            root_properties: Default::default(),
+        };
+        host.zfs.create_pool(&tank).unwrap();
+        unlock("tank/a", b"right", Some(&ok)).unwrap();
     }
 
     #[test]

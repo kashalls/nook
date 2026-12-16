@@ -204,6 +204,9 @@ pub trait Zfs: Send + Sync {
     /// Filesystems that [`Zfs::mount`] leaves out though they are meant to be
     /// mounted, and why.
     fn unmounted(&self, pool: &str) -> Result<Vec<(String, String)>>;
+    /// Load the key of an encrypted dataset, as a passphrase, in hex or raw,
+    /// whichever it was made with. Until then it can't be mounted.
+    fn load_key(&self, dataset: &str, key: &[u8]) -> Result<()>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
     /// Add a data vdev of `vdev_type`, or a single disk if `None`. Never
@@ -239,6 +242,9 @@ pub trait Zfs: Send + Sync {
     /// written since. Fails if the dataset has a later snapshot.
     fn rollback(&self, name: &str) -> Result<()>;
 }
+
+/// Why [`Zfs::unmounted`] says an encrypted dataset is left out.
+pub const LOCKED: &str = "its key isn't loaded";
 
 /// `name` if it names exactly one snapshot. `zfs destroy` would also take a
 /// dataset, a range (`a@x%y`) or a list (`a@x,y`).

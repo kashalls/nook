@@ -318,6 +318,29 @@ fn datasets_that_arent_mounted_are_named() {
 }
 
 #[test]
+fn a_locked_datasets_owner_waits_until_it_is_unlocked() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("tank", 77, vec![]);
+    h.zfs.import(77, false).unwrap();
+    h.zfs
+        .create_dataset(
+            "tank/private",
+            &std::collections::BTreeMap::from([("mounted".into(), "no".into())]),
+        )
+        .unwrap();
+    h.zfs.leave_unmounted("tank/private", nook_zfs::LOCKED);
+    let cfg = format!(
+        "{}    - {{ name: tank/private, owner: {{ uid: 2000, gid: 2000 }} }}\n",
+        IMPORT.split("    - name: tank/media").next().unwrap()
+    );
+    let p = h.plan(&cfg);
+    assert!(p.is_noop(), "{:?}", p.steps);
+    assert!(has(&p.warnings, "tank/private (its key isn't loaded)"));
+    h.zfs.load_key("tank/private", b"right").unwrap();
+    assert!(matches!(h.plan(&cfg).steps[..], [Step::SetOwner { .. }]));
+}
+
+#[test]
 fn property_drift_is_reconciled_by_normalized_value() {
     let h = Host::new();
     h.zfs

@@ -522,6 +522,21 @@ impl Zfs for FakeZfs {
             .ok_or_else(|| Error::NotFound(format!("snapshot {name} does not exist")))
     }
 
+    /// The right key is `right`.
+    fn load_key(&self, dataset: &str, key: &[u8]) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("load_key {dataset}"))?;
+        if key != b"right" {
+            return Err(Error::Command {
+                cmd: format!("load_key {dataset}"),
+                code: Some(255),
+                stderr: format!("Key load error: Incorrect key provided for '{dataset}'."),
+            });
+        }
+        st.unmounted.retain(|(name, _)| name != dataset);
+        Ok(())
+    }
+
     fn rollback(&self, name: &str) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("rollback {name}"))?;

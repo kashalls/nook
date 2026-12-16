@@ -264,7 +264,7 @@ mod tests {
     struct Replies(Mutex<Vec<(i32, &'static str)>>);
 
     impl Runner for Replies {
-        fn run(&self, _: &str, _: &[String], _: Duration) -> io::Result<Output> {
+        fn run_with(&self, _: &str, _: &[String], _: &[u8], _: Duration) -> io::Result<Output> {
             let (code, stdout) = self.0.lock().unwrap().remove(0);
             Ok(Output {
                 code: Some(code),

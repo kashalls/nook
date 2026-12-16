@@ -49,6 +49,9 @@ service Nook {
   // Set or remove a user's SMB password. Needs an admin's approval of exactly
   // that for the current boot.
   rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
+  // Load the key of an encrypted dataset until the next reboot, and mount it.
+  // Needs an admin's approval of exactly that for the current boot.
+  rpc Unlock(UnlockRequest) returns (UnlockResponse);
   // A workload's output, and what its image's download and packing said.
   rpc WorkloadLogs(WorkloadLogsRequest) returns (stream LogLine);
   // The request to sign a certificate for the key the host ships logs with.
@@ -86,6 +89,15 @@ message SetPasswordRequest {
 }
 
 message SetPasswordResponse {}
+
+message UnlockRequest {
+  string dataset = 1;
+  // What the dataset was encrypted with: a passphrase, hex or 32 raw bytes.
+  bytes key = 2;
+  Approval approval = 3;
+}
+
+message UnlockResponse {}
 
 message WorkloadsRequest {}
 

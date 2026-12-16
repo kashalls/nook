@@ -29,7 +29,7 @@ pub fn signed(ctx: &Context, host: &str, digest: String) -> anyhow::Result<v1alp
     })
 }
 
-async fn hostname_and_updates(conn: &Conn) -> anyhow::Result<(String, UpdatesResponse)> {
+pub async fn hostname_and_updates(conn: &Conn) -> anyhow::Result<(String, UpdatesResponse)> {
     let mut c = client(conn).await?;
     let host = c
         .version(VersionRequest {})

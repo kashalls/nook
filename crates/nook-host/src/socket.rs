@@ -80,6 +80,13 @@ enum Request {
         approval: Option<Approval>,
         caller: String,
     },
+    Unlock {
+        dataset: String,
+        /// In hex, since JSON has no bytes.
+        key: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
     WorkloadLogs {
         name: String,
         after: Option<String>,
@@ -150,6 +157,16 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             approval,
             caller,
         } => reply(host.set_password(&name, &nt_hash, approval.as_ref(), &caller)),
+        Request::Unlock {
+            dataset,
+            key,
+            approval,
+            caller,
+        } => reply(
+            hex::decode(key)
+                .map_err(|e| HostError::new(ErrorKind::Invalid, format!("key: {e}")))
+                .and_then(|key| host.unlock(&dataset, &key, approval.as_ref(), &caller)),
+        ),
         Request::WorkloadLogs { name, after, lines } => {
             reply(host.workload_logs(&name, after.as_deref(), lines))
         }
@@ -348,6 +365,21 @@ impl Host for Remote {
         self.call(&Request::SetPassword {
             name: name.into(),
             nt_hash: nt_hash.into(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn unlock(
+        &self,
+        dataset: &str,
+        key: &[u8],
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::Unlock {
+            dataset: dataset.into(),
+            key: hex::encode(key),
             approval: approval.cloned(),
             caller: caller.into(),
         })

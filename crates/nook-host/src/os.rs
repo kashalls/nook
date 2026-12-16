@@ -451,7 +451,13 @@ mod tests {
     struct Shared(Arc<Script>);
 
     impl Runner for Shared {
-        fn run(&self, program: &str, args: &[String], _: Duration) -> io::Result<Output> {
+        fn run_with(
+            &self,
+            program: &str,
+            args: &[String],
+            _: &[u8],
+            _: Duration,
+        ) -> io::Result<Output> {
             let line = format!("{program} {}", args.join(" "));
             self.0.calls.lock().unwrap().push(line.clone());
             let mut stdout = self
