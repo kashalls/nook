@@ -656,6 +656,50 @@ host:
 }
 
 #[test]
+fn volumes_are_made_grow_and_never_shrink() {
+    let h = Host::new();
+    let with = |fields: &str| format!("{CREATE}  volumes: [ {{ name: tank/vm, {fields} }} ]\n");
+    let steps = |yaml: &str| -> Vec<String> {
+        h.plan(yaml).steps.iter().map(ToString::to_string).collect()
+    };
+    h.apply_approved(CREATE);
+    let made = with("size: 10G");
+    assert_eq!(
+        steps(&made),
+        ["create volume tank/vm of 10G (volblocksize=16384, volmode=dev)"]
+    );
+    h.apply(&made, None).unwrap();
+    assert!(h.plan(&made).is_noop());
+    assert!(!has(&h.plan(&made).warnings, "tank/vm"));
+
+    let grown = with("size: 12G, properties: { compression: zstd }");
+    assert_eq!(
+        steps(&grown),
+        [
+            "grow volume tank/vm: 10G -> 12G",
+            "set compression on tank/vm: on -> zstd"
+        ]
+    );
+    assert_eq!(
+        steps(&with("size: 10G, sparse: true")),
+        ["set refreservation on tank/vm: 10737418240 -> none"]
+    );
+    for (fields, needle) in [
+        ("size: 8G", "shrinking it from 10G to 8G"),
+        ("size: 10G, blockSize: 8K", "blockSize can only be set"),
+    ] {
+        let p = h.plan(&with(fields));
+        assert!(has(&p.blockers, needle), "{:?}", p.blockers);
+    }
+
+    h.zfs
+        .create_dataset("tank/files", &Default::default())
+        .unwrap();
+    let p = h.plan(&with("size: 10G").replace("tank/vm", "tank/files"));
+    assert!(has(&p.blockers, "that isn't a volume"), "{:?}", p.blockers);
+}
+
+#[test]
 fn replication_follows_the_config_and_keeping_fewer_copies_needs_approval() {
     let h = Host::new();
     h.apply_approved(CREATE);

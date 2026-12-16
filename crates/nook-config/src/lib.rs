@@ -232,6 +232,8 @@ pub struct Storage {
     pub pools: Vec<Pool>,
     #[serde(default)]
     pub datasets: Vec<Dataset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Volume>,
     /// Disks whose existing signatures may be destroyed, named by serial.
     #[serde(default)]
     pub wipe: Vec<Wipe>,
@@ -496,6 +498,44 @@ impl Owner {
 impl Dataset {
     pub fn pool(&self) -> &str {
         self.name.split('/').next().unwrap_or(&self.name)
+    }
+}
+
+/// A block device on a pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Volume {
+    pub name: String,
+    /// Such as `100G`. It can grow later, but not shrink.
+    pub size: String,
+    /// Such as `16K`, the default. Only used when the volume is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_size: Option<String>,
+    /// Take space from the pool only as it is written, instead of setting all of
+    /// it aside.
+    #[serde(default)]
+    pub sparse: bool,
+    #[serde(default)]
+    pub properties: BTreeMap<String, String>,
+}
+
+impl Volume {
+    /// What ZFS uses when asked for nothing else.
+    pub const BLOCK: u64 = 16 << 10;
+
+    pub fn pool(&self) -> &str {
+        self.name.split('/').next().unwrap_or(&self.name)
+    }
+
+    pub fn bytes(&self) -> Result<u64, String> {
+        props::parse_size(&self.size)
+    }
+
+    pub fn block_bytes(&self) -> Result<u64, String> {
+        match &self.block_size {
+            Some(b) => props::parse_size(b),
+            None => Ok(Self::BLOCK),
+        }
     }
 }
 

@@ -305,6 +305,58 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
         }
     }
 
+    for (i, vol) in cfg.storage.volumes.iter().enumerate() {
+        let p = format!("storage.volumes[{i}]");
+        if let Err(msg) = valid_dataset_name(&vol.name) {
+            e.push(&p, msg);
+        } else if !vol.name.contains('/') {
+            e.push(&p, "a volume needs a name below its pool's");
+        }
+        if !pool_names.contains(vol.pool()) {
+            e.push(
+                &p,
+                format!("pool {:?} is not defined in storage.pools", vol.pool()),
+            );
+        }
+        if !ds_names.insert(vol.name.as_str()) {
+            e.push(&p, format!("duplicate dataset {:?}", vol.name));
+        }
+        let block = match vol.block_bytes() {
+            Ok(b) if b.is_power_of_two() && (4 << 10..=128 << 10).contains(&b) => b,
+            Ok(_) => {
+                e.push(
+                    format!("{p}.blockSize"),
+                    "must be a power of two from 4K to 128K",
+                );
+                continue;
+            }
+            Err(msg) => {
+                e.push(format!("{p}.blockSize"), msg);
+                continue;
+            }
+        };
+        match vol.bytes() {
+            Ok(0) => e.push(format!("{p}.size"), "must be more than nothing"),
+            Ok(n) if n % block != 0 => e.push(
+                format!("{p}.size"),
+                format!("must be a multiple of the block size, {}K", block >> 10),
+            ),
+            Ok(_) => {}
+            Err(msg) => e.push(format!("{p}.size"), msg),
+        }
+        for (k, v) in &vol.properties {
+            let pp = format!("{p}.properties.{k}");
+            if !props::valid_key(k) {
+                e.push(&pp, "invalid property name");
+            } else if let Some(why) = props::unmanaged_on_volume(k) {
+                e.push(&pp, why);
+            } else if let Err(msg) = props::normalize(k, v) {
+                e.push(&pp, msg);
+            }
+        }
+    }
+    validate_volume_uses(cfg, e);
+
     let mut policy_names = BTreeSet::new();
     let mut covered: BTreeMap<&str, String> = BTreeMap::new();
     for (i, sp) in cfg.storage.snapshot_policies.iter().enumerate() {
@@ -345,6 +397,43 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
         }
     }
     validate_replication(cfg, e);
+}
+
+/// A volume has no files, and nothing can be below it.
+fn validate_volume_uses(cfg: &Config, e: &mut Errs) {
+    let volumes: BTreeSet<&str> = cfg
+        .storage
+        .volumes
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    let datasets = cfg.storage.datasets.iter().enumerate();
+    let names = datasets
+        .map(|(i, d)| (format!("storage.datasets[{i}]"), &d.name))
+        .chain(
+            (cfg.storage.volumes.iter().enumerate())
+                .map(|(i, v)| (format!("storage.volumes[{i}]"), &v.name)),
+        );
+    for (path, name) in names {
+        if let Some(v) = name
+            .match_indices('/')
+            .map(|(i, _)| &name[..i])
+            .find(|parent| volumes.contains(parent))
+        {
+            e.push(path, format!("{v} is a volume, which nothing can be below"));
+        }
+    }
+    let exports = cfg.shares.nfs.iter().enumerate();
+    let files = exports
+        .map(|(i, x)| (format!("shares.nfs[{i}].dataset"), &x.dataset))
+        .chain(cfg.workloads.iter().enumerate().flat_map(|(i, w)| {
+            (w.bind.iter()).map(move |b| (format!("workloads[{i}].bind"), &b.dataset))
+        }));
+    for (path, ds) in files {
+        if volumes.contains(ds.as_str()) {
+            e.push(path, format!("{ds} is a volume, which has no files"));
+        }
+    }
 }
 
 fn validate_replication(cfg: &Config, e: &mut Errs) {
@@ -473,7 +562,11 @@ fn validate_replication(cfg: &Config, e: &mut Errs) {
             w.bind
                 .iter()
                 .map(move |b| (format!("workloads[{i}].bind"), b.dataset.as_str()))
-        }));
+        }))
+        .chain(
+            (cfg.storage.volumes.iter().enumerate())
+                .map(|(i, v)| (format!("storage.volumes[{i}]"), v.name.as_str())),
+        );
     for (path, ds) in uses {
         if let Some(copy) = below_copy(ds) {
             e.push(
@@ -987,6 +1080,47 @@ storage:
         assert!(has(&e, "already in a snapshot policy"), "{e:?}");
         assert!(has(&e, "no datasets"), "{e:?}");
         assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    #[test]
+    fn volume_rules() {
+        const VOLUME: &str = r#"
+version: v1alpha1
+storage:
+  pools: [ { name: tank, mode: import, guid: "1" } ]
+  datasets: [ { name: tank/apps } ]
+  volumes:
+    - { name: tank/vm/a, size: 10G, blockSize: 8K, properties: { compression: zstd } }
+shares:
+  nfs: [ { dataset: tank/apps, clients: [ { hosts: "*" } ] } ]
+"#;
+        assert!(errors(VOLUME).is_empty(), "{:?}", errors(VOLUME));
+        for (from, to, needle) in [
+            ("name: tank/vm/a", "name: tank", "below its pool's"),
+            (
+                "name: tank/vm/a",
+                "name: ssd/a",
+                "is not defined in storage.pools",
+            ),
+            ("name: tank/vm/a", "name: tank/apps", "duplicate dataset"),
+            ("tank/apps }", "tank/vm/a/b }", "nothing can be below"),
+            ("dataset: tank/apps", "dataset: tank/vm/a", "has no files"),
+            ("10G", "12K", "multiple of the block size, 8K"),
+            ("10G", "\"0\"", "more than nothing"),
+            ("8K", "12K", "power of two"),
+            ("8K", "1M", "power of two"),
+            (
+                "compression: zstd",
+                "recordsize: 1M",
+                "isn't a property of volumes",
+            ),
+            ("compression: zstd", "volsize: 1G", "follows from size"),
+            ("compression: zstd", "volmode: full", "set by Nook"),
+        ] {
+            assert!(VOLUME.contains(from), "{from}");
+            let e = errors(&VOLUME.replacen(from, to, 1));
+            assert!(has(&e, needle), "{to}: {e:?}");
+        }
     }
 
     const PULL: &str = r#"

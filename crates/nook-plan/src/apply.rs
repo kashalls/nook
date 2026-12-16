@@ -178,6 +178,15 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             dataset,
             properties,
         } => z(zfs.create_dataset(dataset, properties)),
+        Step::CreateVolume {
+            volume,
+            size,
+            sparse,
+            properties,
+        } => z(zfs.create_volume(volume, *size, *sparse, properties)),
+        Step::GrowVolume { volume, to, .. } => {
+            z(zfs.set_property(volume, "volsize", &to.to_string()))
+        }
         Step::SetProperty {
             dataset,
             property,

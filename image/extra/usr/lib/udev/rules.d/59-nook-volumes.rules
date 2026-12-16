@@ -1,0 +1,3 @@
+# What is in a volume is written by whoever uses it, so it gets no say in
+# /dev/disk/by-label and the like. 60-zvol.rules still names it by dataset.
+SUBSYSTEM=="block", KERNEL=="zd*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"

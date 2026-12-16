@@ -720,6 +720,77 @@ fn takes_over_a_pool_its_host_never_exported() {
     );
 }
 
+#[test]
+fn volumes_grow_and_keep_their_reservation() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("nookcivol{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    zpool(&["create", &pool, h.vdev(0).to_str().unwrap()]);
+    let guid = h.zfs.pools().unwrap();
+    let guid = guid.iter().find(|p| p.name == pool).unwrap().guid;
+    let with = |a: &str, b: &str| {
+        format!(
+            r#"
+version: v1alpha1
+storage:
+  pools: [ {{ name: {pool}, mode: import, guid: "{guid}" }} ]
+  volumes:
+    - {{ name: {pool}/vm/a, {a} }}
+    - {{ name: {pool}/b, {b} }}
+"#
+        )
+    };
+    let prop = |name: &str, volume: &str| -> String {
+        zfs(&[
+            "get",
+            "-Hp",
+            "-o",
+            "value",
+            name,
+            &format!("{pool}/{volume}"),
+        ])
+    };
+    let first = with("size: 32M", "size: 1G, sparse: true, blockSize: 64K");
+    assert_eq!(h.apply(&first).steps.len(), 2);
+    assert!(h.plan(&first).is_noop(), "{:?}", h.plan(&first).steps);
+    assert_eq!(prop("volblocksize", "vm/a"), "16384");
+    assert_eq!(prop("volblocksize", "b"), "65536");
+    assert_eq!(prop("volmode", "b"), "dev");
+    assert!(prop("refreservation", "vm/a").parse::<u64>().unwrap() >= 32 << 20);
+    assert_eq!(prop("refreservation", "b"), "0");
+
+    let more = with("size: 48M", "size: 2G, sparse: true");
+    assert_eq!(h.apply(&more).steps.len(), 2);
+    assert!(h.plan(&more).is_noop(), "{:?}", h.plan(&more).steps);
+    assert_eq!(prop("volsize", "vm/a"), (48 << 20).to_string());
+    assert!(prop("refreservation", "vm/a").parse::<u64>().unwrap() >= 48 << 20);
+    assert_eq!(prop("refreservation", "b"), "0");
+
+    let swapped = with("size: 48M, sparse: true", "size: 2G, sparse: true");
+    h.apply(&swapped);
+    assert_eq!(prop("refreservation", "vm/a"), "0");
+    h.apply(&more);
+    assert!(h.plan(&more).is_noop(), "{:?}", h.plan(&more).steps);
+
+    // What is sent of one says that it is a volume, so its copy gets no device.
+    zfs(&["snapshot", &format!("{pool}/vm/a@x")]);
+    let stream = Command::new("zfs")
+        .args(["send", "--raw", &format!("{pool}/vm/a@x")])
+        .output()
+        .unwrap()
+        .stdout;
+    let (head, _) = nook_zfs::stream::Header::read(&mut &stream[..]).unwrap();
+    assert!(head.volume);
+    h.zfs
+        .receive(&format!("{pool}/copy@x"), head.volume, &mut &stream[..])
+        .unwrap();
+    assert_eq!(prop("volmode", "copy"), "none");
+    assert_eq!(prop("readonly", "copy"), "on");
+}
+
 /// Goes through the same calls as two hosts would, with a pool for each.
 #[test]
 fn replicates_an_encrypted_dataset_without_its_key() {

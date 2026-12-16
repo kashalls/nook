@@ -260,6 +260,15 @@ pub trait Zfs: Send + Sync {
     fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>>;
     /// Create a dataset and any missing parents; `props` apply to the dataset itself.
     fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()>;
+    /// Create a volume of `size` bytes and any missing parents. All of that is
+    /// set aside on the pool, unless it is `sparse`.
+    fn create_volume(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        props: &BTreeMap<String, String>,
+    ) -> Result<()>;
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()>;
     fn scrub(&self, pool: &str) -> Result<()>;
     /// The pool's latest scrub or resilver; `None` if it has never had one.
@@ -297,8 +306,9 @@ pub trait Zfs: Send + Sync {
     /// Receive a stream as the snapshot `dataset@name`, read-only and unmounted.
     /// It only ever adds: a dataset that was changed, or whose latest snapshot
     /// isn't what the stream builds on, is left alone. If the stream breaks off,
-    /// `receive_resume_token` is set on the dataset.
-    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()>;
+    /// `receive_resume_token` is set on the dataset. `volume` is whether it has
+    /// one in it, which then gets no device.
+    fn receive(&self, snapshot: &str, volume: bool, input: &mut dyn Read) -> Result<()>;
     /// Drop what an interrupted receive left.
     fn abandon_receive(&self, dataset: &str) -> Result<()>;
 }
