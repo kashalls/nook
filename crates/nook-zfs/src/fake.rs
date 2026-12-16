@@ -569,6 +569,27 @@ impl Zfs for FakeZfs {
         Ok(())
     }
 
+    fn destroy(&self, name: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("destroy {name}"))?;
+        crate::one_dataset(name)?;
+        let depends = |n: &String| {
+            n.strip_prefix(name)
+                .is_some_and(|r| r.starts_with(['/', '@']))
+        };
+        if st.datasets.keys().any(depends) || st.snapshots.keys().any(depends) {
+            return Err(Error::Command {
+                cmd: format!("destroy {name}"),
+                code: Some(1),
+                stderr: format!("cannot destroy '{name}': it has children"),
+            });
+        }
+        st.datasets
+            .remove(name)
+            .map(drop)
+            .ok_or_else(|| Error::NotFound(format!("dataset {name} does not exist")))
+    }
+
     fn destroy_snapshot(&self, name: &str) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("destroy {name}"))?;

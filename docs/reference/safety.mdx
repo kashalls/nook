@@ -36,7 +36,7 @@ If the host or the config changes after you plan, the hash changes and the apply
 ## Connections
 
 - **TLS 1.3, post-quantum on both halves.** Key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768), so traffic recorded today can't be decrypted later by a quantum computer. Every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
-- **Client certificates carry a [role](/reference/nookctl#roles):** `admin`, `read`, `metrics` or `replicate`.
+- **Client certificates carry a [role](/reference/nookctl#roles):** `admin`, `read`, `metrics`, `replicate` or `provision`.
 
 ## Privilege separation
 
@@ -49,6 +49,8 @@ The daemon on the network has no privileges:
 | Disks and ZFS | Never touches them | Answers a fixed set of requests |
 
 The helper plans each apply again itself, and runs it only with an admin's signature over those exact steps. A compromised `nookd` can neither run arbitrary commands as root nor approve changes on its own: at worst it can refuse service or lie about what it reads.
+
+The one change that no admin signs is to the volumes of a [provisioner](/reference/config#storage-provisioning), such as Kubernetes. It signs each one itself, and the helper checks that against the CA too. Applying the config that names it is the approval: from then on it can destroy any volume that it made, but nothing else, not even another dataset in the same place.
 
 Passphrases and keys of encrypted datasets pass through both to ZFS, and are never written down or put in a log.
 

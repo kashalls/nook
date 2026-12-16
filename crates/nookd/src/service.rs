@@ -4,21 +4,22 @@ use std::time::Duration;
 
 use nook_api::events::event;
 use nook_api::pki::Role;
-use nook_api::pki::approval::Approval;
+use nook_api::pki::approval::{Approval, Change};
 use nook_api::v1alpha1::{
-    ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, CopiesRequest,
-    CopiesResponse, Copy, DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest,
-    GetConfigResponse, LocateRequest, LocateResponse, LogCertificateRequestRequest,
-    LogCertificateRequestResponse, LogLine, NvmeHost, NvmeShare, NvmeSharesRequest,
-    NvmeSharesResponse, Offer, OffersRequest, OffersResponse, PlanRequest, PlanResponse,
-    PlanRollbackRequest, Point, PoolsRequest, PoolsResponse, RebootRequest, RebootResponse,
-    ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse, RollBackRequest,
-    RollBackResponse, SendSnapshotRequest, SetNvmeKeyRequest, SetNvmeKeyResponse,
-    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest,
-    SystemRequest, SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse,
-    UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest,
-    VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
-    send_snapshot_request as wire,
+    ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse,
+    ChangeProvisionedRequest, ChangeProvisionedResponse, CopiesRequest, CopiesResponse, Copy,
+    DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse,
+    LocateRequest, LocateResponse, LogCertificateRequestRequest, LogCertificateRequestResponse,
+    LogLine, NvmeHost, NvmeProvisioner, NvmeShare, NvmeSharesRequest, NvmeSharesResponse, Offer,
+    OffersRequest, OffersResponse, PlanRequest, PlanResponse, PlanRollbackRequest, Point,
+    PoolsRequest, PoolsResponse, ProvisionedRequest, ProvisionedResponse, ProvisionedVolume,
+    RebootRequest, RebootResponse, ReplicationCertificateRequestRequest,
+    ReplicationCertificateRequestResponse, RollBackRequest, RollBackResponse, SendSnapshotRequest,
+    SetNvmeKeyRequest, SetNvmeKeyResponse, SetPasswordRequest, SetPasswordResponse, Severity,
+    Snapshot, SnapshotData, SnapshotsRequest, SystemRequest, SystemResponse, UnlockRequest,
+    UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
+    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse, send_snapshot_request as wire,
 };
 use nook_config::Config;
 use nook_host::workloads::MAX_LINES;
@@ -99,10 +100,9 @@ impl std::io::Write for Pieces {
     }
 }
 
-/// The name of the host that calls, from its certificate, if it has the
-/// replicate role.
-fn reader<T>(req: &Request<T>) -> Result<String, Status> {
-    allow(req, Role::Replicate)?;
+/// The name in the caller's certificate, if that has the role `needed`.
+fn named<T>(req: &Request<T>, needed: Role) -> Result<String, Status> {
+    allow(req, needed)?;
     req.peer_certs()
         .and_then(|c| nook_api::pki::name_of(c.first()?))
         .ok_or_else(|| Status::permission_denied("the client certificate has no name"))
@@ -600,7 +600,7 @@ impl nook_api::Nook for Service {
         &self,
         req: Request<OffersRequest>,
     ) -> Result<Response<OffersResponse>, Status> {
-        let reader = reader(&req)?;
+        let reader = named(&req, Role::Replicate)?;
         let offers = self.blocking(move |h| h.offers(&reader)).await?;
         let offers = offers
             .into_iter()
@@ -628,7 +628,7 @@ impl nook_api::Nook for Service {
         &self,
         req: Request<SendSnapshotRequest>,
     ) -> Result<Response<Self::SendSnapshotStream>, Status> {
-        let reader = reader(&req)?;
+        let reader = named(&req, Role::Replicate)?;
         let SendSnapshotRequest { dataset, part } = req.into_inner();
         let part = match part {
             Some(wire::Part::Snapshot(wire::Whole { name, since })) => {
@@ -746,7 +746,68 @@ impl nook_api::Nook for Service {
         Ok(Response::new(NvmeSharesResponse {
             shares: r.shares.into_iter().map(share).collect(),
             boot_id: r.boot_id,
+            provisioners: (r.provisioners.into_iter())
+                .map(|p| NvmeProvisioner {
+                    name: p.name,
+                    hosts: p.hosts.into_iter().map(host).collect(),
+                })
+                .collect(),
         }))
+    }
+
+    async fn provisioned(
+        &self,
+        req: Request<ProvisionedRequest>,
+    ) -> Result<Response<ProvisionedResponse>, Status> {
+        let who = named(&req, Role::Provision)?;
+        let name = req.into_inner().name;
+        let r = self
+            .blocking(move |h| h.provisioned(&who, name.as_deref()))
+            .await?;
+        let volume = |v: nook_host::Provisioned| ProvisionedVolume {
+            name: v.name,
+            size: v.size,
+            path: v.path,
+            nqn: v.nqn,
+            host: v.host,
+        };
+        Ok(Response::new(ProvisionedResponse {
+            boot_id: r.boot_id,
+            hostname: r.hostname,
+            parent: r.parent,
+            available: r.available,
+            volumes: r.volumes.into_iter().map(volume).collect(),
+        }))
+    }
+
+    async fn change_provisioned(
+        &self,
+        req: Request<ChangeProvisionedRequest>,
+    ) -> Result<Response<ChangeProvisionedResponse>, Status> {
+        let name = named(&req, Role::Provision)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let change = (req.into_inner().change)
+            .and_then(|c| c.known())
+            .ok_or_else(|| Status::invalid_argument("no change, or one this host doesn't know"))?;
+        let (c, w) = (change.clone(), who.clone());
+        self.blocking(move |h| h.change_provisioned(&c, approval.as_ref(), &w))
+            .await?;
+        let volume = change.name();
+        let what = match &change {
+            Change::CreateFiles { .. } | Change::CreateBlock { .. } => "created".to_string(),
+            Change::Grow { .. } => "grown".into(),
+            Change::Publish { host, .. } => format!("offered to {host}"),
+            Change::Unpublish { host, .. } => format!("no longer offered to {host}"),
+            Change::Destroy { .. } => "destroyed".into(),
+        };
+        self.events.publish(event(
+            Severity::Info,
+            "provisioning.changed",
+            volume,
+            format!("volume {volume} of {name} {what} by {who}"),
+        ));
+        Ok(Response::new(ChangeProvisionedResponse {}))
     }
 
     async fn set_nvme_key(

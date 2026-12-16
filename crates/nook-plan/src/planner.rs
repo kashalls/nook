@@ -141,6 +141,12 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: cfg.storage.replication.clone(),
         });
     }
+    if obs.provisioners != cfg.storage.provisioning {
+        steps.push(Step::SetProvisioning {
+            from: obs.provisioners.clone(),
+            to: cfg.storage.provisioning.clone(),
+        });
+    }
     if obs.log_destinations != cfg.host.logging.destinations {
         steps.push(Step::SetLogDestinations {
             from: obs.log_destinations.clone(),
@@ -764,7 +770,11 @@ impl<'a> Planner<'a> {
         let mut unmanaged: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for pool in &self.live {
             for name in obs.datasets.get(pool).into_iter().flatten() {
-                if name != pool && !configured.contains(name.as_str()) {
+                let provisioned = (cfg.storage.provisioning.iter()).any(|p| {
+                    name.strip_prefix(&p.parent)
+                        .is_some_and(|r| r.starts_with('/'))
+                });
+                if name != pool && !provisioned && !configured.contains(name.as_str()) {
                     unmanaged.entry(pool).or_default().push(name);
                 }
             }

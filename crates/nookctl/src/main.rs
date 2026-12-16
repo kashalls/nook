@@ -299,6 +299,7 @@ enum Role {
     Read,
     Metrics,
     Replicate,
+    Provision,
 }
 
 /// Exit codes beyond 0 (success) and 1 (error).
@@ -723,6 +724,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 Role::Read => pki::Role::Read,
                 Role::Metrics => pki::Role::Metrics,
                 Role::Replicate => pki::Role::Replicate,
+                Role::Provision => pki::Role::Provision,
             };
             if let Some(request) = request {
                 let pem = fs::read_to_string(&request)

@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use nook_api::pki::approval::{self, Verifier};
+use nook_api::pki::approval::{self, Change, Verifier};
 use nook_api::pki::{self, Bundle};
 use nook_api::v1alpha1::send_snapshot_request::{Part, Whole};
 use nook_api::v1alpha1::{
-    ActOnWorkloadRequest, ApplyRequest, CopiesRequest, DiskUse, DisksRequest, EventsRequest,
-    GetConfigRequest, LocateRequest, LogCertificateRequestRequest, OffersRequest, PlanRequest,
-    PlanRollbackRequest, PoolsRequest, ReplicationCertificateRequestRequest, RollBackRequest,
-    SendSnapshotRequest, SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest,
-    VersionRequest, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
+    ActOnWorkloadRequest, ApplyRequest, ChangeProvisionedRequest, CopiesRequest, DiskUse,
+    DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, LogCertificateRequestRequest,
+    OffersRequest, PlanRequest, PlanRollbackRequest, PoolsRequest, ProvisionedRequest,
+    ReplicationCertificateRequestRequest, RollBackRequest, SendSnapshotRequest, SetPasswordRequest,
+    SnapshotsRequest, SystemRequest, User, UsersRequest, VersionRequest, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest,
 };
 use nook_disks::fake::FakeInventory;
 use nook_host::{Host, Local};
@@ -964,6 +965,76 @@ fn add_pool(zfs: &FakeZfs, name: &str, datasets: &[&str]) {
     for d in datasets {
         zfs.create_dataset(d, &Default::default()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_provisioner_makes_volumes_and_nothing_else() {
+    let s = start().await;
+    add_pool(&s.zfs, "tank", &["tank/k8s", "tank/media"]);
+    let hosts = vec!["nqn.node".to_string()];
+    s.sys
+        .set_provisioners(&[nook_config::Provisioner {
+            name: "k8s".into(),
+            parent: "tank/k8s".into(),
+            hosts,
+        }])
+        .unwrap();
+    let cert = pki::issue_client(&s.pki.ca.key, "k8s", pki::Role::Provision, 30).unwrap();
+    let mut k8s = nook_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        cert.cert.as_bytes(),
+        cert.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut admin = client(&s).await;
+
+    let denied = |e: tonic::Status| assert_eq!(e.code(), Code::PermissionDenied, "{e}");
+    denied(k8s.version(VersionRequest {}).await.unwrap_err());
+    denied(k8s.offers(OffersRequest {}).await.unwrap_err());
+    let all = ProvisionedRequest { name: None };
+    denied(admin.provisioned(all.clone()).await.unwrap_err());
+
+    let is = k8s.provisioned(all.clone()).await.unwrap().into_inner();
+    assert_eq!((is.parent.as_str(), is.volumes.len()), ("tank/k8s", 0));
+    let change = |c: Change, key: &str| ChangeProvisionedRequest {
+        approval: Some(approve(
+            key,
+            &approval::change_digest(&c, &is.boot_id),
+            &is.hostname,
+        )),
+        change: Some(c.into()),
+    };
+    let create = Change::CreateBlock {
+        name: "pvc-1".into(),
+        size: 1 << 30,
+        sparse: true,
+    };
+    denied(
+        k8s.change_provisioned(change(create.clone(), &s.pki.client.key))
+            .await
+            .unwrap_err(),
+    );
+    // Signed for one volume, sent for another.
+    let mut other = change(create.clone(), &cert.key);
+    let twin = Change::CreateBlock {
+        name: "pvc-2".into(),
+        size: 1 << 30,
+        sparse: true,
+    };
+    other.change = Some(twin.into());
+    let e = k8s.change_provisioned(other).await.unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition, "{e}");
+
+    k8s.change_provisioned(change(create, &cert.key))
+        .await
+        .unwrap();
+    let now = k8s.provisioned(all).await.unwrap().into_inner().volumes;
+    assert_eq!(now.len(), 1);
+    assert_eq!((now[0].name.as_str(), now[0].size), ("pvc-1", 1 << 30));
+    assert!(now[0].nqn.as_ref().unwrap().ends_with(":tank:k8s:pvc-1"));
+    assert!(now[0].path.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

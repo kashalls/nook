@@ -22,6 +22,7 @@ pub const ADMIN_ORG: &str = "nook:admin";
 pub const READ_ORG: &str = "nook:read";
 pub const METRICS_ORG: &str = "nook:metrics";
 pub const REPLICATE_ORG: &str = "nook:replicate";
+pub const PROVISION_ORG: &str = "nook:provision";
 
 /// 32 bytes that nobody can guess.
 pub fn random() -> Result<[u8; 32], Error> {
@@ -31,12 +32,15 @@ pub fn random() -> Result<[u8; 32], Error> {
 }
 
 /// What a client certificate may do. `Admin` can do everything `Read` can, and
-/// that everything `Metrics` can. `Replicate` stands apart.
+/// that everything `Metrics` can. `Replicate` and `Provision` stand apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     /// Only fetching snapshots of the datasets the config allows the host that
     /// the certificate names.
     Replicate,
+    /// Only making volumes below the dataset that the config gives whoever the
+    /// certificate names, and changing and destroying those.
+    Provision,
     /// Only the metrics endpoint.
     Metrics,
     /// Every read-only API call, including plans, but not apply.
@@ -52,13 +56,14 @@ impl Role {
             Role::Read => READ_ORG,
             Role::Metrics => METRICS_ORG,
             Role::Replicate => REPLICATE_ORG,
+            Role::Provision => PROVISION_ORG,
         }
     }
 
     /// Whether this role is allowed what `needed` is allowed.
     pub fn allows(self, needed: Role) -> bool {
         match needed {
-            Role::Replicate => self == needed,
+            Role::Replicate | Role::Provision => self == needed,
             _ => self >= needed,
         }
     }
@@ -74,9 +79,15 @@ pub fn role_of(cert_der: &[u8]) -> Option<Role> {
     if orgs.next().is_some() {
         return None;
     }
-    [Role::Admin, Role::Read, Role::Metrics, Role::Replicate]
-        .into_iter()
-        .find(|r| r.org() == org)
+    [
+        Role::Admin,
+        Role::Read,
+        Role::Metrics,
+        Role::Replicate,
+        Role::Provision,
+    ]
+    .into_iter()
+    .find(|r| r.org() == org)
 }
 
 /// The name a client certificate (DER) was issued to: its common name. Only
