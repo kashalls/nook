@@ -31,6 +31,10 @@ variable "CSI_TAGS" {
   default = "ghcr.io/kashalls/nook-csi:dev"
 }
 
+variable "WEB_TAGS" {
+  default = "ghcr.io/kashalls/nook-web:dev"
+}
+
 group "default" {
   targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
 }
@@ -167,6 +171,16 @@ target "csi-image" {
     "nook/source" = "."
   }
   tags = split(",", CSI_TAGS)
+}
+
+# The web UI, which runs anywhere that reaches the host.
+target "web-image" {
+  inherits = ["_package"]
+  context  = "stagex/workloads/web"
+  contexts = {
+    "nook/source" = "."
+  }
+  tags = split(",", WEB_TAGS)
 }
 
 target "binaries" {

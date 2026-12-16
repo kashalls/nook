@@ -25,6 +25,7 @@
           "guides/kubernetes",
           "guides/workloads",
           "guides/monitoring",
+          "guides/web",
           "guides/updates",
           "guides/existing-host"
         ]

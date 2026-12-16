@@ -156,6 +156,10 @@ Kubernetes makes and destroys volumes all the time, which neither a config file 
 
 The driver, `nook-csi`, has two parts. The controller has the certificate and asks for volumes. The nodes have no access to the API, only their NVMe key, and mount what the controller was given. They talk to the kernel directly, so the image has e2fsprogs and nothing else.
 
+## Web UI
+
+`nook-web` is a client like `nookctl`, in a container of its own, so the host has no web server. Its certificate has the role `read`: it can plan, but whoever breaks into it can't change the host. Applying needs an admin's signature, and that key never goes into a browser or the container. Pages are made on the server, and work without JavaScript.
+
 ## Logs
 
 Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or `json_lines`, which suits collectors such as Vector and Fluent Bit. The shipper follows the journal from a position it saves every second, so a reboot or an unreachable endpoint loses nothing.
@@ -173,7 +177,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | GPUs and other devices | Named devices per workload. GPU drivers and firmware would be an optional, signed extension per vendor, built with the kernel, because it only loads modules signed by its own build's key |
 | Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
 | Maintenance mode | Booting without importing pools, to look at a damaged one |
-| Web UI | A container that uses the API like any other client |
 
 ## Milestones
 
@@ -184,7 +187,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M2 | Scrubs, SMART, metrics, alerts, events, snapshot policies, the dashboard and log shipping | Done |
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
-| M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), web UI | All but the web UI is built |
+| M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), [web UI](../guides/web.mdx) | Built |
 
 ## Risks
 

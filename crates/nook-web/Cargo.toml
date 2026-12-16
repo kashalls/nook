@@ -1,0 +1,32 @@
+[package]
+name = "nook-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+axum = "0.8.9"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+maud = { version = "0.28.0", features = ["axum"] }
+nook-api = { version = "0.3.0-rc.4", path = "../nook-api" }
+nook-config = { version = "0.3.0-rc.4", path = "../nook-config" }
+nook-plan = { version = "0.3.0-rc.4", path = "../nook-plan" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tonic = "0.14.5"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+nook-host = { path = "../nook-host" }
+nookd = { path = "../nookd" }
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
