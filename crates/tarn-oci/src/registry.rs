@@ -1,6 +1,7 @@
 //! The parts of the OCI distribution protocol that pulling needs.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -358,18 +359,30 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// Download all of the image with `digest` to `dir`, for [`stored`] to read.
+    /// Download all of the image with `digest` to `dir`, for [`stored`] to read,
+    /// and delete everything else there.
     pub fn fetch(&self, digest: &Digest, dir: &Path) -> Result<()> {
+        let keep = RefCell::new(BTreeSet::new());
         let image = read_image(&self.image, self.architecture, digest, &|kind, d, limit| {
             let body = self.document(kind, d, limit)?;
             let path = dir.join(d.hex());
             fs::write(&path, &body).map_err(io_err(&path.display().to_string()))?;
+            keep.borrow_mut().insert(d.hex().to_string());
             Ok(body)
         })?;
-        image
-            .layers
-            .iter()
-            .try_for_each(|(blob, _)| self.download(blob, dir))
+        let mut keep = keep.into_inner();
+        for (blob, _) in &image.layers {
+            self.download(blob, dir)?;
+            keep.insert(blob.digest.hex().to_string());
+        }
+        for file in fs::read_dir(dir).map_err(io_err(&dir.display().to_string()))? {
+            let file = file.map_err(io_err(&dir.display().to_string()))?;
+            if !keep.contains(&*file.file_name().to_string_lossy()) {
+                let path = file.path();
+                fs::remove_file(&path).map_err(io_err(&path.display().to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     /// Download `blob` to `dir`, named by its digest, unless it is there. A file
@@ -514,11 +527,15 @@ mod tests {
         let image = read().unwrap();
         assert_eq!(image, r.client().image(&digest).unwrap());
 
-        // Fetching again repairs a damaged layer and leaves a good one alone.
+        // Fetching again repairs a damaged layer, leaves a good one alone and
+        // deletes what belongs to another image.
         let layer = dir.path().join(image.layers[0].0.digest.hex());
         fs::write(&layer, b"laYer").unwrap();
+        let old = dir.path().join("0".repeat(64));
+        fs::write(&old, b"old").unwrap();
         r.client().fetch(&digest, dir.path()).unwrap();
         assert_eq!(fs::read(&layer).unwrap(), b"layer");
+        assert!(!old.exists());
         r.answers.retain(|url, _| {
             !url.contains("blobs") || !url.ends_with(&image.layers[0].0.digest.to_string())
         });
