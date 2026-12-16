@@ -29,7 +29,7 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | erofs-utils | **Ours.** It builds the read-only `/usr`. |
 | smartmontools | **Ours.** Only `smartctl`, linked statically, since it is C++ and the image has no C++ runtime. |
 | nfs-utils, rpcbind and libnl | **Ours.** The NFS server, without Kerberos, junctions, the client's `nfsidmap` or `nfsdctl`. nfs-utils carries Alpine's two musl patches, and libnl its one. |
-| crun | **Ours**, not in the image yet. The container runtime, without systemd's cgroup driver (which needs D-Bus), checkpoint/restore or loadable handlers. It links argp-standalone, since musl has no argp. |
+| crun | **Ours.** The container runtime, without systemd's cgroup driver (which needs D-Bus), checkpoint/restore or loadable handlers. It links argp-standalone, since musl has no argp. |
 
 D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as root, so they talk to systemd over its private socket.
 
@@ -37,7 +37,7 @@ D-Bus is left out until something needs it. `systemctl` and `systemd-run` run as
 
 ```
 stagex/
-  nook.Containerfile           Nook's binaries (step 1)
+  nook.Containerfile           Nook's binaries
   packages/<name>/Containerfile
   image/                       assembles the disk image
 ```
@@ -85,11 +85,7 @@ Signing and reproducibility pull against each other:
 - **Kernel's default.** It makes a random module-signing key on every build, so no two builds match.
 - **Our approach.** We use a long-lived module key, held with the other release keys in the `release` environment, so a release build is signed the same way each time.
 - **Checking a rebuild.** Someone rebuilding without our keys compares the unsigned outputs, or strips the signatures before comparing.
-- **CI.** It builds twice and checks that the bytes match, as the binaries job already does.
-
-## Still to do
-
-- **Rebuild checks for the image.** CI checks that two builds of the binaries match; the packages and the image aren't compared yet.
+- **CI.** It builds the binaries twice and checks that the bytes match. The packages and the image aren't compared yet.
 
 ## Limits
 

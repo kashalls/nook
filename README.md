@@ -47,7 +47,7 @@ nookctl apply -f nook.yaml    # anything that destroys data needs the plan's has
 | **Start** | [Try it without hardware](docs/quickstart.mdx) · [Install a release](docs/install.mdx) |
 | **Guides** | [Storage](docs/guides/storage.mdx) · [File sharing](docs/guides/sharing.mdx) · [Workloads](docs/guides/workloads.mdx) · [Monitoring and logs](docs/guides/monitoring.mdx) · [Updates and recovery](docs/guides/updates.mdx) · [Run on an existing Linux host](docs/guides/existing-host.mdx) |
 | **Reference** | [Config](docs/reference/config.mdx) · [nookctl](docs/reference/nookctl.mdx) · [Metrics and alerts](docs/reference/metrics.mdx) · [Safety model](docs/reference/safety.mdx) |
-| **Internals** | [Design](docs/internals/design.md) · [Host image](docs/internals/image.md) · [Building on StageX](docs/internals/stagex.md) · [Development and releases](docs/internals/development.mdx) |
+| **Internals** | [Design](docs/internals/design.md) · [Host image](docs/internals/image.md) · [Building on StageX](docs/internals/stagex.md) · [Development](docs/internals/development.mdx) · [CI and releases](docs/internals/ci.mdx) · [Replication proposal](docs/internals/replication.md) |
 
 ## Development
 
@@ -57,4 +57,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-[Development and releases](docs/internals/development.mdx) covers the real-ZFS tests, and how to verify a download.
+[Development](docs/internals/development.mdx) covers the real-ZFS tests. [CI and releases](docs/internals/ci.mdx) covers how a release is made, and how to verify a download.
