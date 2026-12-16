@@ -56,8 +56,24 @@ const READ_ONLY: &[&str] = &[
 /// Encryption is out of scope until key management exists.
 const ENCRYPTION: &[&str] = &["encryption", "keyformat", "keylocation", "pbkdf2iters"];
 
-/// Volume properties: shrinking `volsize` discards data, and zvols aren't managed yet.
-const VOLUME: &[&str] = &["volsize", "volblocksize"];
+/// What `storage.volumes` has fields for or sets itself.
+const VOLUME: &[&str] = &["volsize", "volblocksize", "volmode", "refreservation"];
+
+/// The other properties of a volume that can be set.
+const OF_VOLUMES: &[&str] = &[
+    "checksum",
+    "compression",
+    "copies",
+    "dedup",
+    "logbias",
+    "primarycache",
+    "readonly",
+    "redundant_metadata",
+    "reservation",
+    "secondarycache",
+    "snapshot_limit",
+    "sync",
+];
 
 /// Values that ZFS reports under a different name than the one it accepts.
 const ALIASES: &[(&str, &str, &str)] = &[
@@ -78,10 +94,23 @@ pub fn unmanaged_reason(k: &str) -> Option<String> {
         Some(format!("{k} is read-only"))
     } else if ENCRYPTION.contains(&k) {
         Some(format!("{k} is not supported yet (no key management)"))
-    } else if VOLUME.contains(&k) {
-        Some(format!("{k} is not supported yet (zvols are not managed)"))
+    } else if VOLUME[..3].contains(&k) {
+        Some(format!("{k} is for volumes, which go in storage.volumes"))
     } else {
         None
+    }
+}
+
+/// Why a property can't be set on a volume through config, if it can't.
+pub fn unmanaged_on_volume(k: &str) -> Option<String> {
+    if VOLUME.contains(&k) {
+        Some(format!(
+            "{k} follows from size, blockSize and sparse, or is set by Nook"
+        ))
+    } else if k.contains(':') || OF_VOLUMES.contains(&k) {
+        None
+    } else {
+        Some(unmanaged_reason(k).unwrap_or_else(|| format!("{k} isn't a property of volumes")))
     }
 }
 
@@ -203,7 +232,12 @@ mod tests {
         assert!(!valid_key("Bad Key"));
         assert!(unmanaged_reason("used").is_some());
         assert!(unmanaged_reason("encryption").is_some());
-        assert!(unmanaged_reason("volsize").unwrap().contains("zvols"));
+        assert!(
+            unmanaged_reason("volsize")
+                .unwrap()
+                .contains("storage.volumes")
+        );
+        assert!(unmanaged_reason("refreservation").is_none());
         assert!(unmanaged_reason("compression").is_none());
     }
 }

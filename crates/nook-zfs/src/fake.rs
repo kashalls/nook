@@ -487,6 +487,20 @@ impl Zfs for FakeZfs {
         Ok(())
     }
 
+    fn create_volume(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        props: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let mut props = props.clone();
+        props.insert("volsize".into(), size.to_string());
+        let reserved = if sparse { 0 } else { size };
+        props.insert("refreservation".into(), reserved.to_string());
+        self.create_dataset(name, &props)
+    }
+
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("set {dataset} {key}={value}"))?;
@@ -653,6 +667,7 @@ impl Zfs for FakeZfs {
             name: snapshot.into(),
             guid: guid(snapshot)?,
             from_guid: base.map(guid).transpose()?.unwrap_or(0),
+            volume: false,
         };
         drop(st);
         send(&h, out)
@@ -687,11 +702,12 @@ impl Zfs for FakeZfs {
             name: t.snapshot,
             guid: t.guid,
             from_guid: t.from_guid,
+            volume: false,
         };
         send(&h, out)
     }
 
-    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()> {
+    fn receive(&self, snapshot: &str, _volume: bool, input: &mut dyn Read) -> Result<()> {
         const TOKEN: &str = "receive_resume_token";
         let (h, bytes) = Header::read(input)?;
         let (dataset, _) = crate::one_snapshot(snapshot)?
@@ -835,7 +851,7 @@ mod tests {
         z.add_snapshot("tank/a@x", 1);
         let mut stream = Vec::new();
         z.send("tank/a@x", None, &mut stream).unwrap();
-        assert!(z.receive("vault/a@x", &mut &stream[..1000]).is_err());
+        assert!(z.receive("vault/a@x", false, &mut &stream[..1000]).is_err());
         let token = z
             .properties("vault/a", &["receive_resume_token".into()])
             .unwrap()["receive_resume_token"]
@@ -844,12 +860,12 @@ mod tests {
         assert_eq!(z.read_token(&token).unwrap().snapshot, "tank/a@x");
         let mut rest = Vec::new();
         z.resume_send(&token, &mut rest).unwrap();
-        z.receive("vault/a@x", &mut &rest[..]).unwrap();
+        z.receive("vault/a@x", false, &mut &rest[..]).unwrap();
         assert_eq!(
             z.points("vault/a").unwrap()[0].guid,
             z.points("tank/a").unwrap()[0].guid
         );
-        assert!(z.receive("vault/a@x", &mut &stream[..]).is_err());
+        assert!(z.receive("vault/a@x", false, &mut &stream[..]).is_err());
     }
 
     #[test]

@@ -41,7 +41,9 @@ struct Planner<'a> {
 pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
     let mut p = Planner {
         wipe_allowed: cfg.storage.wipe.iter().map(|w| w.serial.as_str()).collect(),
-        with_datasets: cfg.storage.datasets.iter().map(|d| d.pool()).collect(),
+        with_datasets: (cfg.storage.datasets.iter().map(|d| d.pool()))
+            .chain(cfg.storage.volumes.iter().map(|v| v.pool()))
+            .collect(),
         import_guids: cfg
             .storage
             .pools
@@ -68,6 +70,7 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         }
     }
     p.datasets(cfg, obs);
+    p.volumes(cfg, obs);
     let workloads = p.workloads(cfg, obs);
     for w in &cfg.storage.wipe {
         if !p.wipe_used.contains(&w.serial) {
@@ -593,6 +596,84 @@ impl<'a> Planner<'a> {
         }
     }
 
+    fn volumes(&mut self, cfg: &Config, obs: &Observed) {
+        for v in &cfg.storage.volumes {
+            let (name, pool) = (&v.name, v.pool());
+            let size = v.bytes().expect("validated");
+            let block = v.block_bytes().expect("validated");
+            // Partitions in a volume are its user's. The host has no business
+            // reading them, or finding a pool or filesystem in one.
+            let mut properties = normalized(&v.properties);
+            properties.insert("volmode".into(), "dev".into());
+
+            let exists = self.live.contains(pool)
+                && (obs.datasets.get(pool)).is_some_and(|names| names.contains(name));
+            if !exists {
+                if self.live.contains(pool) || self.created.contains(pool) {
+                    properties.insert("volblocksize".into(), block.to_string());
+                    self.datasets.push(Step::CreateVolume {
+                        volume: name.clone(),
+                        size,
+                        sparse: v.sparse,
+                        properties,
+                    });
+                }
+                continue;
+            }
+            let live = obs.properties.get(name);
+            let have = |key: &str| live.and_then(|l| l.get(key)).map(|v| v.value.clone());
+            let number = |key: &str| have(key).and_then(|v| v.parse::<u64>().ok());
+            let Some(was) = number("volsize") else {
+                self.blockers.push(format!(
+                    "volume {name}: there is a dataset with that name that isn't a volume"
+                ));
+                continue;
+            };
+            if v.block_size.is_some() && number("volblocksize") != Some(block) {
+                self.blockers.push(format!(
+                    "volume {name}: blockSize can only be set when the volume is created (is {}, want {})",
+                    number("volblocksize").map_or("unknown".into(), crate::size),
+                    crate::size(block)
+                ));
+            }
+            if size < was {
+                self.blockers.push(format!(
+                    "volume {name}: shrinking it from {} to {} would cut off data; Nook doesn't",
+                    crate::size(was),
+                    crate::size(size)
+                ));
+                continue;
+            }
+            if size > was {
+                self.datasets.push(Step::GrowVolume {
+                    volume: name.clone(),
+                    from: was,
+                    to: size,
+                });
+            }
+            let reserved = number("refreservation").unwrap_or(0);
+            let wrong = if v.sparse {
+                (reserved > 0).then_some("none")
+            } else {
+                (reserved < was).then_some("auto")
+            };
+            if let Some(to) = wrong {
+                properties.insert("refreservation".into(), to.into());
+            }
+            for (key, want) in properties {
+                let have = have(&key);
+                if have.as_deref() != Some(want.as_str()) {
+                    self.datasets.push(Step::SetProperty {
+                        dataset: name.clone(),
+                        property: key,
+                        from: have,
+                        to: want,
+                    });
+                }
+            }
+        }
+    }
+
     fn datasets(&mut self, cfg: &Config, obs: &Observed) {
         let mut wanted: Vec<_> = cfg.storage.datasets.iter().collect();
         // Parents sort before their children.
@@ -671,6 +752,7 @@ impl<'a> Planner<'a> {
             .datasets
             .iter()
             .map(|d| d.name.as_str())
+            .chain(cfg.storage.volumes.iter().map(|v| v.name.as_str()))
             .collect();
         let mut unmanaged: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for pool in &self.live {

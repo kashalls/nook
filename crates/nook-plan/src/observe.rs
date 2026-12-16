@@ -180,6 +180,18 @@ pub fn observe(
                 owners.insert(ds.name.clone(), o);
             }
         }
+        for v in &cfg.storage.volumes {
+            if v.pool() == pool.name && names.contains(&v.name) {
+                let keys: Vec<String> = v
+                    .properties
+                    .keys()
+                    .map(String::as_str)
+                    .chain(["volsize", "volblocksize", "volmode", "refreservation"])
+                    .map(Into::into)
+                    .collect();
+                properties.insert(v.name.clone(), zfs.properties(&v.name, &keys)?);
+            }
+        }
         datasets.insert(pool.name.clone(), names);
         unmounted.insert(pool.name.clone(), zfs.unmounted(&pool.name)?);
     }

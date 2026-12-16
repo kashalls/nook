@@ -370,6 +370,7 @@ pub(crate) fn receive(
     }
     zfs.receive(
         &format!("{copy}@{snapshot}"),
+        header.volume,
         &mut Read::chain(&bytes[..], input),
     )
     .map_err(failed)?;
@@ -603,7 +604,7 @@ mod tests {
         let mut secret = Vec::new();
         z.send("tank/secret@nook-daily-1", None, &mut secret)
             .unwrap();
-        assert!(z.receive("vault/x@y", &mut &secret[..1000]).is_err());
+        assert!(z.receive("vault/x@y", false, &mut &secret[..1000]).is_err());
         let token = z
             .properties("vault/x", &["receive_resume_token".into()])
             .unwrap()["receive_resume_token"]

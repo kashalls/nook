@@ -1,6 +1,6 @@
 ---
 title: "Storage"
-description: "Create, import and expand pools, manage datasets, replace disks and keep snapshots."
+description: "Create, import and expand pools, manage datasets and volumes, replace disks and keep snapshots."
 ---
 
 Storage is declared under [`storage`](/reference/config#storage) in the config. Nook only touches disks that the config names, by WWN or serial. `nookctl disks` shows both.
@@ -61,7 +61,25 @@ storage:
 
 - **Owner.** `owner` sets the uid, gid and, if `mode` is given, the permission bits of the dataset's top directory. Nothing below it changes, so files already there keep their owners.
 - **Removal.** Datasets are never destroyed. One you take out of the config is reported and left alone.
-- **Properties.** Volume properties aren't supported yet, and Nook can't create [encrypted datasets](#encrypted-datasets).
+- **Properties.** Nook can't create [encrypted datasets](#encrypted-datasets).
+
+## Volumes
+
+A volume is a block device on a pool, for something that brings its own filesystem, such as a virtual machine.
+
+```yaml
+storage:
+  volumes:
+    - { name: tank/vm/web, size: 100G }
+    - { name: tank/vm/scratch, size: 2T, sparse: true }
+```
+
+- **Space.** All of a volume's size is set aside on the pool, so it can't run out. A `sparse` one only takes what is written to it. Writes to it fail once the pool is full, which can damage the filesystem in it.
+- **Size.** A larger `size` grows the volume; its user then has to grow what's in it. Nook never shrinks one.
+- **Block size.** `blockSize` is 16K unless you set it, and can't change later. Match it to what writes there, such as 8K for PostgreSQL.
+- **What's in it** is none of the host's business. Nook doesn't look for partitions, filesystems or pools in a volume.
+- **Snapshots and replication** work as they do for datasets. A snapshot has what was written by then, like a disk after a power cut.
+- **Removal.** Volumes are never destroyed. One you take out of the config is reported and left alone.
 
 ## Adopt a pool from another system
 

@@ -11,7 +11,7 @@ description: "What Nook will and won't do to your disks, and who can tell it to.
 - **A pool only grows by a vdev like those it has,** and only when `extraVdevs` lists it, the pool is healthy and the config names every disk already in it. One more disk in the list of an existing vdev widens that vdev; it never becomes one of its own. `zpool add` and `zpool attach` are never forced.
 - **Pools are imported by GUID,** never upgraded, and without mounting their datasets. One that another system used last and didn't export is [taken over](/guides/storage#when-the-old-system-is-gone) only with approval.
 - **Datasets are mounted only under `/<pool>`,** on import and at every boot, so one from another system can't cover the host's own files.
-- **Datasets are never destroyed.** Those that aren't in the config are reported and left alone.
+- **Datasets and volumes are never destroyed,** and volumes never shrink. Those that aren't in the config are reported and left alone.
 - **Properties that can discard data,** such as `volsize`, are not accepted.
 
 ## Plans and approvals

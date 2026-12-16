@@ -112,6 +112,20 @@ pub enum Step {
         properties: BTreeMap<String, String>,
     },
     #[serde(rename_all = "camelCase")]
+    CreateVolume {
+        volume: String,
+        size: u64,
+        sparse: bool,
+        properties: BTreeMap<String, String>,
+    },
+    /// Only ever to a larger size.
+    #[serde(rename_all = "camelCase")]
+    GrowVolume {
+        volume: String,
+        from: u64,
+        to: u64,
+    },
+    #[serde(rename_all = "camelCase")]
     SetProperty {
         dataset: String,
         property: String,
@@ -236,6 +250,17 @@ impl Step {
     }
 }
 
+/// `bytes` in the largest unit it is a whole number of, such as `100G`.
+pub(crate) fn size(bytes: u64) -> String {
+    let (mut n, mut units) = (bytes, ["", "K", "M", "G", "T", "P", "E"].iter());
+    let mut unit = units.next().expect("not empty");
+    while n >= 1024 && n % 1024 == 0 {
+        n /= 1024;
+        unit = units.next().expect("a u64 ends at E");
+    }
+    format!("{n}{unit}")
+}
+
 /// Whether going from `old` to `new` destroys snapshots. A kind that is no
 /// longer kept is left as it is.
 fn keeps_fewer(old: &Keep, new: &Keep) -> bool {
@@ -358,6 +383,22 @@ impl fmt::Display for Step {
                     write!(f, " ({})", p.join(", "))?;
                 }
                 Ok(())
+            }
+            Step::CreateVolume {
+                volume,
+                size: bytes,
+                sparse,
+                properties,
+            } => {
+                write!(f, "create volume {volume} of {}", size(*bytes))?;
+                if *sparse {
+                    write!(f, ", sparse")?;
+                }
+                let p: Vec<String> = properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                write!(f, " ({})", p.join(", "))
+            }
+            Step::GrowVolume { volume, from, to } => {
+                write!(f, "grow volume {volume}: {} -> {}", size(*from), size(*to))
             }
             Step::SetProperty {
                 dataset,

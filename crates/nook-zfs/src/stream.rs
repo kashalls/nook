@@ -9,6 +9,9 @@ const NAME_AT: usize = 56;
 /// `DMU_SUBSTREAM`: one snapshot of one dataset. The other kind is a package
 /// that can hold several, their properties and which of them to destroy.
 const SINGLE: u64 = 1;
+/// `dmu_objset_type_t`.
+const FILESYSTEM: u32 = 2;
+const VOLUME: u32 = 3;
 
 /// The start of a stream with one snapshot in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub struct Header {
     pub guid: u64,
     /// The GUID of the snapshot that the stream builds on, or 0.
     pub from_guid: u64,
+    /// Whether it is of a volume instead of a filesystem.
+    pub volume: bool,
 }
 
 impl Header {
@@ -44,6 +49,11 @@ impl Header {
             name: name.into(),
             guid: num(40),
             from_guid: num(48),
+            volume: match u32::from_le_bytes(b[32..36].try_into().expect("4 bytes")) {
+                FILESYSTEM => false,
+                VOLUME => true,
+                _ => return Err(bad("neither a filesystem nor a volume")),
+            },
         };
         Ok((header, b))
     }
@@ -59,6 +69,8 @@ impl Header {
         ] {
             b[at..at + 8].copy_from_slice(&v.to_le_bytes());
         }
+        let kind = if self.volume { VOLUME } else { FILESYSTEM };
+        b[32..36].copy_from_slice(&kind.to_le_bytes());
         b[NAME_AT..NAME_AT + self.name.len()].copy_from_slice(self.name.as_bytes());
         b
     }
@@ -74,6 +86,7 @@ mod tests {
             name: "tank/a@nook-daily-1".into(),
             guid: 7,
             from_guid: 6,
+            volume: true,
         };
         let bytes = h.to_bytes();
         let mut rest: &[u8] = &[&bytes[..], b"data"].concat();

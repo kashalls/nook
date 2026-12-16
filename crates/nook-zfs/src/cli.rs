@@ -421,6 +421,7 @@ fn failed(cmd: String, out: Output) -> Error {
 
 /// The properties of every copy.
 const COPY: [&str; 2] = ["readonly=on", "canmount=noauto"];
+const COPY_OF_VOLUME: [&str; 2] = ["readonly=on", "volmode=none"];
 
 /// What `zfs send -nvt` prints of a token. The token is the other host's to
 /// make up, so anything unknown in it, or there twice, is refused.
@@ -482,6 +483,13 @@ fn kv_args(flag: &str, props: &BTreeMap<String, String>) -> Vec<String> {
         .collect()
 }
 
+/// Whether a device in an import listing is a ZFS volume.
+fn is_volume(device: &str) -> bool {
+    let name = device.strip_prefix("/dev/").unwrap_or(device);
+    let number = name.strip_prefix("zd").unwrap_or_default();
+    name.starts_with("zvol/") || number.starts_with(|c: char| c.is_ascii_digit())
+}
+
 impl<R: Runner> Zfs for CliZfs<R> {
     fn pools(&self) -> Result<Vec<Pool>> {
         let list = self.zpool(
@@ -534,7 +542,10 @@ impl<R: Runner> Zfs for CliZfs<R> {
                 stderr: out.stderr.trim().to_string(),
             });
         }
-        parse_importable(&text).map_err(|d| parse_err("zpool import", d))
+        let mut pools = parse_importable(&text).map_err(|d| parse_err("zpool import", d))?;
+        // A pool in a volume is its user's, such as a virtual machine's.
+        pools.retain(|p| !p.devices.iter().any(|d| is_volume(d)));
+        Ok(pools)
     }
 
     fn import(&self, guid: u64, read_only: bool) -> Result<()> {
@@ -703,6 +714,22 @@ impl<R: Runner> Zfs for CliZfs<R> {
         self.zfs(Kind::Change, args).map(drop)
     }
 
+    fn create_volume(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        props: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let mut args = vec![s("create"), s("-p"), s("-V"), size.to_string()];
+        if sparse {
+            args.push(s("-s"));
+        }
+        args.extend(kv_args("-o", props));
+        args.push(s(name));
+        self.zfs(Kind::Change, args).map(drop)
+    }
+
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()> {
         self.zfs(
             Kind::Change,
@@ -827,9 +854,10 @@ impl<R: Runner> Zfs for CliZfs<R> {
         self.send_to(&["send", "--raw", "-t", crate::one_token(token)?], out)
     }
 
-    fn receive(&self, snapshot: &str, input: &mut dyn Read) -> Result<()> {
+    fn receive(&self, snapshot: &str, volume: bool, input: &mut dyn Read) -> Result<()> {
         let mut args = vec![s("receive"), s("-s"), s("-u")];
-        args.extend(COPY.iter().flat_map(|p| [s("-o"), s(p)]));
+        let props = if volume { COPY_OF_VOLUME } else { COPY };
+        args.extend(props.iter().flat_map(|p| [s("-o"), s(p)]));
         args.push(s(crate::one_snapshot(snapshot)?));
         let o = self.runner.write_to(&self.zfs, &args, input)?;
         match o.code {
@@ -977,9 +1005,9 @@ nvlist version: 0
         z.send("tank/a@y", Some("tank/a#x"), &mut out).unwrap();
         z.resume_send("1-e604ea4bf-e0", &mut out).unwrap();
         assert_eq!(out, b"fullsomerest");
-        z.receive("vault/a@x", &mut &b"stream"[..]).unwrap();
+        z.receive("vault/a@x", false, &mut &b"stream"[..]).unwrap();
         assert_eq!(*script.inputs.lock().unwrap(), b"stream");
-        let e = z.receive("vault/a@x", &mut io::empty()).unwrap_err();
+        let e = z.receive("vault/a@x", true, &mut io::empty()).unwrap_err();
         assert!(e.to_string().contains("cannot receive: no"), "{e}");
         let receive = "zfs receive -s -u -o readonly=on -o canmount=noauto vault/a@x";
         assert_eq!(
@@ -989,7 +1017,7 @@ nvlist version: 0
                 "zfs send --raw -i tank/a#x tank/a@y",
                 "zfs send --raw -t 1-e604ea4bf-e0",
                 receive,
-                receive,
+                "zfs receive -s -u -o readonly=on -o volmode=none vault/a@x",
             ]
         );
         for bad in ["-R", "", "--help", "1 2", "x"] {
@@ -1365,6 +1393,39 @@ errors: No known data errors
         assert_eq!(
             CliZfs::new(&script).features("tank").unwrap(),
             ["async_destroy", "lz4_compress"]
+        );
+    }
+
+    #[test]
+    fn devices_that_are_volumes() {
+        for d in [
+            "zd0",
+            "zd16p1",
+            "/dev/zd0",
+            "zvol/tank/vm",
+            "/dev/zvol/tank/vm",
+        ] {
+            assert!(is_volume(d), "{d}");
+        }
+        for d in ["sdz", "zdisk", "mirror-0", "ata-zd0", "/dev/sda1"] {
+            assert!(!is_volume(d), "{d}");
+        }
+    }
+
+    #[test]
+    fn creates_volumes() {
+        let script = Script::new(vec![(0, "", ""), (0, "", "")]);
+        let z = CliZfs::new(&script);
+        let props = BTreeMap::from([("volblocksize".into(), "16384".into())]);
+        z.create_volume("tank/a", 1 << 30, false, &props).unwrap();
+        z.create_volume("tank/b", 1 << 30, true, &BTreeMap::new())
+            .unwrap();
+        assert_eq!(
+            script.calls.lock().unwrap().as_slice(),
+            [
+                "zfs create -p -V 1073741824 -o volblocksize=16384 tank/a",
+                "zfs create -p -V 1073741824 -s tank/b",
+            ]
         );
     }
 

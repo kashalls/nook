@@ -149,7 +149,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | | What it would be |
 | --- | --- |
 | Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
-| Zvols | Volumes as a resource, for the block targets below. Existing ones stay on their pool, unused |
 | iSCSI and NVMe-oF | A container that configures the kernel's target. The host loads the module and gives it zvols, never whole disks. The kernel has one set of targets for the whole host, so only one such workload could run |
 | GPUs and other devices | Named devices per workload. GPU drivers and firmware would be an optional, signed extension per vendor, built with the kernel, because it only loads modules signed by its own build's key |
 | Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |

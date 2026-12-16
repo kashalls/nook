@@ -39,6 +39,8 @@ storage:
       owner: { uid: 2000, gid: 2000, mode: "0775" }
     - name: tank/apps
     - name: tank/apps/jellyfin
+  volumes:
+    - { name: tank/vm/web, size: 100G }
   snapshotPolicies:
     - name: apps
       datasets: [tank/apps/jellyfin]
@@ -67,7 +69,7 @@ workloads:
 | `version` | Required. `v1alpha1` |
 | [`host`](#host) | Hostname, network and log shipping |
 | [`identity`](#identity) | Users and groups |
-| [`storage`](#storage) | Pools, datasets, snapshot policies, replication and disks that may be wiped |
+| [`storage`](#storage) | Pools, datasets, volumes, snapshot policies, replication and disks that may be wiped |
 | [`shares`](#shares) | NFS exports |
 | [`workloads`](#workloads) | Containers |
 
@@ -143,9 +145,19 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 | Field | Default | Description |
 | --- | --- | --- |
 | `name` | required | Including the pool, such as `tank/media` |
-| `properties` | `{}` | ZFS properties. Encryption, volume and read-only properties are refused, and a `mountpoint` outside `/<pool>`. |
+| `properties` | `{}` | ZFS properties. Encryption and read-only properties, and those of [volumes](/guides/storage#volumes), are refused, and a `mountpoint` outside `/<pool>`. |
 | `owner.uid`, `owner.gid` | | Who owns the top directory |
 | `owner.mode` | unchanged | Octal, as a string: `"0775"` |
+
+### storage.volumes
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | Including the pool, such as `tank/vm/web` |
+| `size` | required | Such as `100G`. A multiple of the block size. It can grow, but not shrink. |
+| `blockSize` | `16K` | A power of two from `4K` to `128K`. Create only. |
+| `sparse` | `false` | Take space only as it is written, instead of setting all of it aside |
+| `properties` | `{}` | `checksum`, `compression`, `copies`, `dedup`, `logbias`, `primarycache`, `readonly`, `redundant_metadata`, `reservation`, `secondarycache`, `snapshot_limit`, `sync`, and your own with a `:` in the name |
 
 ### storage.snapshotPolicies
 
