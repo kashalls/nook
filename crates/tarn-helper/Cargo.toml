@@ -11,10 +11,10 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tarn-disks = { version = "0.3.0-rc.2", path = "../tarn-disks" }
-tarn-host = { version = "0.3.0-rc.2", path = "../tarn-host" }
-tarn-pki = { version = "0.3.0-rc.2", path = "../tarn-pki" }
-tarn-zfs = { version = "0.3.0-rc.2", path = "../tarn-zfs" }
+tarn-disks = { version = "0.3.0-rc.3", path = "../tarn-disks" }
+tarn-host = { version = "0.3.0-rc.3", path = "../tarn-host" }
+tarn-pki = { version = "0.3.0-rc.3", path = "../tarn-pki" }
+tarn-zfs = { version = "0.3.0-rc.3", path = "../tarn-zfs" }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

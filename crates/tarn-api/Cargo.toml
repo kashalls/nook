@@ -11,7 +11,7 @@ prost = "0.14.6"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 tarn-disks = { path = "../tarn-disks" }
-tarn-pki = { version = "0.3.0-rc.2", path = "../tarn-pki" }
+tarn-pki = { version = "0.3.0-rc.3", path = "../tarn-pki" }
 tarn-zfs = { path = "../tarn-zfs" }
 thiserror = "2.0.21"
 tonic = { version = "0.14.5", features = ["tls-aws-lc"] }

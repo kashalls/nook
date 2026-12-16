@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-api"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "aws-lc-rs",
  "prost",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-config"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "hex",
  "serde",
@@ -2612,7 +2612,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-dash"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "ratatui",
  "tarn-api",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-disks"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "libc",
  "serde",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-helper"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-host"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "rustls-pki-types",
  "serde",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-oci"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "flate2",
  "hex",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-pki"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-plan"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "hex",
  "serde",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-workload"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-zfs"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "tarnctl"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "tarnd"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "anyhow",
  "axum",
