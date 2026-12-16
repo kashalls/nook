@@ -18,7 +18,8 @@ RUN --network=none <<-EOF
 		--with-writecache=none --with-integrity=none \
 		--enable-udev_rules --with-udevdir=/usr/lib/udev/rules.d
 	make -j "$(nproc)" device-mapper
-	make DESTDIR=/rootfs install_device-mapper
+	# Its install targets race each other over the same files.
+	make -j1 DESTDIR=/rootfs install_device-mapper
 	# configure enables udev's built-in blkid only if it finds libudev, which
 	# systemd builds after this; without it, the rule runs a blkid program,
 	# which is busybox's in the image and ignores -o udev.
