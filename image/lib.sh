@@ -41,20 +41,30 @@ disk() {
 # which keep their contents between boots. $data_disks lists them: disk N has
 # the QEMU id diskN and the serial NOOKN.
 data_disks="0 1"
+# Set $trusted to a firmware variable store to boot with Secure Boot on.
+trusted=
 vm() {
     local i disks=()
+    local machine=q35,accel=kvm code=/usr/share/OVMF/OVMF_CODE_4M.fd
+    local firmware=()
+    if [ -n "$trusted" ]; then
+        # This build keeps its variables from the OS with System Management Mode.
+        machine+=,smm=on
+        code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+        firmware=(-global driver=cfi.pflash01,property=secure,value=on)
+    fi
     mkdir -p "$work/tpm"
     swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm.sock" \
         --daemon --pid file="$work/swtpm.pid"
-    cp /usr/share/OVMF/OVMF_VARS_4M.fd "$work/vars.fd"
+    cp "${trusted:-/usr/share/OVMF/OVMF_VARS_4M.fd}" "$work/vars.fd"
     for i in $data_disks; do
         truncate -s 2G "$work/d$i.img"
         disks+=(-drive "if=none,id=d$i,format=raw,file=$work/d$i.img"
             -device "scsi-hd,id=disk$i,drive=d$i,serial=NOOK$i,wwn=0x5000c5000000000$((i + 1))")
     done
     qemu-system-x86_64 \
-        -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
-        -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+        -machine "$machine" "${firmware[@]}" -cpu host -smp 2 -m 2048 \
+        -drive if=pflash,format=raw,readonly=on,file="$code" \
         -drive if=pflash,format=raw,file="$work/vars.fd" \
         -drive if=virtio,format=raw,file="$work/boot.raw" \
         -device virtio-scsi-pci,id=scsi \

@@ -184,7 +184,7 @@ It runs as `nook` and gets only the server certificate, not its key. The kernel 
 
 ## Still to do
 
-- **Secure Boot on.** Every build is signed and boots with Secure Boot off. A user who wants it trusts our key in their firmware and turns it on, but no test boots that way yet.
+- **Secure Boot on real firmware.** The boot test runs with Secure Boot on in OVMF, trusting only the image's key. No mainboard's firmware has been tried.
 
 ## Sources
 

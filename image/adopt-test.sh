@@ -34,8 +34,8 @@ sudo losetup -d "${loops[@]}"
 disk "$(image_in "$1")"
 vm
 up
-c pools | tee "$work/pools"
-grep -q "rpool  *$guid  *ONLINE" "$work/pools"
+# The API can answer before the disks are found.
+wait_pool "rpool  *$guid  *ONLINE"
 cat >"$work/nook.yaml" <<YAML
 version: v1alpha1
 host:

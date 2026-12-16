@@ -166,7 +166,7 @@ jobs:
       - name: Install the test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat nfs-common fdisk jq mtools zfsutils-linux
+          sudo apt-get install -y qemu-system-x86 ovmf swtpm socat nfs-common fdisk jq mtools zfsutils-linux python3-virt-firmware
           sudo modprobe zfs
       - name: Let the runner use KVM
         run: |
@@ -185,6 +185,11 @@ jobs:
           NOOKCTL: ${{ runner.temp }}/bin/nookctl
           NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/emergency-test.sh "$PWD/image/output/0.2.rc.1"
+      - name: Boot it with Secure Boot on
+        env:
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
+        run: image/secure-boot-test.sh "$PWD/image/output/0.2.rc.1" "$RUNNER_TEMP/image.crt"
       - name: Rebuild a host whose boot disk is lost
         env:
           NOOKCTL: ${{ runner.temp }}/bin/nookctl
