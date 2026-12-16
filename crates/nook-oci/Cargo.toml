@@ -21,7 +21,7 @@ sha2 = "0.11.0"
 sigstore-trust-root = { version = "0.18.0", default-features = false }
 sigstore-types = "0.18.0"
 sigstore-verify = { version = "0.18.0", default-features = false, features = ["aws-lc-rs"] }
-nook-config = { version = "0.3.0-rc.4", path = "../nook-config" }
+nook-config = { version = "0.3.0-rc.5", path = "../nook-config" }
 tar = { version = "0.4.47", default-features = false }
 thiserror = "2.0.21"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
