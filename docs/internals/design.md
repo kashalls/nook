@@ -223,6 +223,7 @@ This is the part that decides whether anyone trusts it with their data.
 - **Plan, then apply.** `tarnctl plan` prints every step. Destructive steps (create, destroy, wipe, detach, adding a vdev, dataset delete, property changes that rewrite data) need `tarnctl apply --approve <plan-hash>`, so a stale plan can't be applied to a changed system. Every apply that changes anything carries the admin's signature over the plan's steps, checked by the privileged helper rather than the network daemon.
 - **A disk list never means two things.** A new disk among a vdev's disks replaces one; a vdev to add has its own entry in `extraVdevs`. Adding one is for good, so it must match the pool's other vdevs, and the config must name every disk the pool already has.
 - **Import by GUID, never by name,** so a second pool called `tank` from another box is never imported by accident.
+- **A pool's mountpoints aren't trusted.** One from another system can have datasets for `/var/lib` or `/etc`. Tarn mounts only under `/<pool>`, and runs its own step at boot instead of `zfs mount -a`.
 - **No automatic `zpool upgrade`.** Feature flags are only enabled by an explicit API call, after warning that older Tarn releases can no longer import the pool.
 - **Config generations.** Every applied config is kept; rolling back config never rolls back data.
 

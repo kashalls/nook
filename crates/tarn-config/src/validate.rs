@@ -293,6 +293,14 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
                 e.push(&pp, why);
             } else if let Err(msg) = props::normalize(k, v) {
                 e.push(&pp, msg);
+            } else if k == "mountpoint" && !valid_mountpoint(ds.pool(), v.trim()) {
+                e.push(
+                    &pp,
+                    format!(
+                        "must be none, legacy, /{0} or a path below it; Tarn mounts nothing elsewhere",
+                        ds.pool()
+                    ),
+                );
             }
         }
     }
@@ -532,6 +540,18 @@ fn valid_pool_name(n: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_mountpoint(pool: &str, at: &str) -> bool {
+    matches!(at, "none" | "legacy")
+        || at
+            .strip_prefix('/')
+            .and_then(|p| p.strip_prefix(pool))
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.starts_with('/')
+                        && rest[1..].split('/').all(|c| !matches!(c, "" | "." | ".."))
+            })
+}
+
 /// A valid name starts with a letter, so `zfs` can't take it for an option.
 pub fn valid_dataset_name(n: &str) -> Result<(), String> {
     if n.len() > 255 {
@@ -664,6 +684,24 @@ storage:
             assert!(super::valid_dataset_name(bad).is_err(), "{bad}");
         }
         assert!(super::valid_dataset_name("tank/apps/-x").is_ok());
+    }
+
+    #[test]
+    fn datasets_mount_only_under_their_pool() {
+        for good in ["none", "legacy", "/tank", "/tank/a/b"] {
+            assert!(super::valid_mountpoint("tank", good), "{good}");
+        }
+        for bad in [
+            "/",
+            "/etc",
+            "/tanker",
+            "/tank/../etc",
+            "/tank//a",
+            "/tank/",
+            "tank",
+        ] {
+            assert!(!super::valid_mountpoint("tank", bad), "{bad}");
+        }
     }
 
     #[test]

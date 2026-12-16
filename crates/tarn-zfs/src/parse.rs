@@ -134,6 +134,8 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
         name: String,
         guid: Option<u64>,
         state: Option<String>,
+        status: Option<String>,
+        in_status: bool,
         devices: Vec<String>,
         in_config: bool,
     }
@@ -142,6 +144,7 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
             name,
             guid: Some(guid),
             state: Some(state),
+            status,
             devices,
             ..
         }) = p
@@ -150,6 +153,7 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
                 name,
                 guid,
                 state,
+                status,
                 devices,
             });
         }
@@ -174,8 +178,21 @@ pub fn parse_importable(out: &str) -> Result<Vec<Importable>, String> {
                 );
             } else if let Some(v) = t.strip_prefix("state:") {
                 c.state = Some(v.trim().to_string());
-            } else if t == "config:" {
-                c.in_config = true;
+            } else if let Some(v) = t.strip_prefix("status:") {
+                c.status = Some(v.trim().to_string());
+                c.in_status = true;
+            } else if ["action:", "see:", "config:"]
+                .iter()
+                .any(|k| t.starts_with(k))
+            {
+                c.in_status = false;
+                c.in_config = t == "config:";
+            } else if c.in_status
+                && !t.is_empty()
+                && let Some(status) = &mut c.status
+            {
+                *status += " ";
+                *status += t;
             } else if c.in_config
                 && line.starts_with('\t')
                 && let Some(dev) = t.split_whitespace().next()
@@ -388,13 +405,22 @@ errors: No known data errors
    pool: old
      id: 42
   state: UNAVAIL
-status: One or more devices are missing from the system.
+status: The pool uses the following feature(s) not supported on this system:
+\tcom.example:new (Something new)
+action: The pool cannot be imported.
 ";
         let p = parse_importable(out).unwrap();
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].name, "tank");
         assert_eq!(p[0].guid, 1234567890123456789);
+        assert_eq!(p[0].status, None);
         assert_eq!(p[1].state, "UNAVAIL");
+        assert_eq!(
+            p[1].status.as_deref(),
+            Some(
+                "The pool uses the following feature(s) not supported on this system: com.example:new (Something new)"
+            )
+        );
         assert_eq!(p[0].devices, ["tank", "mirror-0", "sdb", "sdc"]);
         assert!(p[1].devices.is_empty());
         assert!(

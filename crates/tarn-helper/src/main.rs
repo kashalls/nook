@@ -49,6 +49,9 @@ mod unix {
         /// Seal the keys `tarnctl image prepare` left on the ESP.
         #[command(hide = true)]
         SealKeys,
+        /// Mount every imported pool's datasets, but none outside `/<pool>`.
+        #[command(hide = true)]
+        MountDatasets,
         /// Give up on a trial boot that failed its health check.
         #[command(hide = true)]
         GiveUp,
@@ -178,6 +181,18 @@ mod unix {
                 let src = crate::boot::provision_dir(&SystemRunner)?;
                 let store = Path::new("/etc/credstore.encrypted");
                 return crate::boot::seal_keys(&SystemRunner, &src, store);
+            }
+            Some(Job::MountDatasets) => {
+                let zfs = CliZfs::system();
+                let mut failed = false;
+                for pool in zfs.pools()? {
+                    if let Err(e) = zfs.mount(&pool.name) {
+                        tracing::error!("pool {}: {e}", pool.name);
+                        failed |= !pool.read_only;
+                    }
+                }
+                anyhow::ensure!(!failed, "some datasets couldn't be mounted");
+                return Ok(());
             }
             Some(Job::GiveUp) => return crate::boot::give_up(&SystemRunner),
             None => {}

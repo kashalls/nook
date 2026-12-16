@@ -63,6 +63,39 @@ storage:
 - **Removal.** Datasets are never destroyed. One you take out of the config is reported and left alone.
 - **Properties.** Encryption and volume properties aren't supported yet.
 
+## Adopt a pool from another system
+
+Tarn can take over a pool from TrueNAS, Proxmox or any other system with OpenZFS. It changes nothing on it beyond what your config says: it doesn't rename, upgrade or reformat anything, and leaves datasets and snapshots you don't name alone.
+
+<Steps>
+  <Step title="Export it on the old system">
+    ```sh
+    zpool export tank
+    ```
+
+    Tarn refuses a pool that was last used by another system and not exported there, because that system might still be writing to it.
+  </Step>
+  <Step title="Move the disks and find the pool">
+    `tarnctl pools` lists it with its GUID.
+  </Step>
+  <Step title="Import it">
+    Use `mode: import` and the GUID, as [above](#pools).
+  </Step>
+  <Step title="Read the plan again">
+    `tarnctl plan` now names what Tarn leaves alone, and the datasets it doesn't mount, with the reason.
+  </Step>
+</Steps>
+
+Tarn mounts datasets only under `/<pool>`, also when it boots. The disks of a system installed on ZFS have datasets for `/` or `/var/lib`, and mounting those would hide the host's own files.
+
+| The plan says | What to do |
+| --- | --- |
+| `it mounts at /srv/media` | To use the dataset, give it a place under the pool: `properties: { mountpoint: /tank/media }` |
+| `its key isn't loaded` | Nothing yet. Tarn can't unlock encrypted datasets, so copy their files to an unencrypted one on the old system |
+| `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Tarn release that has it too |
+
+Volumes, such as the disks of virtual machines, stay on the pool, but Tarn can't share them yet.
+
 ## Add disks to a pool
 
 A pool grows by a whole vdev: another mirror, or another raidz with as many disks as the ones it has. A `stripe` grows by single disks.

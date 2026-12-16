@@ -123,6 +123,9 @@ pub struct Importable {
     pub name: String,
     pub guid: u64,
     pub state: String,
+    /// What `zpool import` says about it, if it isn't simply fine.
+    #[serde(default)]
+    pub status: Option<String>,
     /// Names from the pool's config listing, as `zpool import` prints them: vdev
     /// names, devices relative to `/dev` or `/dev/disk/by-id`, or absolute paths.
     #[serde(default)]
@@ -185,6 +188,9 @@ pub trait Zfs: Send + Sync {
     /// elsewhere, where they could cover host paths, or are locked stay
     /// unmounted. One that fails doesn't stop the others.
     fn mount(&self, pool: &str) -> Result<()>;
+    /// Filesystems that [`Zfs::mount`] leaves out though they are meant to be
+    /// mounted, and why.
+    fn unmounted(&self, pool: &str) -> Result<Vec<(String, String)>>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
     /// Add a data vdev of `vdev_type`, or a single disk if `None`. Never

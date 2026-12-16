@@ -142,7 +142,7 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 | Field | Default | Description |
 | --- | --- | --- |
 | `name` | required | Including the pool, such as `tank/media` |
-| `properties` | `{}` | ZFS properties. Encryption, volume and read-only properties are refused. |
+| `properties` | `{}` | ZFS properties. Encryption, volume and read-only properties are refused, and a `mountpoint` outside `/<pool>`. |
 | `owner.uid`, `owner.gid` | | Who owns the top directory |
 | `owner.mode` | unchanged | Octal, as a string: `"0775"` |
 

@@ -36,6 +36,8 @@ struct State {
     fail: Option<String>,
     /// States of devices that aren't ONLINE.
     device_states: BTreeMap<PathBuf, String>,
+    import_status: Option<String>,
+    unmounted: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -112,6 +114,17 @@ impl FakeZfs {
         if let Some(p) = st.pools.iter_mut().find(|p| p.name == pool) {
             p.scan = scan;
         }
+    }
+
+    /// What `zpool import` says about the pools that aren't imported.
+    pub fn set_import_status(&self, status: &str) {
+        self.state.lock().unwrap().import_status = Some(status.into());
+    }
+
+    /// Have `dataset` left unmounted, because `why`.
+    pub fn leave_unmounted(&self, dataset: &str, why: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.unmounted.push((dataset.into(), why.into()));
     }
 
     pub fn set_health(&self, pool: &str, health: &str) {
@@ -225,6 +238,7 @@ impl Zfs for FakeZfs {
                 name: p.name.clone(),
                 guid: p.guid,
                 state: "ONLINE".into(),
+                status: st.import_status.clone(),
                 devices: p.devices.iter().map(|d| d.display().to_string()).collect(),
             })
             .collect())
@@ -256,6 +270,10 @@ impl Zfs for FakeZfs {
         let mut st = self.state.lock().unwrap();
         self.record(&mut st, format!("mount {pool}"))?;
         imported(&mut st, pool).map(drop)
+    }
+
+    fn unmounted(&self, _pool: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.state.lock().unwrap().unmounted.clone())
     }
 
     fn create_pool(&self, req: &CreatePool) -> Result<()> {

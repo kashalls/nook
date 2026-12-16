@@ -263,10 +263,19 @@ impl<'a> Planner<'a> {
                 pool.name, other.guid
             ));
         } else if let Some(found) = obs.importable.iter().find(|p| p.guid == guid) {
+            let status = found.status.as_deref().unwrap_or_default();
             if found.state == "UNAVAIL" || found.state == "FAULTED" {
                 self.blockers.push(format!(
-                    "pool {} (guid {guid}) is {} and cannot be imported; check for missing disks",
+                    "pool {} (guid {guid}) is {} and cannot be imported: {status}",
                     pool.name, found.state
+                ));
+                return;
+            }
+            if status.contains("last accessed by another system") {
+                self.blockers.push(format!(
+                    "pool {} (guid {guid}) was last used by another system, which didn't export it; \
+                     export it there first, so that two systems never write to it at once",
+                    pool.name
                 ));
                 return;
             }
@@ -633,6 +642,24 @@ impl<'a> Planner<'a> {
                     unmanaged.entry(pool).or_default().push(name);
                 }
             }
+        }
+        for (pool, left) in &obs.unmounted {
+            if left.is_empty() {
+                continue;
+            }
+            let mut shown: Vec<String> = left
+                .iter()
+                .take(MAX_UNMANAGED_LISTED)
+                .map(|(name, why)| format!("{name} ({why})"))
+                .collect();
+            if left.len() > MAX_UNMANAGED_LISTED {
+                shown.push("...".into());
+            }
+            self.warnings.push(format!(
+                "pool {pool} has {} dataset(s) that Tarn doesn't mount: {}",
+                left.len(),
+                shown.join(", ")
+            ));
         }
         for (pool, names) in unmanaged {
             let mut shown: Vec<&str> = names.iter().take(MAX_UNMANAGED_LISTED).copied().collect();

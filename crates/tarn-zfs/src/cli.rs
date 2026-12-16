@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -199,6 +199,69 @@ impl<R: Runner> CliZfs<R> {
             })
             .collect()
     }
+
+    /// Sorted by mountpoint, so parents come before their children.
+    fn filesystems(&self, pool: &str) -> Result<Vec<Filesystem>> {
+        let columns = "name,mountpoint,canmount,mounted,keystatus";
+        let out = self.zfs(
+            Kind::Query,
+            [
+                "list",
+                "-H",
+                "-o",
+                columns,
+                "-t",
+                "filesystem",
+                "-s",
+                "mountpoint",
+                "-r",
+                pool,
+            ]
+            .map(s)
+            .into(),
+        )?;
+        out.lines()
+            .map(|line| {
+                let [name, mountpoint, canmount, mounted, keystatus] =
+                    line.split('\t').collect::<Vec<_>>()[..]
+                else {
+                    return Err(parse_err("zfs list", line));
+                };
+                Ok(Filesystem {
+                    name: name.into(),
+                    mountpoint: mountpoint.into(),
+                    wanted: canmount == "on" && mounted == "no" && mountpoint.starts_with('/'),
+                    locked: keystatus == "unavailable",
+                })
+            })
+            .collect()
+    }
+}
+
+struct Filesystem {
+    name: String,
+    mountpoint: PathBuf,
+    /// It should be mounted and isn't.
+    wanted: bool,
+    locked: bool,
+}
+
+impl Filesystem {
+    /// Why its mountpoint isn't a place under `/<pool>`, if it isn't. A pool from
+    /// elsewhere can ask for any path, such as `/`, or lead there with a link.
+    fn outside(&self, pool: &str) -> Option<String> {
+        let at = &self.mountpoint;
+        if !at.starts_with(Path::new("/").join(pool))
+            || at.components().any(|c| c == Component::ParentDir)
+        {
+            return Some(format!("it mounts at {}", at.display()));
+        }
+        let (dir, real) = at
+            .ancestors()
+            .filter(|dir| dir.parent().is_some())
+            .find_map(|dir| Some((dir, dir.canonicalize().ok()?)))?;
+        (dir != real).then(|| format!("{} is a link to {}", dir.display(), real.display()))
+    }
 }
 
 fn s(v: &str) -> String {
@@ -287,42 +350,31 @@ impl<R: Runner> Zfs for CliZfs<R> {
     }
 
     fn mount(&self, pool: &str) -> Result<()> {
-        // Sorted by mountpoint, so parents mount before their children.
-        let out = self.zfs(
-            Kind::Query,
-            [
-                "list",
-                "-H",
-                "-o",
-                "name,mountpoint,canmount,mounted,keystatus",
-                "-t",
-                "filesystem",
-                "-s",
-                "mountpoint",
-                "-r",
-                pool,
-            ]
-            .map(s)
-            .into(),
-        )?;
-        let root = Path::new("/").join(pool);
         let mut result = Ok(());
-        for line in out.lines() {
-            let [name, mountpoint, canmount, mounted, keystatus] =
-                line.split('\t').collect::<Vec<_>>()[..]
-            else {
-                return Err(parse_err("zfs list", line));
-            };
-            if canmount == "on"
-                && mounted == "no"
-                && keystatus != "unavailable"
-                && Path::new(mountpoint).starts_with(&root)
-            {
-                let mounted = self.zfs(Kind::Change, vec![s("mount"), s(name)]);
+        for f in self.filesystems(pool)? {
+            // Checked one by one: a link can be in a dataset mounted just now.
+            if f.wanted && !f.locked && f.outside(pool).is_none() {
+                let mounted = self.zfs(Kind::Change, vec![s("mount"), f.name]);
                 result = result.and(mounted.map(drop));
             }
         }
         result
+    }
+
+    fn unmounted(&self, pool: &str) -> Result<Vec<(String, String)>> {
+        let left_out = |f: Filesystem| {
+            let why = match f.outside(pool) {
+                Some(why) => why,
+                None if f.locked => "its key isn't loaded".into(),
+                None => return None,
+            };
+            f.wanted.then_some((f.name, why))
+        };
+        Ok(self
+            .filesystems(pool)?
+            .into_iter()
+            .filter_map(left_out)
+            .collect())
     }
 
     fn create_pool(&self, req: &CreatePool) -> Result<()> {
@@ -620,7 +672,8 @@ errors: No known data errors
                  tank/open\t/tank/open\ton\tyes\tavailable\n\
                  tank/locked\t/tank/locked\ton\tno\tunavailable\n\
                  tank/none\tnone\ton\tno\t-\n\
-                 tank/other\t/tanker\ton\tno\t-\n",
+                 tank/other\t/tanker\ton\tno\t-\n\
+                 tank/up\t/tank/../etc\ton\tno\t-\n",
                 "",
             ),
             (1, "", "cannot mount"),
@@ -631,6 +684,50 @@ errors: No known data errors
             script.calls.lock().unwrap()[1..],
             ["zfs mount tank", "zfs mount tank/media"]
         );
+    }
+
+    #[test]
+    fn says_why_datasets_stay_unmounted() {
+        let script = Script::new(vec![(
+            0,
+            "rpool/ROOT/pve-1\t/\ton\tno\t-\n\
+             rpool\t/rpool\ton\tyes\t-\n\
+             rpool/locked\t/rpool/locked\ton\tno\tunavailable\n\
+             rpool/next\t/rpool/next\ton\tno\t-\n\
+             rpool/off\t/var\tnoauto\tno\t-\n\
+             rpool/vz\t/var/lib/vz\ton\tyes\t-\n",
+            "",
+        )]);
+        assert_eq!(
+            CliZfs::new(&script).unmounted("rpool").unwrap(),
+            [
+                ("rpool/ROOT/pve-1".into(), "it mounts at /".into()),
+                ("rpool/locked".into(), "its key isn't loaded".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_pool_cant_lead_a_mount_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let pool = dir.join("tank");
+        std::fs::create_dir(&pool).unwrap();
+        std::os::unix::fs::symlink("/usr", pool.join("link")).unwrap();
+        let outside = |at: &str| {
+            let f = Filesystem {
+                name: "tank/x".into(),
+                mountpoint: pool.join(at),
+                wanted: true,
+                locked: false,
+            };
+            f.outside(&pool.to_str().unwrap()[1..])
+        };
+        assert_eq!(outside("new/deep"), None);
+        for at in ["link", "link/new"] {
+            assert!(outside(at).unwrap().ends_with("is a link to /usr"), "{at}");
+        }
     }
 
     #[test]

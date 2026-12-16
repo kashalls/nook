@@ -161,7 +161,14 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             property,
             to,
             ..
-        } => z(zfs.set_property(dataset, property, to)),
+        } => {
+            z(zfs.set_property(dataset, property, to))?;
+            if matches!(property.as_str(), "mountpoint" | "canmount") {
+                // ZFS itself only moves a mount that was there before.
+                z(zfs.mount(dataset.split('/').next().unwrap_or(dataset)))?;
+            }
+            Ok(())
+        }
         Step::SetHostname { to, .. } => s(sys.set_hostname(to)),
         Step::WriteNetworkFile { file, content, .. } => s(sys.write_network_file(file, content)),
         Step::RemoveNetworkFile { file } => s(sys.remove_network_file(file)),
