@@ -153,6 +153,13 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: cfg.shares.nfs.clone(),
         });
     }
+    let nvme = cfg.nvme_targets();
+    if obs.nvme != nvme {
+        steps.push(Step::SetNvmeShares {
+            from: obs.nvme.clone(),
+            to: nvme,
+        });
+    }
     steps
 }
 

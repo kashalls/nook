@@ -99,6 +99,14 @@ pub fn unlock_digest(dataset: &str, boot_id: &str) -> String {
     action_digest(&format!("unlock dataset {dataset}\nboot {boot_id}\n"))
 }
 
+/// What an admin approves to set the key that the machine `host` uses volumes
+/// with, or to remove it if `key` is empty, during the boot `boot_id`.
+pub fn nvme_key_digest(host: &str, key: &str, boot_id: &str) -> String {
+    action_digest(&format!(
+        "set nvme key of {host} to {key}\nboot {boot_id}\n"
+    ))
+}
+
 fn action_digest(action: &str) -> String {
     let d = aws_lc_rs::digest::digest(
         &aws_lc_rs::digest::SHA256,

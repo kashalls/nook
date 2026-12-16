@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use nook_config::{
-    Access, Deployment, Interface, Keep, LogDestination, NEXT, Network, NfsExport, Passwords,
-    Previous, Replication, Squash,
+    Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS, Network,
+    NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Replication, Squash,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -44,6 +44,17 @@ pub trait System: Send + Sync {
     /// Replace the exports with `to`, whose exports(5) file is `file`, and
     /// start, reload or stop the NFS server to match.
     fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()>;
+    /// The volumes last offered over NVMe/TCP; empty when unset.
+    fn nvme_devices(&self) -> io::Result<Vec<NvmeDevice>>;
+    /// Offer `to` and nothing else, and forget the keys of other hosts.
+    fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()>;
+    /// Have the target look again at its volumes and keys, if it has any.
+    fn refresh_nvme(&self) -> io::Result<()>;
+    /// Which shares the target offers right now, by name.
+    fn nvme_offered(&self) -> io::Result<BTreeSet<String>>;
+    /// The keys of hosts that use volumes, which no config or plan shows.
+    fn nvme_keys(&self) -> io::Result<NvmeKeys>;
+    fn set_nvme_keys(&self, to: &NvmeKeys) -> io::Result<()>;
     /// The workloads last applied.
     fn workloads(&self) -> io::Result<Vec<Deployment>>;
     /// Get the image of `to` ready, if it can be had, without touching the
@@ -119,12 +130,33 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
     }
 }
 
+/// What is in a file of Nook's, or nothing if there is none.
+fn read_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+    match fs::read_to_string(path) {
+        Ok(s) => {
+            serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Drop the keys of hosts that nothing in `devices` is for.
+fn used_keys(mut keys: NvmeKeys, devices: &[NvmeDevice]) -> NvmeKeys {
+    keys.retain(|h, _| devices.iter().any(|d| d.target.hosts.contains(h)));
+    keys
+}
+
 /// Stop the units a workload needs, and the workload with them.
 fn stop_steps(name: &str) -> io::Result<()> {
     let units =
         ["fetch", "pack", "mount", "network"].map(|step| format!("nook-{step}@{name}.service"));
     systemctl(&["stop", &units[0], &units[1], &units[2], &units[3]])
 }
+
+const NVME_UNIT: &str = "nook-nvme.service";
+/// What `nook-nvmet` links there is offered on the network.
+const NVME_OFFERED: &str = "sys/kernel/config/nvmet/ports/1/subsystems";
 
 /// Where the steps that get images keep them, under /var/lib.
 const IMAGES: [&str; 2] = ["nook-fetch", "nook-images"];
@@ -486,6 +518,53 @@ impl System for LocalSystem {
         }
     }
 
+    fn nvme_devices(&self) -> io::Result<Vec<NvmeDevice>> {
+        read_json(&self.root.join(NVME_DEVICES))
+    }
+
+    fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/nook"))?;
+        let keys = self.nvme_keys()?;
+        let used = used_keys(keys.clone(), to);
+        if used != keys {
+            self.set_nvme_keys(&used)?;
+        }
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_atomic(&self.root.join(NVME_DEVICES), &format!("{json}\n"))?;
+        if to.is_empty() {
+            systemctl(&["disable", "--now", NVME_UNIT])
+        } else {
+            systemctl(&["enable", NVME_UNIT])?;
+            systemctl(&["reload-or-restart", NVME_UNIT])
+        }
+    }
+
+    fn refresh_nvme(&self) -> io::Result<()> {
+        if self.nvme_devices()?.is_empty() {
+            return Ok(());
+        }
+        systemctl(&["reload-or-restart", NVME_UNIT])
+    }
+
+    fn nvme_offered(&self) -> io::Result<BTreeSet<String>> {
+        match fs::read_dir(self.root.join(NVME_OFFERED)) {
+            Ok(entries) => entries
+                .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+                .collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn nvme_keys(&self) -> io::Result<NvmeKeys> {
+        read_json(&self.root.join(NVME_KEYS))
+    }
+
+    fn set_nvme_keys(&self, to: &NvmeKeys) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_mode(&self.root.join(NVME_KEYS), &format!("{json}\n"), 0o600)
+    }
+
     fn workloads(&self) -> io::Result<Vec<Deployment>> {
         let entries = match fs::read_dir(self.workload_dir()) {
             Ok(e) => e,
@@ -654,6 +733,10 @@ struct FakeState {
     replication: Replication,
     logging: Vec<LogDestination>,
     nfs: Vec<NfsExport>,
+    nvme: Vec<NvmeDevice>,
+    nvme_keys: NvmeKeys,
+    /// How often the target had to look again.
+    nvme_refreshed: usize,
     workloads: Vec<Deployment>,
     passwords: Passwords,
     /// Names of workloads that aren't running.
@@ -686,6 +769,10 @@ impl FakeSystem {
 
     pub fn runs(&self, workload: &str) -> bool {
         !self.lock().stopped.contains(workload)
+    }
+
+    pub fn nvme_refreshed(&self) -> usize {
+        self.lock().nvme_refreshed
     }
 
     pub fn restarts(&self) -> usize {
@@ -761,6 +848,42 @@ impl System for FakeSystem {
 
     fn set_nfs_exports(&self, to: &[NfsExport], _file: &str) -> io::Result<()> {
         self.lock().nfs = to.to_vec();
+        Ok(())
+    }
+
+    fn nvme_devices(&self) -> io::Result<Vec<NvmeDevice>> {
+        Ok(self.lock().nvme.clone())
+    }
+
+    fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()> {
+        let mut st = self.lock();
+        st.nvme_keys = used_keys(std::mem::take(&mut st.nvme_keys), to);
+        st.nvme = to.to_vec();
+        Ok(())
+    }
+
+    fn refresh_nvme(&self) -> io::Result<()> {
+        self.lock().nvme_refreshed += 1;
+        Ok(())
+    }
+
+    /// As the real target does: what has a host with a key.
+    fn nvme_offered(&self) -> io::Result<BTreeSet<String>> {
+        let st = self.lock();
+        Ok(st
+            .nvme
+            .iter()
+            .filter(|d| (d.target.hosts.iter()).any(|h| st.nvme_keys.contains_key(h)))
+            .map(|d| d.target.nqn.clone())
+            .collect())
+    }
+
+    fn nvme_keys(&self) -> io::Result<NvmeKeys> {
+        Ok(self.lock().nvme_keys.clone())
+    }
+
+    fn set_nvme_keys(&self, to: &NvmeKeys) -> io::Result<()> {
+        self.lock().nvme_keys = to.clone();
         Ok(())
     }
 

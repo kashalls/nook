@@ -656,6 +656,50 @@ host:
 }
 
 #[test]
+fn volumes_are_offered_over_nvme_and_tell_when_they_grow() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let with = |size: &str, shares: &str| {
+        format!(
+            "{CREATE}  volumes: [ {{ name: tank/vm, size: {size} }} ]\nhost: {{ hostname: nas }}\nshares: {{ nvme: [ {shares} ] }}\n"
+        )
+    };
+    let two = "{ volume: tank/vm, hosts: [nqn.one, nqn.two] }";
+    let p = h.plan(&with("1G", two));
+    let steps: Vec<_> = p.steps.iter().map(ToString::to_string).collect();
+    let nqn = "nqn.2026-12.io.github.kashalls:nook:nas:tank:vm";
+    assert_eq!(
+        steps.last().unwrap(),
+        &format!("nvme: offer tank/vm to nqn.one, nqn.two as {nqn}")
+    );
+    h.apply(&with("1G", two), None).unwrap();
+    assert!(h.plan(&with("1G", two)).is_noop());
+    let devices = h.sys.nvme_devices().unwrap();
+    let guid = &h.zfs.properties("tank/vm", &["guid".into()]).unwrap()["guid"];
+    assert_eq!(devices[0].guid.to_string(), guid.value);
+
+    assert_eq!(h.sys.nvme_refreshed(), 0);
+    h.apply(&with("2G", two), None).unwrap();
+    assert_eq!(h.sys.nvme_refreshed(), 1);
+
+    // Who is no longer let in needs a new key to come back.
+    let key = |k: &str| nook_config::NvmeKey {
+        key: k.into(),
+        set_at: 1,
+    };
+    let keys = [("nqn.one", "1"), ("nqn.two", "2")].map(|(h, k)| (h.to_string(), key(k)));
+    h.sys.set_nvme_keys(&keys.into()).unwrap();
+    let one = "{ volume: tank/vm, hosts: [nqn.one] }";
+    h.apply(&with("2G", one), None).unwrap();
+    let left = h.sys.nvme_keys().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), ["nqn.one"]);
+
+    let p = h.plan(&with("2G", ""));
+    assert_eq!(p.steps[0].to_string(), format!("nvme: stop offering {nqn}"));
+    assert!(!p.needs_approval());
+}
+
+#[test]
 fn volumes_are_made_grow_and_never_shrink() {
     let h = Host::new();
     let with = |fields: &str| format!("{CREATE}  volumes: [ {{ name: tank/vm, {fields} }} ]\n");

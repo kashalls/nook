@@ -61,6 +61,7 @@ pub fn validate(cfg: &Config) -> Vec<ValidationError> {
     validate_network(cfg, &mut e);
     validate_logging(cfg, &mut e);
     validate_shares(cfg, &mut e);
+    crate::nvme::validate(cfg, &mut e);
     crate::workload::validate(cfg, &mut e);
     e.0
 }

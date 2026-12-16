@@ -498,6 +498,10 @@ impl Zfs for FakeZfs {
         props.insert("volsize".into(), size.to_string());
         let reserved = if sparse { 0 } else { size };
         props.insert("refreservation".into(), reserved.to_string());
+        let mut st = self.state.lock().unwrap();
+        st.next_guid += 1;
+        props.insert("guid".into(), st.next_guid.to_string());
+        drop(st);
         self.create_dataset(name, &props)
     }
 

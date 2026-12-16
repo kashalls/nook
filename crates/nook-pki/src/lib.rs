@@ -23,6 +23,13 @@ pub const READ_ORG: &str = "nook:read";
 pub const METRICS_ORG: &str = "nook:metrics";
 pub const REPLICATE_ORG: &str = "nook:replicate";
 
+/// 32 bytes that nobody can guess.
+pub fn random() -> Result<[u8; 32], Error> {
+    let mut bytes = [0; 32];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::Random)?;
+    Ok(bytes)
+}
+
 /// What a client certificate may do. `Admin` can do everything `Read` can, and
 /// that everything `Metrics` can. `Replicate` stands apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,6 +112,8 @@ pub enum Error {
     NoServerNames,
     #[error("request: {0}")]
     Request(String),
+    #[error("the system has no randomness")]
+    Random,
 }
 
 fn validity(params: &mut CertificateParams, days: u32) {

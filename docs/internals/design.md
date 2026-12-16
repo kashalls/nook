@@ -60,7 +60,7 @@ The kernel, ZFS, systemd, `crun` and Nook's daemons are built together and versi
 
 ZFS is driven through `zpool` and `zfs`, not `libzfs`, whose interface isn't stable. Commands have time limits, and arguments are never put together into a shell command.
 
-NFS is the one file server on the host: see [Shares](#shares).
+NFS is the one file server on the host, and NVMe/TCP the one block server: see [Shares](#shares).
 
 ## Containers
 
@@ -114,7 +114,13 @@ Capabilities are an allow-list. There is no `privileged: true`.
 | NFS | Host, exports declared in the config | The kernel's server can't run in a container cleanly, and NFS-Ganesha trades performance and maturity for isolation |
 | SMB | Container (Samba) | Runs fine in one. It needs the host's users, so that files have the same owners as over NFS |
 | S3 | Container, such as Garage | An ordinary app on a bound dataset |
-| iSCSI, NVMe-oF | Not built | See [Not built yet](#not-built-yet) |
+| NVMe/TCP | Host, volumes declared in the config | The target is part of the kernel and has no server program, so a container would only be a privileged way to write the kernel's settings |
+
+A program of its own, `nook-nvmet`, sets the NVMe target up, because the kernel's listening socket belongs to whoever does, and the helper has no network. Three things the kernel leaves open are closed there:
+
+- A host without a key could connect without proving who it is, so it isn't let in until it has one.
+- A host that loses its access, or whose key changes, stays connected. So the share is taken off the network for a moment, which ends every connection to it.
+- The kernel shows the keys to every user on the host, so its settings are made root's only.
 
 Access is by POSIX owner and mode. NFSv4 ACLs and joining a directory are out of scope for now: this is the area most likely to grow without bound.
 
@@ -149,7 +155,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | | What it would be |
 | --- | --- |
 | Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
-| iSCSI and NVMe-oF | A container that configures the kernel's target. The host loads the module and gives it zvols, never whole disks. The kernel has one set of targets for the whole host, so only one such workload could run |
+| iSCSI | For machines that can't use NVMe/TCP. Its target is in the kernel too |
 | GPUs and other devices | Named devices per workload. GPU drivers and firmware would be an optional, signed extension per vendor, built with the kernel, because it only loads modules signed by its own build's key |
 | Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
 | Maintenance mode | Booting without importing pools, to look at a damaged one |
@@ -165,7 +171,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M2 | Scrubs, SMART, metrics, alerts, events, snapshot policies, the dashboard and log shipping | Done |
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
-| M5 | CSI driver, NVMe-oF, web UI | Not started |
+| M5 | CSI driver, [NVMe/TCP](../guides/nvme.mdx), web UI | Volumes and NVMe/TCP are built |
 
 ## Risks
 

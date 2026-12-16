@@ -52,6 +52,9 @@ pub struct Observed {
     /// The NFS exports last applied.
     #[serde(default)]
     pub nfs_exports: Vec<nook_config::NfsExport>,
+    /// The volumes last offered over NVMe/TCP.
+    #[serde(default)]
+    pub nvme: Vec<nook_config::NvmeTarget>,
     #[serde(default)]
     pub workloads: Vec<nook_config::Deployment>,
     /// Owner, group and permission bits of mounted datasets that name an owner.
@@ -75,6 +78,8 @@ pub enum ObserveError {
     Logging(std::io::Error),
     #[error("read the NFS exports: {0}")]
     Nfs(std::io::Error),
+    #[error("read the NVMe shares: {0}")]
+    Nvme(std::io::Error),
     #[error("read the workloads: {0}")]
     Workloads(std::io::Error),
     #[error("read the owner of {0}: {1}")]
@@ -209,6 +214,9 @@ pub fn observe(
         replication: sys.replication().map_err(ObserveError::Replication)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
         nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
+        nvme: (sys.nvme_devices().map_err(ObserveError::Nvme)?.into_iter())
+            .map(|d| d.target)
+            .collect(),
         workloads: sys.workloads().map_err(ObserveError::Workloads)?,
         owners,
     })

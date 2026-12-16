@@ -7,6 +7,7 @@ use nook_config::{Keep, Pull};
 use nook_disks::Inventory;
 use nook_zfs::{Vdev, Zfs};
 
+use crate::NvmeShareInfo;
 use crate::replicate::Copy;
 use crate::smart::Reading;
 use crate::workloads::{State, WorkloadInfo};
@@ -89,6 +90,23 @@ pub fn replication(pulls: &[Pull], copies: &[Copy]) -> String {
             "nook_replication_latest_timestamp_seconds",
             &[("pull", &c.pull), ("dataset", &c.dataset)],
             c.snapshots.last().map_or(0, |p| p.created),
+        );
+    }
+    o.0
+}
+
+/// Whether the volumes that other machines use can be used.
+pub fn nvme(shares: &[NvmeShareInfo]) -> String {
+    let mut o = Out(String::new());
+    o.help(
+        "nook_nvme_share_offered",
+        "Whether a volume in shares.nvme can be connected to.",
+    );
+    for s in shares {
+        o.sample(
+            "nook_nvme_share_offered",
+            &[("volume", &s.volume)],
+            u8::from(s.offered),
         );
     }
     o.0

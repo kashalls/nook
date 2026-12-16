@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use nook_config::{Deployment, Keep, LogDestination, NfsExport, Owner, Replication};
+use nook_config::{Deployment, Keep, LogDestination, NfsExport, NvmeTarget, Owner, Replication};
 use nook_disks::Signature;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -177,6 +177,11 @@ pub enum Step {
     SetNfsExports {
         from: Vec<NfsExport>,
         to: Vec<NfsExport>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetNvmeShares {
+        from: Vec<NvmeTarget>,
+        to: Vec<NvmeTarget>,
     },
     /// Start a workload, or restart it with what changed.
     #[serde(rename_all = "camelCase")]
@@ -521,6 +526,22 @@ impl fmt::Display for Step {
                     changes.push(format!("stop exporting {}", x.dataset));
                 }
                 write!(f, "nfs: {}", changes.join("; "))
+            }
+            Step::SetNvmeShares { from, to } => {
+                let mut changes: Vec<String> = to
+                    .iter()
+                    .filter(|t| !from.contains(t))
+                    .map(|t| format!("offer {} to {} as {}", t.volume, t.hosts.join(", "), t.nqn))
+                    .collect();
+                changes.extend(
+                    from.iter()
+                        .filter(|t| !to.iter().any(|n| n.nqn == t.nqn))
+                        .map(|t| format!("stop offering {}", t.nqn)),
+                );
+                if changes.is_empty() {
+                    changes.push("offer them in another order".into());
+                }
+                write!(f, "nvme: {}", changes.join("; "))
             }
             Step::DeployWorkload { from, to } => {
                 let w = &to.workload;

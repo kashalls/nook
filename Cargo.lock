@@ -1799,6 +1799,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-nvmet"
+version = "0.3.0-rc.4"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nook-config",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "nook-oci"
 version = "0.3.0-rc.4"
 dependencies = [

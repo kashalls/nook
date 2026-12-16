@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nook_config::{Deployment, Previous};
+use nook_config::{Deployment, NvmeDevice, NvmeTarget, Previous};
 use nook_disks::Inventory;
 use nook_zfs::{CreatePool, Zfs};
 
@@ -185,7 +185,22 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             properties,
         } => z(zfs.create_volume(volume, *size, *sparse, properties)),
         Step::GrowVolume { volume, to, .. } => {
-            z(zfs.set_property(volume, "volsize", &to.to_string()))
+            z(zfs.set_property(volume, "volsize", &to.to_string()))?;
+            s(sys.refresh_nvme())
+        }
+        Step::SetNvmeShares { to, .. } => {
+            let device = |target: &NvmeTarget| {
+                let guid = zfs
+                    .properties(&target.volume, &["guid".to_string()])
+                    .map_err(|e| e.to_string())?
+                    .remove("guid")
+                    .and_then(|v| v.value.parse().ok())
+                    .ok_or_else(|| format!("{} has no GUID", target.volume))?;
+                let target = target.clone();
+                Ok(NvmeDevice { target, guid })
+            };
+            let devices: Vec<_> = to.iter().map(device).collect::<Result<_, String>>()?;
+            s(sys.set_nvme_devices(&devices))
         }
         Step::SetProperty {
             dataset,

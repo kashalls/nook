@@ -9,14 +9,15 @@ use nook_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, CopiesRequest,
     CopiesResponse, Copy, DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest,
     GetConfigResponse, LocateRequest, LocateResponse, LogCertificateRequestRequest,
-    LogCertificateRequestResponse, LogLine, Offer, OffersRequest, OffersResponse, PlanRequest,
-    PlanResponse, PlanRollbackRequest, Point, PoolsRequest, PoolsResponse, RebootRequest,
-    RebootResponse, ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse,
-    RollBackRequest, RollBackResponse, SendSnapshotRequest, SetPasswordRequest,
-    SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest, SystemRequest,
-    SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
-    UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest, VersionResponse,
-    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    LogCertificateRequestResponse, LogLine, NvmeHost, NvmeShare, NvmeSharesRequest,
+    NvmeSharesResponse, Offer, OffersRequest, OffersResponse, PlanRequest, PlanResponse,
+    PlanRollbackRequest, Point, PoolsRequest, PoolsResponse, RebootRequest, RebootResponse,
+    ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse, RollBackRequest,
+    RollBackResponse, SendSnapshotRequest, SetNvmeKeyRequest, SetNvmeKeyResponse,
+    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest,
+    SystemRequest, SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse,
+    UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest,
+    VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
     send_snapshot_request as wire,
 };
 use nook_config::Config;
@@ -727,6 +728,46 @@ impl nook_api::Nook for Service {
             format!("password of {name} {verb} by {who}"),
         ));
         Ok(Response::new(SetPasswordResponse {}))
+    }
+
+    async fn nvme_shares(
+        &self,
+        req: Request<NvmeSharesRequest>,
+    ) -> Result<Response<NvmeSharesResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let r = self.blocking(|h| h.nvme_shares()).await?;
+        let host = |(name, key_set)| NvmeHost { name, key_set };
+        let share = |s: nook_host::NvmeShareInfo| NvmeShare {
+            nqn: s.nqn,
+            volume: s.volume,
+            offered: s.offered,
+            hosts: s.hosts.into_iter().map(host).collect(),
+        };
+        Ok(Response::new(NvmeSharesResponse {
+            shares: r.shares.into_iter().map(share).collect(),
+            boot_id: r.boot_id,
+        }))
+    }
+
+    async fn set_nvme_key(
+        &self,
+        req: Request<SetNvmeKeyRequest>,
+    ) -> Result<Response<SetNvmeKeyResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let SetNvmeKeyRequest { host, key, .. } = req.into_inner();
+        let verb = if key.is_empty() { "removed" } else { "set" };
+        let (n, w) = (host.clone(), who.clone());
+        self.blocking(move |h| h.set_nvme_key(&n, &key, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Info,
+            "nvme.key",
+            &host,
+            format!("NVMe key of {host} {verb} by {who}"),
+        ));
+        Ok(Response::new(SetNvmeKeyResponse {}))
     }
 
     async fn workload_logs(

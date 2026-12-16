@@ -21,6 +21,7 @@
           "guides/storage",
           "guides/replication",
           "guides/sharing",
+          "guides/nvme",
           "guides/workloads",
           "guides/monitoring",
           "guides/updates",
