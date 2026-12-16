@@ -339,6 +339,10 @@ ip link set tarntest0 up
 ip -n tarntest-lan address add 10.99.0.2/24 dev eth0
 ip -n tarntest-lan link set eth0 up
 ip -n tarntest-lan route add 198.18.0.0/15 via 10.99.0.1
+ip address add fd00:99::1/64 dev tarntest0 nodad
+ip -n tarntest-lan address add fd00:99::2/64 dev eth0 nodad
+ip -n tarntest-lan route add fd54:6172:6e77::/64 via fd00:99::1
+echo 1 >/proc/sys/net/ipv6/conf/tarntest0/accept_ra
 lan() { ip netns exec tarntest-lan timeout 3 busybox "$@"; }
 mkdir "$work/www"
 echo "a page" >"$work/www/page"
@@ -353,7 +357,8 @@ d=$(image web 0 '
   get() { timeout 3 wget -qO- "http://$1/page"; }
   httpd -p 80 -h /www
   [ "$(get 10.99.0.2:9000)" = "a page" ] && touch /data/out
-  if get 10.99.0.1:9001 || get 198.18.255.254:9001; then touch /data/reached-the-host; fi
+  [ "$(get "[fd00:99::2]:9000")" = "a page" ] && touch /data/out6
+  if get 10.99.0.1:9001 || get 198.18.255.254:9001 || get "[fd00:99::1]:9001"; then touch /data/reached-the-host; fi
   nslookup example.com && touch /data/dns
   [ "$(get web)" = "from the container" ] && touch /data/own-name
   touch /data/done
@@ -366,6 +371,7 @@ deploy web ghcr.io/test/web:1 "$d" '{
 systemctl start tarn-workload@web.service || { logs web; fail "it did not start"; }
 wait_for "$work/pool/rw/done" web
 [ -e "$work/pool/rw/out" ] || { logs web; fail "it can't reach the LAN"; }
+[ -e "$work/pool/rw/out6" ] || { logs web; ip -6 route; fail "it can't reach the LAN over IPv6"; }
 [ -e "$work/pool/rw/dns" ] || { logs web; fail "it can't look names up"; }
 [ -e "$work/pool/rw/own-name" ] || { logs web; fail "it can't look its own name up"; }
 [ ! -e "$work/pool/rw/reached-the-host" ] || fail "it can reach the host's services"
@@ -373,6 +379,37 @@ wait_for "$work/pool/rw/done" web
 if lan wget -qO- http://198.18.0.8/page; then fail "it can be reached around its port"; fi
 [ "$(timeout 3 busybox wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] \
   || fail "its port doesn't answer the host"
+[ "$(lan wget -qO- "http://[fd00:99::1]:8080/page")" = "from the container" ] || fail "its port doesn't answer over IPv6"
+if lan wget -qO- "http://[fd54:6172:6e77::8]/page"; then fail "it can be reached around its port over IPv6"; fi
+[ "$(timeout 3 busybox wget -qO- "http://[fd00:99::1]:8080/page")" = "from the container" ] \
+  || fail "its port doesn't answer the host over IPv6"
+[ "$(cat /proc/sys/net/ipv6/conf/tarntest0/accept_ra)" = 2 ] || fail "the host stopped listening to routers"
+
+echo "--- a workload without IPv6"
+cp -r "$work/web.tree" "$work/four.tree"
+d=$(image four 0 '
+  get() { timeout 3 wget -qO- "http://$1/page"; }
+  httpd -p 80 -h /www
+  [ "$(get 10.99.0.2:9000)" = "a page" ] && touch /data/four-out
+  [ "$(get four)" = "from the container" ] && touch /data/four-name
+  if get "[fd00:99::2]:9000" || get "[fd00:99::1]:8080"; then touch /data/four-out6; fi
+  touch /data/four-done
+  while :; do sleep 1; done
+')
+deploy four ghcr.io/test/four:1 "$d" '{
+  "user": "media", "bind": [ { "dataset": "tarnwl/rw", "path": "/data", "access": "rw" } ], "ipv6": false,
+  "ports": [ { "host": 8081, "container": 80 } ], "capabilities": ["net_bind_service"]
+}' 9
+systemctl start tarn-workload@four.service || { logs four; fail "it did not start"; }
+wait_for "$work/pool/rw/four-done" four
+for what in out name; do
+  [ -e "$work/pool/rw/four-$what" ] || { logs four; fail "four-$what is missing"; }
+done
+[ ! -e "$work/pool/rw/four-out6" ] || fail "it has IPv6"
+[ "$(lan wget -qO- http://10.99.0.1:8081/page)" = "from the container" ] || fail "its port doesn't answer"
+if lan wget -qO- "http://[fd00:99::1]:8081/page"; then fail "its port answers over IPv6"; fi
+[ "$(lan wget -qO- "http://[fd00:99::1]:8080/page")" = "from the container" ] || fail "it turned IPv6 off for another"
+stop four
 
 echo "--- a workload on the host's network"
 make_tree "$work/direct.tree"
@@ -386,7 +423,8 @@ d=$(image direct 0 '
   [ "$(get 10.99.0.1:8080)" = "from the container" ] && touch /data/direct-port
   [ "$(get direct:8090)" = "on the host'"'"'s network" ] && touch /data/direct-name
   nslookup example.com && touch /data/direct-dns
-  if get 198.18.0.8; then touch /data/direct-around; fi
+  [ "$(get "[fd00:99::1]:8080")" = "from the container" ] && touch /data/direct-port6
+  if get 198.18.0.8 || get "[fd54:6172:6e77::8]"; then touch /data/direct-around; fi
   if httpd -p 81 -h /www; then touch /data/direct-low-port; fi
   if ip link set tarntest0 mtu 1400; then touch /data/direct-link; fi
   touch /data/direct-done
@@ -398,7 +436,7 @@ deploy direct ghcr.io/test/direct:1 "$d" '{
 systemctl start tarn-workload@direct.service || { logs direct; fail "it did not start"; }
 wait_for "$work/pool/rw/direct-done" direct
 check_processes direct 8
-for what in host port name dns; do
+for what in host port port6 name dns; do
   [ -e "$work/pool/rw/direct-$what" ] || { logs direct; fail "direct-$what is missing"; }
 done
 for what in around low-port link; do

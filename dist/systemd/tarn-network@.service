@@ -21,7 +21,8 @@ RestartSec=10
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
-IPAddressDeny=any
+# No IPAddressDeny: the kernel sends a network's IPv6 neighbour discovery from
+# a socket in the cgroup of whoever made the network, so it would be denied.
 # `ip` changes into the network namespace with a mount namespace of its own.
 RestrictNamespaces=net mnt
 RestrictRealtime=yes

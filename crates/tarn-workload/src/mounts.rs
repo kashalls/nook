@@ -321,7 +321,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             });
         }
     }
-    let hosts = network::hosts(workload.network, &workload.name, base)?;
+    let hosts = network::hosts(&workload, base)?;
     let mut files = vec![("hosts", hosts)];
     if workload.network == WorkloadNetwork::Host {
         files.push(("resolv.conf", network::HOST_RESOLVER.into()));
