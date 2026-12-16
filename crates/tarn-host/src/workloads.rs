@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tarn_config::NEXT;
 use tarn_zfs::{Runner, SystemRunner};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -264,6 +265,8 @@ impl Workloads for Systemd {
             .into();
         args.push("--output-fields=MESSAGE".into());
         args.extend(STEPS.map(|s| format!("--unit={}", unit(s, name))));
+        let next = format!("{name}{NEXT}");
+        args.extend(["fetch", "pack"].map(|s| format!("--unit={}", unit(s, &next))));
         match after {
             Some(c) => args.extend([format!("--after-cursor={c}"), format!("--lines=+{lines}")]),
             None => args.push(format!("--lines={lines}")),

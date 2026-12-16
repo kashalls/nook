@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use image::{Digest, ImageError, Reference};
 pub use validate::{ValidationError, valid_account_name, valid_label, validate};
 pub use workload::{
-    Account, Binding, Capability, Deployment, FileOwner, ID_BASE, PASSWORD_FILE, Password,
+    Account, Binding, Capability, Deployment, FileOwner, ID_BASE, NEXT, PASSWORD_FILE, Password,
     Passwords, Port, Protocol, SHARES_FILE, Share, WantedImage, Workload, WorkloadNetwork,
 };
 

@@ -518,6 +518,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                     not_after,
                 })
             };
+            if plan.steps.iter().any(|s| s.downloads_first()) {
+                println!("\nDownloading; what is being updated runs until its new image is ready.");
+            }
             let r = c
                 .apply(ApplyRequest {
                     config_yaml: yaml,

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tarn_config::{
-    Access, Deployment, Interface, Keep, LogDestination, Network, NfsExport, Passwords, Squash,
+    Access, Deployment, Interface, Keep, LogDestination, NEXT, Network, NfsExport, Passwords,
+    Squash,
 };
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
@@ -41,6 +42,9 @@ pub trait System: Send + Sync {
     fn set_nfs_exports(&self, to: &[NfsExport], file: &str) -> io::Result<()>;
     /// The workloads last applied.
     fn workloads(&self) -> io::Result<Vec<Deployment>>;
+    /// Get the image of `to` ready, if it can be had, without touching the
+    /// workload that runs. Deploying `to` then uses it.
+    fn stage_workload(&self, to: &Deployment) -> io::Result<()>;
     /// Start a workload, or restart it if it runs, without waiting for its
     /// image to download.
     fn deploy_workload(&self, to: &Deployment) -> io::Result<()>;
@@ -113,6 +117,23 @@ fn stop_steps(name: &str) -> io::Result<()> {
     let units =
         ["fetch", "pack", "mount", "network"].map(|step| format!("tarn-{step}@{name}.service"));
     systemctl(&["stop", &units[0], &units[1], &units[2], &units[3]])
+}
+
+/// Where the steps that get images keep them, under /var/lib.
+const IMAGES: [&str; 2] = ["tarn-fetch", "tarn-images"];
+
+/// Take something that isn't there as removed.
+fn removed(r: io::Result<()>) -> io::Result<()> {
+    match r {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn wanted_json(to: &Deployment) -> io::Result<String> {
+    serde_json::to_string_pretty(&to.wanted())
+        .map(|s| s + "\n")
+        .map_err(io::Error::other)
 }
 
 /// The unit settings that keep a workload under its memory limit.
@@ -207,6 +228,24 @@ impl LocalSystem {
 
     fn workload_dir(&self) -> PathBuf {
         self.root.join("etc/tarn/workloads")
+    }
+
+    /// Put the image `stage_workload` got in the place of the workload's own, if
+    /// it is the one `wanted`, and forget any other.
+    fn use_staged(&self, name: &str, wanted: &str) -> io::Result<()> {
+        let next = format!("{name}{NEXT}");
+        let file = self.workload_dir().join(format!("{next}.image.json"));
+        let ready = fs::read_to_string(&file).is_ok_and(|s| s == wanted);
+        for dir in IMAGES {
+            let dir = self.root.join("var/lib").join(dir);
+            if ready && dir.join(&next).exists() {
+                removed(fs::remove_dir_all(dir.join(name)))?;
+                fs::rename(dir.join(&next), dir.join(name))?;
+            } else {
+                removed(fs::remove_dir_all(dir.join(&next)))?;
+            }
+        }
+        removed(fs::remove_file(file))
     }
 
     /// Make a workload's unit keep it under `memory` bytes.
@@ -443,17 +482,42 @@ impl System for LocalSystem {
         Ok(out)
     }
 
+    fn stage_workload(&self, to: &Deployment) -> io::Result<()> {
+        let name = &to.workload.name;
+        let next = format!("{name}{NEXT}");
+        write_atomic(
+            &self.workload_dir().join(format!("{next}.image.json")),
+            &wanted_json(to)?,
+        )?;
+        // What both images have isn't downloaded again.
+        let fetched = self.root.join("var/lib").join(IMAGES[0]);
+        if let Ok(have) = fs::read_dir(fetched.join(name)) {
+            fs::create_dir_all(fetched.join(&next))?;
+            for file in have {
+                let file = file?;
+                let link = fetched.join(&next).join(file.file_name());
+                match fs::hard_link(file.path(), link) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        systemctl(&["start", &format!("tarn-pack@{next}.service")]).map_err(|_| {
+            io::Error::other(format!(
+                "couldn't get the new image ready; `tarnctl workload logs {name}` says why"
+            ))
+        })
+    }
+
     fn deploy_workload(&self, to: &Deployment) -> io::Result<()> {
         let name = &to.workload.name;
         let dir = self.workload_dir();
         fs::create_dir_all(&dir)?;
         // It starts again from the first step, with the new image and mounts.
         stop_steps(name)?;
-        let image = serde_json::to_string_pretty(&to.wanted()).map_err(io::Error::other)?;
-        write_atomic(
-            &dir.join(format!("{name}.image.json")),
-            &format!("{image}\n"),
-        )?;
+        let wanted = wanted_json(to)?;
+        self.use_staged(name, &wanted)?;
+        write_atomic(&dir.join(format!("{name}.image.json")), &wanted)?;
         let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
         // Its environment can hold passwords.
         write_mode(
@@ -494,23 +558,20 @@ impl System for LocalSystem {
     }
 
     fn remove_workload(&self, name: &str) -> io::Result<()> {
-        let found = |r: io::Result<()>| match r {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
         let unit = format!("tarn-workload@{name}.service");
         systemctl(&["disable", "--now", &unit])?;
         stop_steps(name)?;
-        for dir in ["tarn-fetch", "tarn-images"] {
-            found(fs::remove_dir_all(
+        self.use_staged(name, "")?;
+        for dir in IMAGES {
+            removed(fs::remove_dir_all(
                 self.root.join("var/lib").join(dir).join(name),
             ))?;
         }
         self.limit_workload(name, None)?;
         // Last, so that a removal that fails is planned again.
         let dir = self.workload_dir();
-        found(fs::remove_file(dir.join(format!("{name}.image.json"))))?;
-        found(fs::remove_file(dir.join(format!("{name}.json"))))
+        removed(fs::remove_file(dir.join(format!("{name}.image.json"))))?;
+        removed(fs::remove_file(dir.join(format!("{name}.json"))))
     }
 
     #[cfg(unix)]
@@ -560,6 +621,8 @@ struct FakeState {
     passwords: Passwords,
     /// Names of workloads that aren't running.
     stopped: BTreeSet<String>,
+    /// Digests of images that can't be downloaded.
+    missing: BTreeSet<String>,
     /// Directories whose owner changed, by path; any other is root's, 0755.
     owners: BTreeMap<String, (u32, u32, u32)>,
 }
@@ -572,6 +635,11 @@ impl FakeSystem {
                 ..FakeState::default()
             }),
         }
+    }
+
+    /// Have getting the image with `digest` fail.
+    pub fn miss_image(&self, digest: &str) {
+        self.lock().missing.insert(digest.into());
     }
 
     pub fn runs(&self, workload: &str) -> bool {
@@ -655,6 +723,13 @@ impl System for FakeSystem {
 
     fn set_passwords(&self, to: &Passwords) -> io::Result<()> {
         self.lock().passwords = to.clone();
+        Ok(())
+    }
+
+    fn stage_workload(&self, to: &Deployment) -> io::Result<()> {
+        if self.lock().missing.contains(&to.digest.to_string()) {
+            return Err(io::Error::other("no such image"));
+        }
         Ok(())
     }
 

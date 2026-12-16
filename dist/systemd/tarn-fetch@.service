@@ -13,6 +13,8 @@ StateDirectory=tarn-fetch/%i
 Restart=on-failure
 RestartMode=direct
 RestartSec=30
+# Getting the next image of a workload that runs fails at once.
+RestartPreventExitStatus=3
 
 # It reads what registries send, so it sees nothing of the host but this.
 TemporaryFileSystem=/:ro
