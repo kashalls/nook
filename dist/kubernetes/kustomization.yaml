@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nook-csi
+resources:
+  - namespace.yaml
+  - driver.yaml
+  - rbac.yaml
+  - controller.yaml
+  - node.yaml
+  - storageclasses.yaml
+images:
+  - name: ghcr.io/kashalls/nook-csi
+    newTag: 0.3.0-rc.4

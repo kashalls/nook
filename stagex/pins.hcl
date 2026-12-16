@@ -38,6 +38,7 @@ target "_stagex" {
     "stagex/core-zlib" = "docker-image://docker.io/stagex/core-zlib:sx2026.11.1@sha256:6b843e1875989a330d0b2051ddd1ab0178f01c9f476fb64727c8bd388eda9839"
     "stagex/pallet-clang-gnu-busybox" = "docker-image://docker.io/stagex/pallet-clang-gnu-busybox:sx2026.11.1@sha256:20f02219400b2b911fc687106c61090bf20879a5f74bf794c5589b7bd8acc2d2"
     "stagex/pallet-clang-meson-busybox" = "docker-image://docker.io/stagex/pallet-clang-meson-busybox:sx2026.11.1@sha256:75342651e717ef54f7d0e9ccc8fccdc0f9f1d0f74f55fc83e000033e62c98ca2"
+    "stagex/pallet-rust" = "docker-image://docker.io/stagex/pallet-rust:sx2026.11.1@sha256:ffaa0e80e1f45d2111dd4edaac64b49307fc946d8a165d5b3249904127cc69ad"
     "stagex/user-cpio" = "docker-image://docker.io/stagex/user-cpio:sx2026.11.1@sha256:9ef6c69c873778d78674df8c4fcc2a68ce75f79808b229f2fa90edc3296c54f0"
     "stagex/user-dosfstools" = "docker-image://docker.io/stagex/user-dosfstools:sx2026.11.1@sha256:e9aab909cb4fb6849968bb13dba7abca03a582b5b27a7e28748dd8d530f86a01"
     "stagex/user-e2fsprogs" = "docker-image://docker.io/stagex/user-e2fsprogs:sx2026.11.1@sha256:5caf7f26ffeb1aedc662416f49a3a6b593105cfd6510e63d4229a3c2a1c84575"

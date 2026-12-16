@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nook-csi-node
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: nook-csi-node }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: nook-csi-node }
+    spec:
+      serviceAccountName: nook-csi-node
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      nodeSelector: { kubernetes.io/os: linux, kubernetes.io/arch: amd64 }
+      tolerations:
+        - operator: Exists
+      # Connections that the kernel makes belong to the network of whoever asked
+      # for them, and have to outlast this pod.
+      hostNetwork: true
+      dnsPolicy: Default
+      containers:
+        - name: driver
+          image: ghcr.io/kashalls/nook-csi
+          args: [node]
+          env:
+            - name: NOOK_HOST
+              valueFrom: { configMapKeyRef: { name: nook-csi, key: host } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+          securityContext:
+            privileged: true
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - { name: socket, mountPath: /csi }
+            - { name: keys, mountPath: /etc/nook-csi/nvme, readOnly: true }
+            - { name: kubelet, mountPath: /var/lib/kubelet, mountPropagation: Bidirectional }
+            - { name: dev, mountPath: /dev }
+        - name: registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi.nook.kashalls.github.io/csi.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: socket, mountPath: /csi }
+            - { name: registration, mountPath: /registration }
+      volumes:
+        - name: socket
+          hostPath: { path: /var/lib/kubelet/plugins/csi.nook.kashalls.github.io, type: DirectoryOrCreate }
+        - name: registration
+          hostPath: { path: /var/lib/kubelet/plugins_registry, type: Directory }
+        - name: kubelet
+          hostPath: { path: /var/lib/kubelet, type: Directory }
+        - name: dev
+          hostPath: { path: /dev, type: Directory }
+        - name: keys
+          secret: { secretName: nook-csi-nvme, defaultMode: 0400, optional: true }

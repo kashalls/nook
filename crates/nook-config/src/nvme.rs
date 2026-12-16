@@ -113,6 +113,15 @@ pub fn nvme_name(host: &str, volume: &str) -> String {
     format!("{PREFIX}:{host}:{}", volume.replace('/', ":"))
 }
 
+/// The volume that a name from [`nvme_name`] is for, with `:` for every `/`.
+pub fn nvme_volume(nqn: &str) -> Option<&str> {
+    let (_host, volume) = nqn
+        .strip_prefix(PREFIX)?
+        .strip_prefix(':')?
+        .split_once(':')?;
+    Some(volume)
+}
+
 impl Config {
     /// What `shares.nvme` offers, by the names that this host gives it.
     pub fn nvme_targets(&self) -> Vec<NvmeTarget> {

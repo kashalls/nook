@@ -1,0 +1,112 @@
+name: csi
+
+on:
+  pull_request:
+    paths: [crates/nook-csi/**, crates/nook-host/src/provision.rs, dist/kubernetes/**, stagex/docker-bake.hcl, stagex/pins.hcl, stagex/workloads/csi/**,
+      tests/csi.sh, tests/install-host.sh, .github/actions/apt/**, .github/actions/rust/**, .github/workflows/csi.yaml]
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: csi-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: give volumes to Kubernetes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The manifests are for this version, and every StageX image is pinned
+        run: |
+          version=$(sed -nE 's/^version = "(.+)"$/\1/p' Cargo.toml)
+          grep -x "    newTag: $version" dist/kubernetes/kustomization.yaml
+          echo "CSI_TAGS=ghcr.io/kashalls/nook-csi:$version" >>"$GITHUB_ENV"
+          stagex/pin.sh
+          git diff --exit-code stagex/pins.hcl
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: csi-image
+          load: true
+      - run: docker run --rm "$CSI_TAGS" --version
+      - uses: $/.github/actions/rust
+        with:
+          cache: test
+          save: false
+      - uses: $/.github/actions/apt
+        with:
+          packages: nfs-kernel-server zfsutils-linux
+      - name: Run a host on this machine
+        run: |
+          sudo modprobe zfs
+          sudo modprobe dm-verity
+          modinfo nvmet-tcp nvme-tcp >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-nvmet
+          tests/install-host.sh "$(hostname -I | cut -d' ' -f1)"
+          sudo truncate -s 1G /var/tmp/nook-vdevs/d0
+          sudo zpool create nookci /var/tmp/nook-vdevs/d0
+          echo "GUID=$(sudo zpool get -H -o value guid nookci)" >>"$GITHUB_ENV"
+          sudo zpool export nookci
+      - name: Run Kubernetes on it
+        env:
+          K3S: https://github.com/k3s-io/k3s/releases/download/v1.37.3%2Bk3s1/k3s
+          K3S_SHA256: 08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/k3s" "$K3S"
+          echo "$K3S_SHA256  $RUNNER_TEMP/k3s" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/k3s"
+          tests/csi.sh "$CSI_TAGS" "$RUNNER_TEMP/k3s"
+
+  publish:
+    name: publish the driver's image
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/nook-csi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Name it after its version
+        run: echo "CSI_TAGS=$IMAGE:${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        id: bake
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: csi-image
+          push: true
+          provenance: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ fromJSON(steps.bake.outputs.metadata)['csi-image']['containerimage.digest'] }}
+          push-to-registry: true
+          create-storage-record: false

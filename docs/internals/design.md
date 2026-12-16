@@ -154,6 +154,8 @@ Kubernetes makes and destroys volumes all the time, which neither a config file 
 - Every change can be asked for again: what is already so is not an error.
 - Its volumes aren't in the config, so a plan neither shows them nor reports them as unmanaged. They are offered from a file of their own, `/etc/nook/nvme-provisioned.json`.
 
+The driver, `nook-csi`, has two parts. The controller has the certificate and asks for volumes. The nodes have no access to the API, only their NVMe key, and mount what the controller was given. They talk to the kernel directly, so the image has e2fsprogs and nothing else.
+
 ## Logs
 
 Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or `json_lines`, which suits collectors such as Vector and Fluent Bit. The shipper follows the journal from a position it saves every second, so a reboot or an unreachable endpoint loses nothing.
@@ -172,7 +174,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
 | Maintenance mode | Booting without importing pools, to look at a damaged one |
 | Web UI | A container that uses the API like any other client |
-| Kubernetes CSI driver | Datasets for NFS volumes and zvols for block ones, with a certificate that only reaches one parent dataset |
 
 ## Milestones
 
@@ -183,7 +184,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M2 | Scrubs, SMART, metrics, alerts, events, snapshot policies, the dashboard and log shipping | Done |
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
-| M5 | CSI driver, [NVMe/TCP](../guides/nvme.mdx), web UI | Volumes and NVMe/TCP are built |
+| M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), web UI | All but the web UI is built |
 
 ## Risks
 
