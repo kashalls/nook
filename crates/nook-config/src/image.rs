@@ -3,10 +3,12 @@
 mod digest;
 mod key;
 mod reference;
+mod signer;
 
 pub use digest::Digest;
 pub use key::PublicKey;
 pub use reference::Reference;
+pub use signer::{GithubWorkflow, SignedBy};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ImageError {

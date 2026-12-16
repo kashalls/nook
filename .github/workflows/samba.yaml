@@ -1,0 +1,102 @@
+name: samba
+
+on:
+  pull_request:
+    paths: [stagex/docker-bake.hcl, stagex/pins.hcl, stagex/packages/gnutls/**, stagex/packages/samba/**, stagex/workloads/samba/**,
+      crates/nook-workload/**, tests/install-workloads.sh, tests/samba.sh, tests/workloads.sh, .github/workflows/samba.yaml]
+  push:
+    branches: [main]
+    # Only what the published image is made from.
+    paths: [stagex/docker-bake.hcl, stagex/pins.hcl, stagex/packages/gnutls/**, stagex/packages/samba/**, stagex/workloads/samba/**,
+      .github/workflows/samba.yaml]
+
+concurrency:
+  group: samba-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and test the Samba image
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: samba-image
+          load: true
+          set: |
+            *.cache-from=type=gha,scope=samba
+            *.cache-to=type=gha,scope=samba,mode=max
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y smbclient
+      - run: docker image ls nook/samba
+      - run: sudo tests/samba.sh nook/samba
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p nook-workload --locked
+      - run: sudo tests/install-workloads.sh
+      - name: Run it as a workload
+        run: |
+          mkdir "$RUNNER_TEMP/samba"
+          docker save nook/samba | tar -x -C "$RUNNER_TEMP/samba"
+          sudo SAMBA_IMAGE="$RUNNER_TEMP/samba" tests/workloads.sh
+
+  # Signed as this workflow on this branch: hosts check that, not a key.
+  publish:
+    name: publish the Samba image
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/nook-samba
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Name it after its version
+        run: |
+          version=$(sed -n 's|^WORKDIR /src/samba-||p' stagex/packages/samba/Containerfile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "SAMBA_TAGS=$IMAGE:$version,$IMAGE:latest" >>"$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        id: bake
+        with:
+          source: .
+          files: |
+            stagex/docker-bake.hcl
+            stagex/pins.hcl
+          targets: samba-image
+          push: true
+          provenance: false
+          set: |
+            *.cache-from=type=gha,scope=samba
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ fromJSON(steps.bake.outputs.metadata)['samba-image']['containerimage.digest'] }}
+          push-to-registry: true
+          create-storage-record: false

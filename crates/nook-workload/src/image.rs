@@ -61,10 +61,10 @@ pub fn fetch(paths: &Paths) -> anyhow::Result<()> {
     let http = Https::new(&ca)?;
     let client = Client::new(&http, name, ARCHITECTURE);
     let signatures = match &wanted.signed_by {
-        Some(key) => {
+        Some(signer) => {
             let found = client.signatures(&wanted.digest)?;
             // Not worth downloading otherwise. The check that counts is `pack`'s.
-            check_signed(&found, &wanted.digest, key)?;
+            check_signed(&found, &wanted.digest, signer)?;
             found
         }
         None => Vec::new(),
@@ -83,9 +83,9 @@ pub fn pack(paths: &Paths) -> anyhow::Result<()> {
         return Ok(());
     }
     let name = wanted.image.parse()?;
-    if let Some(key) = &wanted.signed_by {
+    if let Some(signer) = &wanted.signed_by {
         let found: Vec<Signature> = read(&paths.fetched.join(SIGNATURES))?;
-        check_signed(&found, &wanted.digest, key)?;
+        check_signed(&found, &wanted.digest, signer)?;
     }
     let image = nook_oci::stored(&name, ARCHITECTURE, &wanted.digest, &paths.fetched)?;
     let layers: Vec<_> = image

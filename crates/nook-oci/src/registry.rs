@@ -11,7 +11,7 @@ use base64::prelude::BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::digest::Hashing;
-use crate::signature::{Format, Signature};
+use crate::signature::{PROVENANCE, SIGNED, Signature};
 use crate::{Digest, Error, Http, Reference, Response, Result};
 
 const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -23,7 +23,6 @@ const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 const SIMPLE_SIGNING: &str = "application/vnd.dev.cosign.simplesigning.v1+json";
 /// Says what a bundle is about, if the signer added it.
 const PREDICATE: &str = "dev.sigstore.bundle.predicateType";
-const SIGNED: &str = "https://sigstore.dev/cosign/sign/v1";
 
 /// More than this many signatures of one image aren't looked at.
 const MAX_SIGNATURES: usize = 32;
@@ -371,8 +370,7 @@ impl<'a> Client<'a> {
         for part in old.unwrap_or_default().layers.iter().take(MAX_SIGNATURES) {
             let signature = part.annotations.get("dev.cosignproject.cosign/signature");
             if let (SIMPLE_SIGNING, Some(signature)) = (&part.media_type[..], signature) {
-                out.push(Signature {
-                    format: Format::SimpleSigning,
+                out.push(Signature::SimpleSigning {
                     payload: BASE64_STANDARD.encode(self.signature_blob(&part.digest)?),
                     signature: signature.clone(),
                 });
@@ -389,13 +387,15 @@ impl<'a> Client<'a> {
             .iter()
             .filter(|p| {
                 p.artifact_type == BUNDLE
-                    && p.annotations.get(PREDICATE).is_none_or(|t| t == SIGNED)
+                    && p.annotations
+                        .get(PREDICATE)
+                        .is_none_or(|t| t == SIGNED || t == PROVENANCE)
             })
             .take(MAX_SIGNATURES)
         {
             let bundle = self.parts("manifests", &part.digest.to_string())?;
             for layer in bundle.unwrap_or_default().layers.iter().take(1) {
-                out.extend(Signature::from_bundle(&self.signature_blob(&layer.digest)?));
+                out.extend(Signature::from_bundle(self.signature_blob(&layer.digest)?));
             }
         }
         Ok(out)
@@ -663,7 +663,7 @@ mod tests {
             let found = r.client().signatures(&digest).unwrap();
             assert_eq!(found.len(), count);
             assert_eq!(
-                check_signed(&found, &digest, &signer.key()).is_ok(),
+                check_signed(&found, &digest, &signer.signed_by()).is_ok(),
                 count > 0
             );
         }

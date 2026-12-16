@@ -29,7 +29,7 @@ Set the dataset's [`owner`](/guides/storage#datasets) so that your users can wri
 
 ## SMB
 
-SMB runs as a [workload](/guides/workloads). Its image isn't published yet: build it from [`stagex/workloads/samba`](https://github.com/kashalls/nook/tree/main/stagex/workloads/samba) and push it to a registry the host can reach.
+SMB runs as a [workload](/guides/workloads), from an image that Nook's own repository [builds](https://github.com/kashalls/nook/tree/main/stagex/workloads/samba) and signs.
 
 <Steps>
   <Step title="Declare the users, the server and its shares">
@@ -41,7 +41,8 @@ SMB runs as a [workload](/guides/workloads). Its image isn't published yet: buil
         - { name: bob, uid: 2002, groups: [family] }
     workloads:
       - name: files
-        image: ghcr.io/example/samba:1
+        image: ghcr.io/kashalls/nook-samba:latest
+        signedBy: { github: kashalls/nook, workflow: samba.yaml }
         users: [alice, bob]
         capabilities: [net_bind_service, smb_passwords]
         bind:

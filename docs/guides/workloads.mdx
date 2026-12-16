@@ -73,7 +73,17 @@ It still can't change the network or open ports below 1024. It reaches other wor
 
 ## Signed images
 
-To run an image only if its publisher signed it, put their public key in `signedBy`, as `cosign generate-key-pair` writes it to `cosign.pub`:
+With `signedBy`, an image runs only if its publisher signed it.
+
+Many projects build their images on GitHub, which vouches for what its workflows built. Name the repository, and the workflow if only one of them should count:
+
+```yaml
+    signedBy: { github: home-operations/containers, workflow: app-builder.yaml }
+```
+
+This accepts GitHub's build attestations and signatures that `cosign` 3 or later made in a workflow, if the workflow ran on a branch or tag. Ones made for pull requests don't count. The publisher has to push them to the registry next to the image.
+
+For a publisher with a key, put the public key there, as `cosign generate-key-pair` writes it to `cosign.pub`:
 
 ```yaml
     signedBy: |
@@ -82,9 +92,9 @@ To run an image only if its publisher signed it, put their public key in `signed
       -----END PUBLIC KEY-----
 ```
 
-The signature must be by that key and for the exact digest in the plan, and the plan shows the key's fingerprint. Without one, nothing is downloaded: an update fails with the old version still running, and a new workload doesn't start.
+The signature must be for the exact digest in the plan, and the plan shows who has to have signed. Without one, nothing is downloaded: an update fails with the old version still running, and a new workload doesn't start.
 
-Keyless signatures, which name an identity instead of a key, aren't supported yet.
+GitHub's signatures are checked against [Sigstore](https://www.sigstore.dev)'s keys, which come with each Nook release. Nothing is asked of Sigstore when an image is checked. When Sigstore replaces its keys, a host needs a newer release before it accepts images signed with the new ones.
 
 ## Command
 

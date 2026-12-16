@@ -20,7 +20,7 @@ mod verity;
 
 pub use flatten::{GATEWAY, Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
-pub use nook_config::{Digest, ImageError, PublicKey, Reference};
+pub use nook_config::{Digest, ImageError, PublicKey, Reference, SignedBy};
 pub use pack::{Packed, pack};
 pub use registry::{Client, Config, Descriptor, Image, stored};
 pub use signature::{Signature, check_signed};
@@ -37,10 +37,10 @@ pub enum Error {
         want: String,
         got: String,
     },
-    #[error("{digest} has no signature by the key {key}; the registry has {found} for it")]
+    #[error("{digest} has no signature by {signer}; the registry has {found} for it")]
     Unsigned {
         digest: Digest,
-        key: Digest,
+        signer: String,
         found: usize,
     },
     #[error("{0}: {1}")]

@@ -178,7 +178,7 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 | --- | --- | --- |
 | `name` | required | Lowercase letters, digits and hyphens, at most 63 |
 | `image` | required | `REGISTRY/REPOSITORY` with a tag, a digest or both |
-| `signedBy` | | The public key that must have [signed the image](/guides/workloads#signed-images) with `cosign`, in PEM |
+| `signedBy` | | Who must have [signed the image](/guides/workloads#signed-images): a public key in PEM, or `github` with `OWNER/REPOSITORY` and, if only one counts, `workflow` with its file name |
 | `user` | | The user who owns its files. This or `users` is required with `bind`. |
 | `users` | `[]` | Users it may switch to. Not together with `user`. |
 | `command` | the image's | The program to run and its first arguments. The image's own arguments are then left out. |

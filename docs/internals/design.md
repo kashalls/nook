@@ -115,7 +115,7 @@ storage:
       target: { workload: zrepl-push }
 workloads:
   - name: samba
-    image: ghcr.io/nook-os/samba:latest
+    image: ghcr.io/kashalls/nook-samba:latest
     users: [media]
     capabilities: [net_bind_service, smb_passwords]
     bind:
@@ -161,7 +161,7 @@ containerd and Podman do more than Nook needs: building images, managing volumes
 
 ### Images
 
-1. **Fetch.** An unprivileged process with network access but no access to disks or ZFS downloads the image. Images are always run by digest: a tag in the config is resolved when planning, and the plan shows the digest it would run. A workload can name the public key its image must be signed with, by `cosign`. First-party images will be signed with Nook's.
+1. **Fetch.** An unprivileged process with network access but no access to disks or ZFS downloads the image. Images are always run by digest: a tag in the config is resolved when planning, and the plan shows the digest it would run. A workload can name who must have signed its image: a public key, or the workflows of a repository on GitHub, which sign through Sigstore. First-party images are signed the second way, so there is no key to hold.
 2. **Pack.** A second unprivileged process, with no network, checks the signature, so that the downloader isn't trusted with it, and every layer against its digest, and writes one read-only EROFS file plus its dm-verity hash tree. `mkfs.erofs` reads layers as tar files, so nothing downloaded is ever unpacked as root. The image's own `/dev`, `/proc` and `/sys` are replaced with empty directories.
 3. **Mount.** The host mounts that file through dm-verity, so the kernel checks every block it reads, and a damaged or changed image fails instead of running.
 
