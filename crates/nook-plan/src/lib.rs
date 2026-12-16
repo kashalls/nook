@@ -439,8 +439,8 @@ impl fmt::Display for Step {
                         write!(f, "; snapshot {ds} first")?;
                     }
                 }
-                if let Some(key) = &w.signed_by {
-                    write!(f, "; must be signed by the key {}", key.fingerprint())?;
+                if let Some(signer) = &w.signed_by {
+                    write!(f, "; must be signed by {signer}")?;
                 }
                 if !w.command.is_empty() {
                     write!(f, "; running {}", w.command[0])?;

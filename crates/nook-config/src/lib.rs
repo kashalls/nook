@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use image::{Digest, ImageError, PublicKey, Reference};
+pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, SignedBy};
 pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,
 };

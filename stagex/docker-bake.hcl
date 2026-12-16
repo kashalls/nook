@@ -23,6 +23,10 @@ variable "NOOK_IMAGE_CERT" {
   default = ""
 }
 
+variable "SAMBA_TAGS" {
+  default = "nook/samba"
+}
+
 group "default" {
   targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
 }
@@ -148,7 +152,7 @@ target "samba-image" {
     "nook/gnutls" = "target:gnutls"
     "nook/samba"  = "target:samba"
   }
-  tags = ["nook/samba"]
+  tags = split(",", SAMBA_TAGS)
 }
 
 target "binaries" {

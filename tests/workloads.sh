@@ -525,6 +525,17 @@ systemctl restart nook-workload@busybox.service
 [ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = "$downloads" ] || { logs busybox; fail "it was downloaded again"; }
 stop busybox
 
+echo "--- an image that GitHub attests"
+attested=ghcr.io/home-operations/busybox:1.38.0
+digest=sha256:ff88728f0d5fe50a9984f6cc04d7d1185590b628f29ef4e6a3ec8cae7169e0c8
+deploy attested.next "$attested" "$digest" '{ "signedBy": { "github": "home-operations/containers", "workflow": "app-builder.yaml" } }'
+systemctl start nook-pack@attested.next.service || { logs attested.next; fail "its attestation isn't accepted"; }
+[ "$(jq -r .wanted.digest /var/lib/nook-images/attested.next/image.json)" = "$digest" ] || fail "it's not packed"
+deploy other.next "$attested" "$digest" '{ "signedBy": { "github": "home-operations/other" } }'
+if systemctl start nook-pack@other.next.service; then fail "another repository's attestation is accepted"; fi
+logs other.next | grep 'has no signature by a workflow of home-operations/other on GitHub' \
+  || { logs other.next; fail "it failed for another reason"; }
+
 if [ -n "${SIGNED_IMAGE:-}" ]; then
   echo "--- signed images"
   signed_by=$(jq -n --rawfile key "$SIGNED_KEY" '{ signedBy: $key }')

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::props::parse_size;
 use crate::validate::{Errs, valid_dataset_name, valid_label};
-use crate::{Access, Config, Digest, Group, PublicKey, Reference};
+use crate::{Access, Config, Digest, Group, Reference, SignedBy};
 
 /// A container that runs for as long as the host does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,10 +15,10 @@ pub struct Workload {
     pub name: String,
     /// `REGISTRY/REPOSITORY` with a tag, a digest or both.
     pub image: String,
-    /// The key that must have signed the image with `cosign`, as in its
-    /// `cosign.pub`. An image without its signature doesn't run.
+    /// Who must have signed the image: a key, as in `cosign.pub`, or the
+    /// workflows of a repository on GitHub. An image without it doesn't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_by: Option<PublicKey>,
+    pub signed_by: Option<SignedBy>,
     /// The user in `identity.users` that owns the workload's files in its
     /// datasets. The container sees them as its own user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,7 +272,7 @@ pub struct WantedImage {
     pub image: String,
     pub digest: Digest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_by: Option<PublicKey>,
+    pub signed_by: Option<SignedBy>,
     pub mounts: Vec<String>,
 }
 
