@@ -152,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         store,
         hostname: None,
         events,
+        log_request: PathBuf::from("/run/nook-logship").join(nookd::logship::REQUEST),
     };
     let metrics_task = tokio::spawn(nookd::serve_metrics(
         metrics,

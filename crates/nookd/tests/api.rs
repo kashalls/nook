@@ -6,9 +6,9 @@ use nook_api::pki::approval::{self, Verifier};
 use nook_api::pki::{self, Bundle};
 use nook_api::v1alpha1::{
     ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
-    LocateRequest, PlanRequest, PlanRollbackRequest, PoolsRequest, RollBackRequest,
-    SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest, VersionRequest,
-    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
+    LocateRequest, LogCertificateRequestRequest, PlanRequest, PlanRollbackRequest, PoolsRequest,
+    RollBackRequest, SetPasswordRequest, SnapshotsRequest, SystemRequest, User, UsersRequest,
+    VersionRequest, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
 };
 use nook_disks::fake::FakeInventory;
 use nook_host::{Host, Local};
@@ -27,7 +27,7 @@ struct Server {
     zfs: Arc<FakeZfs>,
     local: Arc<Local>,
     _stop: oneshot::Sender<()>,
-    _state: tempfile::TempDir,
+    state: tempfile::TempDir,
 }
 
 fn inventory() -> Arc<FakeInventory> {
@@ -101,6 +101,7 @@ async fn start() -> Server {
         store: Arc::new(Store::open(state.path()).unwrap()),
         hostname: Some("test-host".into()),
         events,
+        log_request: state.path().join("client.csr"),
     };
     let tls = nook_api::server_tls(
         pki.server.cert.as_bytes(),
@@ -121,7 +122,7 @@ async fn start() -> Server {
         zfs,
         local,
         _stop: tx,
-        _state: state,
+        state,
     }
 }
 
@@ -911,4 +912,18 @@ async fn a_workloads_update_is_undone_only_with_approval() {
         .into_inner()
         .workloads;
     assert_eq!(w[0].image, "ghcr.io/a/b:1");
+}
+
+#[tokio::test]
+async fn the_log_certificate_request_is_what_nook_logship_left() {
+    let s = start().await;
+    let mut c = client(&s).await;
+    let mut ask = async || {
+        c.log_certificate_request(LogCertificateRequestRequest {})
+            .await
+            .map(|r| r.into_inner().pem)
+    };
+    assert_eq!(ask().await.unwrap_err().code(), Code::Unavailable);
+    std::fs::write(s.state.path().join("client.csr"), "a request").unwrap();
+    assert_eq!(ask().await.unwrap(), "a request");
 }

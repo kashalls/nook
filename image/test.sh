@@ -49,7 +49,8 @@ if [ -n "${NOOK_SCREENSHOT:-}" ]; then
 fi
 
 # Ship the journal over TLS to a receiver on the runner, which the VM reaches
-# as QEMU's host address, 10.0.2.2.
+# as QEMU's host address, 10.0.2.2, and which wants a certificate from its CA.
+c log-request >"$work/host.csr"
 (
     cd "$work"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
@@ -60,12 +61,16 @@ fi
     printf 'subjectAltName=IP:10.0.2.2\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' >syslog.ext
     openssl x509 -req -in syslog.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
         -extfile syslog.ext -out syslog.pem 2>/dev/null
+    openssl x509 -req -in host.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
+        -copy_extensions copy -out host.pem
 )
-python3 ./syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/syslog.out" 6514 &
+python3 ./syslog-receiver.py serve "$work/syslog.pem" "$work/syslog.key" "$work/ca.pem" "$work/syslog.out" 6514 &
 {
     sed -n '1,/^  hostname:/p' "$work/nook.yaml"
     printf '  logging:\n    destinations:\n      - endpoint: "tls://10.0.2.2:6514"\n        format: rfc5424\n        ca: |\n'
     sed 's/^/          /' "$work/ca.pem"
+    printf '        cert: |\n'
+    sed 's/^/          /' "$work/host.pem"
     sed '1,/^  hostname:/d' "$work/nook.yaml"
 } >"$work/logging.yaml"
 mv "$work/logging.yaml" "$work/nook.yaml"

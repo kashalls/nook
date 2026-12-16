@@ -114,6 +114,10 @@ pub struct LogDestination {
     /// PEM certificates of the CAs a `tls` server's certificate must chain to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+    /// The host's own certificate for a `tls` server that asks for one, in PEM,
+    /// and any between it and its CA. The host keeps the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

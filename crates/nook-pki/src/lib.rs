@@ -6,8 +6,8 @@
 use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, PKCS_ML_DSA_65, PublicKeyData, SignatureAlgorithm,
-    SigningKey,
+    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65, PublicKeyData,
+    SignatureAlgorithm, SigningKey,
 };
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject;
@@ -197,6 +197,23 @@ pub fn issue_client(ca_key_pem: &str, name: &str, role: Role, days: u32) -> Resu
     )
 }
 
+/// A request for another CA to sign a certificate for `host`, and its key: the
+/// one in `key_pem`, or a new one. It's ECDSA P-256, since what such a
+/// certificate is shown to isn't Nook's and rarely knows ML-DSA.
+pub fn request(host: &str, key_pem: Option<&str>) -> Result<(String, String), Error> {
+    let key = match key_pem {
+        Some(pem) => KeyPair::from_pem(pem)?,
+        None => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?,
+    };
+    let mut p = CertificateParams::new([host.to_string()])?;
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, host);
+    p.distinguished_name = dn;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    Ok((p.serialize_request(&key)?.pem()?, key.serialize_pem()))
+}
+
 /// A new CA plus one server and one admin client certificate.
 pub fn generate(
     server_names: &[String],
@@ -270,6 +287,28 @@ pub fn check_server(ca_pem: &str, cert_pem: &str, key_pem: &str) -> Result<Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_names_the_host_and_keeps_its_key() {
+        use x509_parser::certification_request::X509CertificationRequest;
+        use x509_parser::prelude::FromDer;
+
+        let (first, key) = request("nas", None).unwrap();
+        let (again, same) = request("nas2", Some(&key)).unwrap();
+        assert_eq!(key, same);
+        let subject = |pem: &str| {
+            let der =
+                rustls_pki_types::CertificateSigningRequestDer::from_pem_slice(pem.as_bytes())
+                    .unwrap();
+            let (_, r) = X509CertificationRequest::from_der(&der).unwrap();
+            let info = r.certification_request_info;
+            let point = info.subject_pki.subject_public_key.data.to_vec();
+            (info.subject.to_string(), point)
+        };
+        let ((a, point), (b, point2)) = (subject(&first), subject(&again));
+        assert_eq!((&a[..], &b[..]), ("CN=nas", "CN=nas2"));
+        assert_eq!(point, point2);
+    }
 
     #[test]
     fn generates_pem_bundle() {

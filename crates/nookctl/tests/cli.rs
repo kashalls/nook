@@ -116,6 +116,7 @@ async fn setup() -> Env {
         store: Arc::new(Store::open(&state).unwrap()),
         hostname: Some("cli-test".into()),
         events: Arc::new(nookd::events::Hub::new()),
+        log_request: "/nonexistent".into(),
     };
     let tls = nook_api::server_tls(
         &read(&pki.join("server.pem")),

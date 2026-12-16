@@ -1,6 +1,7 @@
 """A TLS syslog receiver for the image test.
 
-serve CERT KEY OUT PORT: append everything received on 127.0.0.1:PORT to OUT.
+serve CERT KEY CA OUT PORT: append everything that clients with a certificate
+from CA send to 127.0.0.1:PORT to OUT.
 check OUT: exit 1 unless OUT is whole RFC 5424 messages, framed by octet
 counting, and print how many there are.
 """
@@ -10,9 +11,11 @@ import sys
 import threading
 
 
-def serve(cert, key, out, port):
+def serve(cert, key, ca, out, port):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
+    ctx.load_verify_locations(ca)
+    ctx.verify_mode = ssl.CERT_REQUIRED
     srv = socket.create_server(("127.0.0.1", int(port)))
 
     def take(conn):

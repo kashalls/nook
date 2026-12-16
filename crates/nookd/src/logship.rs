@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use nook_config::{LogDestination, LogFormat};
 use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, ServerName};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use serde_json::{Map, Value, json};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -18,6 +18,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the position in the journal is saved. A crash can resend up to
 /// this much.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// The file with the request to sign a certificate, in the runtime directory.
+pub const REQUEST: &str = "client.csr";
 
 /// One journal entry.
 pub struct Entry<'a>(&'a Map<String, Value>);
@@ -193,8 +196,41 @@ pub fn ship(
     result
 }
 
-/// A connection to `d`, with TLS if its endpoint asks for it.
-pub fn connect(d: &LogDestination) -> io::Result<Box<dyn Write + Send>> {
+/// The PEM key in `state`, made the first time, and the request to sign a
+/// certificate for it in `run`, where nookd reads it.
+#[cfg(unix)]
+pub fn own_key(state: &Path, run: &Path, host: &str) -> io::Result<String> {
+    use std::fs;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let file = state.join("key.pem");
+    let old = match fs::read_to_string(&file) {
+        Ok(pem) => Some(pem),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let (request, key) = nook_api::pki::request(host, old.as_deref()).map_err(io::Error::other)?;
+    if old.is_none() {
+        let tmp = state.join("key.pem.new");
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(key.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, &file)?;
+    }
+    let file = run.join(REQUEST);
+    fs::write(&file, request)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644))?;
+    Ok(key)
+}
+
+/// A connection to `d`, with TLS if its endpoint asks for it. `key` is the one
+/// its certificate is for.
+pub fn connect(d: &LogDestination, key: &str) -> io::Result<Box<dyn Write + Send>> {
     let invalid = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
     let (tls, host, port) = d.parts().map_err(invalid)?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
@@ -226,8 +262,19 @@ pub fn connect(d: &LogDestination) -> io::Result<Box<dyn Write + Send>> {
     ))
     .with_safe_default_protocol_versions()
     .map_err(io::Error::other)?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    .with_root_certificates(roots);
+    let cfg = match &d.cert {
+        None => cfg.with_no_client_auth(),
+        Some(pem) => {
+            let chain = CertificateDer::pem_slice_iter(pem.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| invalid(format!("cert: {e}")))?;
+            let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
+                .map_err(|e| invalid(format!("key: {e}")))?;
+            cfg.with_client_auth_cert(chain, key)
+                .map_err(|e| invalid(format!("cert isn't one for this host's key: {e}")))?
+        }
+    };
     let name = ServerName::try_from(host.to_string()).map_err(|e| invalid(e.to_string()))?;
     let conn = rustls::ClientConnection::new(Arc::new(cfg), name).map_err(io::Error::other)?;
     let mut s = rustls::StreamOwned::new(conn, tcp);
@@ -317,5 +364,94 @@ not json
             cursor_file(Path::new("/s"), "tls://siem.lan:6514"),
             Path::new("/s/tls___siem_lan_6514.cursor")
         );
+    }
+
+    /// A CA and what it signed: for a server named `localhost`, and for the key
+    /// in `key`.
+    #[cfg(unix)]
+    fn certificates(key: &str) -> (String, String, (String, String)) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+
+        let ca_key = KeyPair::generate().unwrap();
+        let mut p = CertificateParams::default();
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = p.self_signed(&ca_key).unwrap().pem();
+        let issuer = Issuer::new(p, ca_key);
+        let sign = |name: &str, key: &KeyPair| {
+            let p = CertificateParams::new([name.to_string()]).unwrap();
+            p.signed_by(key, &issuer).unwrap().pem()
+        };
+        let server = KeyPair::generate().unwrap();
+        (
+            ca,
+            sign("nas", &KeyPair::from_pem(key).unwrap()),
+            (sign("localhost", &server), server.serialize_pem()),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_asks_gets_the_hosts_certificate() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = own_key(dir.path(), dir.path(), "nas").unwrap();
+        assert_eq!(own_key(dir.path(), dir.path(), "nas").unwrap(), key);
+        let (ca, cert, (server, server_key)) = certificates(&key);
+
+        let der = |pem: &str| CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(der(&ca)).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let clients = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .unwrap();
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_client_cert_verifier(clients)
+                .with_single_cert(
+                    vec![der(&server)],
+                    PrivateKeyDer::from_pem_slice(server_key.as_bytes()).unwrap(),
+                )
+                .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let d = LogDestination {
+            endpoint: format!("tls://localhost:{}", listener.local_addr().unwrap().port()),
+            format: LogFormat::JsonLines,
+            ca: Some(ca),
+            cert: Some(cert.clone()),
+        };
+        // What arrives over one connection, and the certificate it came with.
+        let serve = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(cfg).unwrap();
+            let mut s = rustls::StreamOwned::new(conn, tcp);
+            let mut got = [0; 5];
+            s.read_exact(&mut got).unwrap();
+            (
+                got,
+                s.conn.peer_certificates().unwrap()[0].clone().into_owned(),
+            )
+        });
+        let mut out = connect(&d, &key).unwrap();
+        out.write_all(b"hello").unwrap();
+        out.flush().unwrap();
+        assert_eq!(serve.join().unwrap(), (*b"hello", der(&cert)));
+
+        let other = nook_api::pki::request("nas", None).unwrap().1;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let d = LogDestination {
+            endpoint: format!("tls://localhost:{port}"),
+            ..d
+        };
+        let e = connect(&d, &other).err().unwrap().to_string();
+        assert!(e.contains("isn't one for this host's key"), "{e}");
     }
 }

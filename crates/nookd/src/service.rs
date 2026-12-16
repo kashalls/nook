@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,12 +8,13 @@ use nook_api::pki::approval::Approval;
 use nook_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, DisksRequest,
     DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
-    LocateResponse, LogLine, PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest,
-    PoolsResponse, RebootRequest, RebootResponse, RollBackRequest, RollBackResponse,
-    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotsRequest, SystemRequest,
-    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
-    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    LocateResponse, LogCertificateRequestRequest, LogCertificateRequestResponse, LogLine,
+    PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest, PoolsResponse, RebootRequest,
+    RebootResponse, RollBackRequest, RollBackResponse, SetPasswordRequest, SetPasswordResponse,
+    Severity, Snapshot, SnapshotsRequest, SystemRequest, SystemResponse, UpdatesRequest,
+    UpdatesResponse, UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse,
+    VersionRequest, VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
+    WorkloadsResponse,
 };
 use nook_config::Config;
 use nook_host::workloads::MAX_LINES;
@@ -64,6 +66,8 @@ pub struct Service {
     /// the config can change.
     pub hostname: Option<String>,
     pub events: Arc<Hub>,
+    /// Where nook-logship puts the request to sign its certificate.
+    pub log_request: PathBuf,
 }
 
 /// Who made a request: a short fingerprint of the client certificate.
@@ -495,6 +499,20 @@ impl nook_api::Nook for Service {
             format!("workload {name} put back to before its last update by {who}"),
         ));
         Ok(Response::new(RollBackResponse {}))
+    }
+
+    async fn log_certificate_request(
+        &self,
+        req: Request<LogCertificateRequestRequest>,
+    ) -> Result<Response<LogCertificateRequestResponse>, Status> {
+        allow(&req, Role::Read)?;
+        match tokio::fs::read_to_string(&self.log_request).await {
+            Ok(pem) => Ok(Response::new(LogCertificateRequestResponse { pem })),
+            Err(e) => Err(Status::unavailable(format!(
+                "read {}: {e}; is nook-logship running?",
+                self.log_request.display()
+            ))),
+        }
     }
 
     async fn users(&self, req: Request<UsersRequest>) -> Result<Response<UsersResponse>, Status> {

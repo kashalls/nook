@@ -16,8 +16,9 @@ use clap::{Args, Parser, Subcommand};
 use context::{Context, NookConfig, Overrides};
 use nook_api::pki::approval;
 use nook_api::v1alpha1::{
-    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest, PlanRequest,
-    PoolsRequest, SnapshotsRequest, VersionRequest, WorkloadAction,
+    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest,
+    LogCertificateRequestRequest, PlanRequest, PoolsRequest, SnapshotsRequest, VersionRequest,
+    WorkloadAction,
 };
 use nook_api::{NookClient, pki};
 use nook_config::Config;
@@ -131,6 +132,9 @@ enum Cmd {
     /// Set the passwords users log in to file shares with.
     #[command(subcommand)]
     User(UserCmd),
+    /// Print the request to sign the host's certificate for log servers that ask
+    /// for one. The key stays on the host.
+    LogRequest,
     /// Applied configuration.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -512,6 +516,11 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             upgrade::reboot(&cli.conn, &ctx).await?;
         }
         Cmd::Users => user::list(&cli.conn).await?,
+        Cmd::LogRequest => {
+            let mut c = client(&cli.conn).await?;
+            let r = c.log_certificate_request(LogCertificateRequestRequest {});
+            print!("{}", r.await.map_err(status)?.into_inner().pem);
+        }
         Cmd::User(UserCmd::Password { name, remove }) => {
             user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;
         }

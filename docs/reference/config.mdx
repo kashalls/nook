@@ -98,6 +98,7 @@ Hostname and network changes take effect without a reboot.
 | `endpoint` | required | `tls://host:port` or `tcp://host:port` |
 | `format` | required | `rfc5424` or `json_lines` |
 | `ca` | | PEM certificate of the CA that signed the server's. Required for `tls://`, and not allowed for `tcp://`. |
+| `cert` | | PEM certificate for the host itself, if the server asks for one, from [`nookctl log-request`](/guides/monitoring#log-shipping). Only for `tls://`. |
 
 ## identity
 

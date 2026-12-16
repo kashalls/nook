@@ -79,7 +79,15 @@ Destinations get system logs, kernel messages, audit records, events and workloa
 
 - **Catching up.** Each destination keeps its own position, so one that was down gets what it missed. A new one gets everything since boot.
 - **Duplicates.** The position is saved every second, so after a crash the last second can be sent twice.
-- **TLS.** The server's certificate is checked against `ca`. Client certificates aren't supported yet.
+- **TLS.** The server's certificate is checked against `ca`. For a server that asks for the host's certificate, see below.
 - **UDP** isn't supported: it drops messages silently and can't be encrypted.
+
+If the log server only accepts clients with a certificate, the host needs one from that server's CA. The host makes its own key, which never leaves it, and a request for the CA to sign:
+
+```sh
+nookctl log-request > nas.csr
+```
+
+Put the certificate the CA gives you, which isn't secret, in the destination's `cert`. The key survives updates and reboots, so renewing means signing the same request again. A reinstalled host has a new key.
 
 For a quick look, listen on your workstation with `nc -lk 5170` and use `tcp://<workstation>:5170` with `json_lines`.

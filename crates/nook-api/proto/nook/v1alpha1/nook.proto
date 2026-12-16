@@ -51,6 +51,15 @@ service Nook {
   rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
   // A workload's output, and what its image's download and packing said.
   rpc WorkloadLogs(WorkloadLogsRequest) returns (stream LogLine);
+  // The request to sign a certificate for the key the host ships logs with.
+  rpc LogCertificateRequest(LogCertificateRequestRequest) returns (LogCertificateRequestResponse);
+}
+
+message LogCertificateRequestRequest {}
+
+message LogCertificateRequestResponse {
+  // PKCS #10, in PEM.
+  string pem = 1;
 }
 
 message UsersRequest {}
