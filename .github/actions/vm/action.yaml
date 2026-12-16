@@ -1,0 +1,15 @@
+name: Prepare for VMs
+description: Install what the image's tests need, and let the runner use KVM.
+runs:
+  using: composite
+  steps:
+    - uses: $/.github/actions/apt
+      with:
+        packages: qemu-system-x86 ovmf swtpm socat nfs-common fdisk jq mtools zfsutils-linux python3-virt-firmware
+    - shell: bash
+      run: |
+        sudo modprobe zfs
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+          sudo tee /etc/udev/rules.d/99-kvm.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm

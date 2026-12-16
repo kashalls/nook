@@ -3,7 +3,7 @@
 # a file. Needs root, systemd, ZFS, crun, busybox-static, erofs-utils,
 # cryptsetup-bin, iproute2, nftables, jq, setpriv, and the units, users and binary
 # installed as on a host. With SAMBA_IMAGE, what `docker save` wrote of the Samba
-# image, unpacked, it runs that too, and needs smbclient and openssl.
+# image, unpacked, it runs only that, and needs smbclient and openssl.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 
@@ -54,7 +54,8 @@ image() {
   mkdir -p "$dir"
   tar -C "$work/$name.tree" -cf "$dir/layer" .
   layer=$(digest "$dir/layer")
-  jq -n --arg user "$user" --arg script "$script" --arg layer "sha256:$layer" '{
+  # A container's first process only heeds the signal to stop if it handles it.
+  jq -n --arg user "$user" --arg script "trap 'exit 0' TERM; $script" --arg layer "sha256:$layer" '{
     architecture: "amd64", os: "linux", rootfs: { type: "layers", diff_ids: [$layer] },
     config: { User: $user, Cmd: ["sh", "-euc", $script], Env: ["PATH=/bin", "FROM=image"] }
   }' >"$dir/config"
@@ -151,6 +152,91 @@ printf '[Service]\nExecStart=\nExecStart=/usr/bin/true\n' >/etc/systemd/system/n
 systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/nook-{fetch,pack,mount,network,workload}@.service
 
+# For workloads that act as several users.
+cat >"$work/accounts.json" <<'JSON'
+{ "accounts": [
+  { "name": "alice", "uid": 3001, "groups": [ { "name": "staff", "gid": 3100 }, { "name": "team", "gid": 3200 } ] },
+  { "name": "bob", "uid": 3002, "groups": [ { "name": "staff", "gid": 3100 } ] }
+] }
+JSON
+
+# A machine on the host's LAN.
+ip netns add nooktest-lan
+ip link add nooktest0 type veth peer name eth0 netns nooktest-lan
+ip address add 10.99.0.1/24 dev nooktest0
+ip link set nooktest0 up
+ip -n nooktest-lan address add 10.99.0.2/24 dev eth0
+ip -n nooktest-lan link set eth0 up
+ip -n nooktest-lan route add 198.18.0.0/15 via 10.99.0.1
+ip address add fd00:99::1/64 dev nooktest0 nodad
+ip -n nooktest-lan address add fd00:99::2/64 dev eth0 nodad
+ip -n nooktest-lan route add fd4e:6f6f:6b77::/64 via fd00:99::1
+
+if [ -n "${SAMBA_IMAGE:-}" ]; then
+  echo "--- an SMB server"
+  mkdir -p /var/lib/nook-fetch/samba
+  cp "$SAMBA_IMAGE"/blobs/sha256/* /var/lib/nook-fetch/samba/
+  chown -R nook-fetch: /var/lib/nook-fetch/samba
+  zfs create nookwl/smb
+  zfs create nookwl/private
+  zfs create nookwl/archive
+  echo old >"$work/pool/archive/old"
+  chown 3001:3100 "$work"/pool/{smb,private,archive}
+  chmod 2770 "$work/pool/smb"
+  chmod 700 "$work/pool/private"
+  nt_hash() { printf %s "$1" | iconv -t UTF-16LE | openssl dgst -provider legacy -provider default -md4 -r | cut -d' ' -f1; }
+  smb_passwords() {
+    jq -n --arg alice "$(nt_hash "$1")" --arg bob "$(nt_hash "$2")" \
+      '{ alice: { ntHash: $alice, setAt: 1700000000 }, bob: { ntHash: $bob, setAt: 1700000000 } }' >"$work/passwords"
+    install -m 600 "$work/passwords" /etc/nook/passwords.json
+  }
+  smb() { ip netns exec nooktest-lan timeout 10 smbclient -U "$1" "//10.99.0.1/$2" -c "$3" 2>&1; }
+  smb_passwords 'alices password' 'bobs password'
+  deploy samba ghcr.io/test/samba:1 "$(jq -r '.manifests[0].digest' "$SAMBA_IMAGE/index.json")" '{
+    "users": ["alice", "bob"], "capabilities": ["net_bind_service", "smb_passwords"],
+    "bind": [
+      { "dataset": "nookwl/smb", "path": "/shares/team", "access": "rw" },
+      { "dataset": "nookwl/private", "path": "/shares/private", "access": "rw" },
+      { "dataset": "nookwl/archive", "path": "/shares/archive" }
+    ],
+    "shares": [
+      { "name": "Team files", "path": "/shares/team" },
+      { "name": "Private", "path": "/shares/private" },
+      { "name": "Archive", "path": "/shares/archive" }
+    ],
+    "ports": [ { "host": 445, "container": 445 } ]
+  }' 8
+  jq -s '.[0] + .[1] | del(.owner)' "$etc/samba.json" "$work/accounts.json" >"$work/samba.json"
+  cp "$work/samba.json" "$etc/samba.json"
+  systemctl start nook-workload@samba.service || { logs samba; fail "it did not start"; }
+  for _ in $(seq 30); do
+    if smb 'alice%alices password' 'Team files' ls >/dev/null; then break; fi
+    sleep 1
+  done
+  head -c 5M /dev/urandom >"$work/sent"
+  smb 'alice%alices password' 'Team files' "mkdir album; put $work/sent album/photo" ||
+    { logs samba; fail "alice can't write"; }
+  smb 'bob%bobs password' 'Team files' "get album/photo $work/received; put $work/sent album/bobs" ||
+    { logs samba; fail "bob can't write in alice's folder"; }
+  cmp "$work/sent" "$work/received"
+  owners=$(stat -c '%u:%g %a' "$work"/pool/smb/{album,album/photo,album/bobs} | tr '\n' ' ')
+  [ "$owners" = "3001:3100 2770 3001:3100 660 3002:3100 660 " ] || fail "the files have the wrong owners: $owners"
+  smb 'alice%alices password' Private "put $work/sent diary" || { logs samba; fail "alice can't write in Private"; }
+  if smb 'bob%bobs password' Private "get diary $work/received"; then fail "bob can read alice's files"; fi
+  smb 'alice%alices password' Archive "get old $work/received" || { logs samba; fail "alice can't read in Archive"; }
+  if smb 'alice%alices password' Archive "put $work/sent no"; then fail "a read-only share can be written"; fi
+  if smb 'alice%wrong' 'Team files' ls; then fail "a wrong password works"; fi
+  check_processes samba 8
+  smb_passwords 'a new password' 'bobs password'
+  systemctl reload nook-mount@samba.service
+  smb 'alice%a new password' 'Team files' ls || { logs samba; fail "the new password doesn't work"; }
+  if smb 'alice%alices password' 'Team files' ls; then fail "the old password still works"; fi
+  logs samba | tail -30
+  stop samba
+  echo "Samba passed"
+  exit
+fi
+
 echo "--- an ordinary workload"
 make_tree "$work/app.tree"
 d=$(image app app '
@@ -198,7 +284,7 @@ stop app
 echo "--- a command of the config's"
 cp -p "$etc/app.json" "$work/app.json"
 deploy app ghcr.io/test/app:1 "$d" '{
-  "user": "media", "command": ["sh", "-c"], "args": ["echo $0 >/data/command; while :; do sleep 1; done", "two words"],
+  "user": "media", "command": ["sh", "-c"], "args": ["trap exit TERM; echo $0 >/data/command; while :; do sleep 1; done", "two words"],
   "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" }, { "dataset": "nookwl/ro", "path": "/media" } ]
 }'
 systemctl start nook-workload@app.service
@@ -305,10 +391,7 @@ deploy users ghcr.io/test/users:1 "$d" '{
   "shares": [ { "name": "Team files", "path": "/team" } ],
   "bind": [ { "dataset": "nookwl/shared", "path": "/shared", "access": "rw" }, { "dataset": "nookwl/team", "path": "/team", "access": "rw" }, { "dataset": "nookwl/foreign", "path": "/foreign", "access": "rw" } ]
 }'
-jq 'del(.owner) | .accounts = [
-  { name: "alice", uid: 3001, groups: [ { name: "staff", gid: 3100 }, { name: "team", gid: 3200 } ] },
-  { name: "bob", uid: 3002, groups: [ { name: "staff", gid: 3100 } ] }
-]' "$etc/users.json" >"$work/users.json"
+jq -s '.[0] + .[1] | del(.owner)' "$etc/users.json" "$work/accounts.json" >"$work/users.json"
 cp "$work/users.json" "$etc/users.json"
 password() {
   jq -n --arg name "$1" --arg hash "$2" '{ ($name): { ntHash: ($hash * 16), setAt: 1700000000 }, carol: { ntHash: "cc", setAt: 1 } }' >"$work/passwords"
@@ -331,17 +414,7 @@ wait_for "$work/pool/shared/reloaded" users
 stop users
 
 echo "--- what the network lets through"
-# A machine on the host's LAN, with a service of its own.
-ip netns add nooktest-lan
-ip link add nooktest0 type veth peer name eth0 netns nooktest-lan
-ip address add 10.99.0.1/24 dev nooktest0
-ip link set nooktest0 up
-ip -n nooktest-lan address add 10.99.0.2/24 dev eth0
-ip -n nooktest-lan link set eth0 up
-ip -n nooktest-lan route add 198.18.0.0/15 via 10.99.0.1
-ip address add fd00:99::1/64 dev nooktest0 nodad
-ip -n nooktest-lan address add fd00:99::2/64 dev eth0 nodad
-ip -n nooktest-lan route add fd4e:6f6f:6b77::/64 via fd00:99::1
+# A service of its own on the LAN.
 echo 1 >/proc/sys/net/ipv6/conf/nooktest0/accept_ra
 lan() { ip netns exec nooktest-lan timeout 3 busybox "$@"; }
 mkdir "$work/www"
@@ -448,69 +521,6 @@ if lan wget -qO- http://10.99.0.1:8090/page; then fail "it still answers"; fi
 [ "$(lan wget -qO- http://10.99.0.1:8080/page)" = "from the container" ] || fail "stopping it broke another's port"
 stop web
 if lan wget -qO- http://10.99.0.1:8080/page; then fail "its port still answers"; fi
-
-if [ -n "${SAMBA_IMAGE:-}" ]; then
-  echo "--- an SMB server"
-  mkdir -p /var/lib/nook-fetch/samba
-  cp "$SAMBA_IMAGE"/blobs/sha256/* /var/lib/nook-fetch/samba/
-  chown -R nook-fetch: /var/lib/nook-fetch/samba
-  zfs create nookwl/smb
-  zfs create nookwl/private
-  zfs create nookwl/archive
-  echo old >"$work/pool/archive/old"
-  chown 3001:3100 "$work"/pool/{smb,private,archive}
-  chmod 2770 "$work/pool/smb"
-  chmod 700 "$work/pool/private"
-  nt_hash() { printf %s "$1" | iconv -t UTF-16LE | openssl dgst -provider legacy -provider default -md4 -r | cut -d' ' -f1; }
-  smb_passwords() {
-    jq -n --arg alice "$(nt_hash "$1")" --arg bob "$(nt_hash "$2")" \
-      '{ alice: { ntHash: $alice, setAt: 1700000000 }, bob: { ntHash: $bob, setAt: 1700000000 } }' >"$work/passwords"
-    install -m 600 "$work/passwords" /etc/nook/passwords.json
-  }
-  smb() { ip netns exec nooktest-lan timeout 10 smbclient -U "$1" "//10.99.0.1/$2" -c "$3" 2>&1; }
-  smb_passwords 'alices password' 'bobs password'
-  deploy samba ghcr.io/test/samba:1 "$(jq -r '.manifests[0].digest' "$SAMBA_IMAGE/index.json")" '{
-    "users": ["alice", "bob"], "capabilities": ["net_bind_service", "smb_passwords"],
-    "bind": [
-      { "dataset": "nookwl/smb", "path": "/shares/team", "access": "rw" },
-      { "dataset": "nookwl/private", "path": "/shares/private", "access": "rw" },
-      { "dataset": "nookwl/archive", "path": "/shares/archive" }
-    ],
-    "shares": [
-      { "name": "Team files", "path": "/shares/team" },
-      { "name": "Private", "path": "/shares/private" },
-      { "name": "Archive", "path": "/shares/archive" }
-    ],
-    "ports": [ { "host": 445, "container": 445 } ]
-  }' 8
-  jq -s '.[0] + { accounts: .[1].accounts } | del(.owner)' "$etc/samba.json" "$work/users.json" >"$work/samba.json"
-  cp "$work/samba.json" "$etc/samba.json"
-  systemctl start nook-workload@samba.service || { logs samba; fail "it did not start"; }
-  for _ in $(seq 30); do
-    if smb 'alice%alices password' 'Team files' ls >/dev/null; then break; fi
-    sleep 1
-  done
-  head -c 5M /dev/urandom >"$work/sent"
-  smb 'alice%alices password' 'Team files' "mkdir album; put $work/sent album/photo" ||
-    { logs samba; fail "alice can't write"; }
-  smb 'bob%bobs password' 'Team files' "get album/photo $work/received; put $work/sent album/bobs" ||
-    { logs samba; fail "bob can't write in alice's folder"; }
-  cmp "$work/sent" "$work/received"
-  owners=$(stat -c '%u:%g %a' "$work"/pool/smb/{album,album/photo,album/bobs} | tr '\n' ' ')
-  [ "$owners" = "3001:3100 2770 3001:3100 660 3002:3100 660 " ] || fail "the files have the wrong owners: $owners"
-  smb 'alice%alices password' Private "put $work/sent diary" || { logs samba; fail "alice can't write in Private"; }
-  if smb 'bob%bobs password' Private "get diary $work/received"; then fail "bob can read alice's files"; fi
-  smb 'alice%alices password' Archive "get old $work/received" || { logs samba; fail "alice can't read in Archive"; }
-  if smb 'alice%alices password' Archive "put $work/sent no"; then fail "a read-only share can be written"; fi
-  if smb 'alice%wrong' 'Team files' ls; then fail "a wrong password works"; fi
-  check_processes samba 8
-  smb_passwords 'a new password' 'bobs password'
-  systemctl reload nook-mount@samba.service
-  smb 'alice%a new password' 'Team files' ls || { logs samba; fail "the new password doesn't work"; }
-  if smb 'alice%alices password' 'Team files' ls; then fail "the old password still works"; fi
-  logs samba | tail -30
-  stop samba
-fi
 
 echo "--- a real download"
 rm -r /etc/systemd/system/nook-fetch@.service.d
