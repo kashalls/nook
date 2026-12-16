@@ -1,0 +1,210 @@
+---
+title: "Config"
+description: "Every field of the v1alpha1 config document."
+---
+
+One YAML document describes the whole host, and is applied whole. Unknown fields are errors. `tarnctl validate -f tarn.yaml` checks a file without contacting a host.
+
+<Accordion title="A full example">
+
+```yaml
+version: v1alpha1
+host:
+  hostname: tank-01
+  network:
+    interfaces:
+      - name: enp1s0
+        addresses: [10.0.10.40/24]
+        gateways: [10.0.10.1]
+        dns: [10.0.10.1]
+  logging:
+    destinations:
+      - endpoint: "tls://siem.lan:6514"
+        format: rfc5424
+        ca: |
+          -----BEGIN CERTIFICATE-----
+          ...
+identity:
+  groups: [ { name: media, gid: 2000 } ]
+  users: [ { name: media, uid: 2000, groups: [media] } ]
+storage:
+  pools:
+    - name: tank
+      mode: import
+      guid: "1234567890123456789"
+      spares: [ { wwn: "0x5000c500a1b2c3d9" } ]
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M, compression: zstd, quota: 20T }
+      owner: { uid: 2000, gid: 2000, mode: "0775" }
+    - name: tank/apps
+    - name: tank/apps/jellyfin
+  snapshotPolicies:
+    - name: apps
+      datasets: [tank/apps/jellyfin]
+      keep: { hourly: 48, daily: 14, weekly: 8, monthly: 12 }
+shares:
+  nfs:
+    - dataset: tank/media
+      clients:
+        - { hosts: 10.0.10.0/24, access: rw }
+        - { hosts: "*", access: ro }
+workloads:
+  - name: jellyfin
+    image: docker.io/jellyfin/jellyfin:10.11
+    user: media
+    env: { TZ: Etc/UTC }
+    bind:
+      - { dataset: tank/apps/jellyfin, path: /config, access: rw }
+      - { dataset: tank/media, path: /media }
+    ports: [ { host: 8096, container: 8096 } ]
+```
+
+</Accordion>
+
+| Field | Contents |
+| --- | --- |
+| `version` | Required. `v1alpha1` |
+| [`host`](#host) | Hostname, network and log shipping |
+| [`identity`](#identity) | Users and groups |
+| [`storage`](#storage) | Pools, datasets, snapshot policies and disks that may be wiped |
+| [`shares`](#shares) | NFS exports |
+| [`workloads`](#workloads) | Containers |
+
+## host
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `hostname` | unchanged | At most 64 characters. A renamed host takes approvals for its new name. |
+| `network.interfaces` | `[]` | Interfaces to configure. Any other uses DHCP. |
+| `logging.destinations` | `[]` | Where to [ship logs](/guides/monitoring#log-shipping) |
+
+Hostname and network changes take effect without a reboot.
+
+### host.network.interfaces
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` or `mac` | required | Exactly one, such as `enp1s0` or `"aa:bb:cc:dd:ee:ff"` |
+| `dhcp` | on without `addresses` | DHCP and IPv6 autoconfiguration |
+| `addresses` | `[]` | Static addresses with their prefix length, such as `10.0.10.40/24` |
+| `gateways` | `[]` | IP addresses |
+| `dns` | `[]` | IP addresses |
+
+### host.logging.destinations
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `endpoint` | required | `tls://host:port` or `tcp://host:port` |
+| `format` | required | `rfc5424` or `json_lines` |
+| `ca` | | PEM certificate of the CA that signed the server's. Required for `tls://`, and not allowed for `tcp://`. |
+
+## identity
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `groups[].name`, `groups[].gid` | required | |
+| `users[].name`, `users[].uid` | required | |
+| `users[].groups` | `[]` | Names from `identity.groups`. The first owns the files the user makes in workloads. |
+
+- Names start with a lowercase letter or `_`, and have at most 32 lowercase letters, digits, `_` and `-`.
+- IDs start at 1000. 65534 and everything from 1073741824 up are reserved. A workload's `users` and their groups need IDs up to 65535.
+
+Identity says who owns workloads' files. It doesn't create logins on the host.
+
+## storage
+
+### storage.pools
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | |
+| `mode` | required | `import` or `create` |
+| `guid` | | Import only, and required there. A string: `zpool get -H -o value guid tank` |
+| `layout` | | Required to create: `stripe`, `mirror`, `raidz1`, `raidz2` or `raidz3` |
+| `disks` | `[]` | Each with exactly one of `serial` and `wwn`. Required to create. |
+| `spares` | `[]` | Hot spares, named the same way |
+| `properties` | `{}` | Create only. Pool properties for `zpool create -o` |
+| `readOnly` | `false` | Import only |
+
+| Layout | Fewest disks |
+| --- | --- |
+| `stripe` | 1 |
+| `mirror`, `raidz1` | 2 |
+| `raidz2` | 3 |
+| `raidz3` | 4 |
+
+### storage.datasets
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | Including the pool, such as `tank/media` |
+| `properties` | `{}` | ZFS properties. Encryption, volume and read-only properties are refused. |
+| `owner.uid`, `owner.gid` | | Who owns the top directory |
+| `owner.mode` | unchanged | Octal, as a string: `"0775"` |
+
+### storage.snapshotPolicies
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | |
+| `datasets` | required | A dataset can be in only one policy |
+| `keep` | required | How many to keep: at least one of `hourly`, `daily`, `weekly` and `monthly` |
+
+### storage.wipe
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `serial` | required | A disk whose contents Tarn may destroy |
+
+## shares
+
+### shares.nfs
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `dataset` | required | Exported at its ZFS mountpoint |
+| `clients[].hosts` | required | An address, a CIDR range, a host name or wildcard, or `"*"` |
+| `clients[].access` | `ro` | `ro` or `rw` |
+| `clients[].squash` | `root` | Who becomes the anonymous user: `root`, `none` or `all` |
+| `clients[].insecure` | `false` | Accept clients on ports above 1024 |
+
+## workloads
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | Lowercase letters, digits and hyphens, at most 63 |
+| `image` | required | `REGISTRY/REPOSITORY` with a tag, a digest or both |
+| `user` | | The user who owns its files. This or `users` is required with `bind`. |
+| `users` | `[]` | Users it may switch to. Not together with `user`. |
+| `env` | `{}` | Added to the image's environment |
+| `memory` | no limit | The most memory it may use, such as `2G`. At least `16M`. |
+| `bind` | `[]` | The datasets it can see |
+| `network` | `private` | `host` isn't supported yet |
+| `ports` | `[]` | Ports of the host's that lead to it |
+| `capabilities` | `[]` | `net_bind_service` opens ports below 1024 in the container. `smb_passwords` reads the SMB password hashes of its `users`. |
+| `shares` | `[]` | SMB shares. Needs `smb_passwords`. |
+
+### workloads.bind
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `dataset` | required | Has to exist or be in `storage.datasets` |
+| `path` | required | Where the container sees it. Bindings can't overlap, or be in `/dev`, `/proc`, `/sys` or `/tmp`. |
+| `access` | `ro` | `ro` or `rw` |
+| `snapshotBeforeUpdate` | `false` | [Snapshot it](/guides/workloads#snapshot-before-an-update) before each update. Needs `rw`. |
+
+### workloads.ports
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | Not 51000 or 9273 over TCP, which Tarn uses, nor 111 or 2049 when the host serves NFS |
+| `container` | required | |
+| `protocol` | `tcp` | `tcp` or `udp` |
+
+### workloads.shares
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | Letters, digits, spaces and `-_.`, at most 80. Not `global`, `homes` or `printers`. |
+| `path` | required | One of the workload's bindings, or a folder in one |

@@ -1,0 +1,100 @@
+---
+title: "Development and releases"
+description: "The crates, how to test them, and how releases are built and verified."
+---
+
+## Crates
+
+| Crate | What it does |
+| --- | --- |
+| `tarn-config` | The config document: parsing, and validation of everything that can be checked offline |
+| `tarn-disks` | Disk discovery from sysfs, `/dev/disk/by-id` resolution, drive bays, and probing for existing data |
+| `tarn-zfs` | A `Zfs` trait with a CLI backend and an in-memory fake |
+| `tarn-plan` | Observes the host, plans the changes a config needs, and applies them |
+| `tarn-pki` | Certificates and signed approvals |
+| `tarn-api` | The gRPC API (`proto/tarn/v1alpha1/tarn.proto`) and mTLS helpers |
+| `tarn-host` | The privileged operations, and the protocol between `tarnd` and `tarn-helper` |
+| `tarn-helper` | The root half: reads disks and drives ZFS. No network listener |
+| `tarnd` | The unprivileged half: the API, metrics and events. Also the console, health check and log shipper |
+| `tarn-oci` | Downloads, checks and packs container images |
+| `tarn-workload` | Runs the steps of a workload |
+| `tarn-dash` | The dashboard that `tarnctl` and the console draw |
+| `tarnctl` | The CLI, for Linux, macOS and Windows |
+
+## What the config becomes on the host
+
+| Config | Files | Acted on by |
+| --- | --- | --- |
+| `host.hostname` | `/etc/hostname` | The kernel |
+| `host.network` | `/etc/systemd/network/10-tarn-NN.network`, one per interface | `systemd-networkd`, restarted when any change |
+| `host.logging` | `/etc/tarn/logging.json` | `tarn-logship`, restarted to use it |
+| `storage.snapshotPolicies` | `/etc/tarn/snapshots.json` | `tarn-helper`, every minute |
+| `shares.nfs` | `/etc/exports.d/tarn.exports`, with `mp` so that only mounted datasets are exported | The kernel NFS server, started, reloaded or stopped to match |
+
+SMB passwords aren't config: they are in `/etc/tarn/passwords.json`.
+
+## Test
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The real-ZFS tests create file-backed pools, so they need root and the ZFS tools. They're skipped unless asked for:
+
+```sh
+bin=$(cargo test -p tarnd --test real_zfs --no-run --message-format=json \
+  | jq -r 'select(.profile.test and .target.name == "real_zfs") | .executable')
+sudo TARN_REAL_ZFS=1 "$bin" --test-threads=1
+```
+
+CI runs all of this, and checks the minimum supported Rust version from `Cargo.toml`.
+
+## Docs
+
+These pages are in `docs/`. Preview them with [Mintlify's CLI](https://www.mintlify.com/docs/cli/install), and check them before you push:
+
+```sh
+npm i -g mint
+cd docs
+mint dev
+mint validate
+mint broken-links --check-anchors
+```
+
+## Releases
+
+Pushing a `v*` tag that matches the workspace version builds:
+
+- `tarnctl` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows (x86_64 and arm64);
+- the host's binaries for Linux (x86_64 and aarch64, static musl);
+- `SHA256SUMS.binaries` for all of the above;
+- the Tarn OS image (`tarn-os_<version>.raw.xz`), and the pieces `systemd-sysupdate` installs on running hosts: the `usr` partition, its verity hash and signature, and the UKI. Their `SHA256SUMS` is signed by the update key.
+
+The release workflow also writes the Homebrew formula to [kashalls/homebrew-tap](https://github.com/kashalls/homebrew-tap).
+
+**Pre-releases** are tagged `vX.Y.0-alpha.N`, `-beta.N` or `-rc.N`. Their [image version](/internals/image#ci) is spelled `X.Y.rc.N`.
+
+**Signing** runs on every push to `main` too, so it is exercised before a release. Pull request builds are not signed. The [image keys](/internals/image#keys-we-need-to-hold) are long-lived and sit in the `release` environment's secrets.
+
+## Verify a download
+
+Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation.
+
+Pin the verification to the release tag. Pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code.
+
+```sh
+cosign verify-blob \
+  --bundle tarnctl-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/kashalls/tarn/.github/workflows/build.yaml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  tarnctl-x86_64-unknown-linux-musl.tar.gz
+
+gh attestation verify tarnctl-x86_64-unknown-linux-musl.tar.gz \
+  --repo kashalls/tarn \
+  --signer-workflow kashalls/tarn/.github/workflows/build.yaml \
+  --source-ref refs/tags/v0.1.0
+```
+
+[Install a release](/install#prepare-the-image) shows how to check an image.

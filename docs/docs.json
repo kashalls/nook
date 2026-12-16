@@ -1,0 +1,55 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "version": 2,
+  "name": "Tarn",
+  "description": "An immutable, API-driven NAS operating system.",
+  "colors": {
+    "primary": "#007a47",
+    "light": "#3ee09a",
+    "dark": "#007a47"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": ["index", "quickstart", "install"]
+      },
+      {
+        "group": "Guides",
+        "pages": [
+          "guides/storage",
+          "guides/sharing",
+          "guides/workloads",
+          "guides/monitoring",
+          "guides/updates",
+          "guides/existing-host"
+        ]
+      },
+      {
+        "group": "Reference",
+        "pages": [
+          "reference/config",
+          "reference/tarnctl",
+          "reference/metrics",
+          "reference/safety"
+        ]
+      },
+      {
+        "group": "Internals",
+        "pages": [
+          "internals/design",
+          "internals/image",
+          "internals/stagex",
+          "internals/development"
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      { "label": "Releases", "href": "https://github.com/kashalls/tarn/releases" }
+    ],
+    "primary": { "type": "github", "href": "https://github.com/kashalls/tarn" }
+  }
+}

@@ -1,0 +1,115 @@
+---
+title: "Storage"
+description: "Create and import pools, manage datasets, replace disks and keep snapshots."
+---
+
+Storage is declared under [`storage`](/reference/config#storage) in the config. Tarn only touches disks that the config names, by WWN or serial. `tarnctl disks` shows both.
+
+## Pools
+
+<Tabs>
+  <Tab title="Create">
+    ```yaml
+    storage:
+      pools:
+        - name: tank
+          mode: create
+          layout: raidz2      # stripe, mirror, raidz1, raidz2 or raidz3
+          disks:
+            - { serial: ZCH0AAA1 }
+            - { serial: ZCH0AAA2 }
+            - { serial: ZCH0AAA3 }
+            - { serial: ZCH0AAA4 }
+          spares: [ { serial: ZCH0AAA5 } ]
+    ```
+
+    Creating a pool destroys what is on its disks, so the plan needs your approval.
+  </Tab>
+  <Tab title="Import">
+    ```yaml
+    storage:
+      pools:
+        - name: tank
+          mode: import
+          guid: "1234567890123456789"   # zpool get -H -o value guid tank
+          readOnly: false
+    ```
+
+    Pools are imported by GUID, never by name, so a second pool called `tank` from another machine is never imported by accident. `tarnctl pools` lists the pools available to import. They are never forced and never upgraded.
+  </Tab>
+</Tabs>
+
+### Disks that already hold data
+
+A disk with anything on it blocks the plan. To allow Tarn to destroy what is there, name its serial:
+
+```yaml
+storage:
+  wipe:
+    - serial: ZCH0FFE1
+```
+
+## Datasets
+
+```yaml
+storage:
+  datasets:
+    - name: tank/media
+      properties: { recordsize: 1M, compression: zstd, quota: 20T }
+      owner: { uid: 2000, gid: 2000, mode: "0775" }
+```
+
+- **Owner.** `owner` sets the uid, gid and, if `mode` is given, the permission bits of the dataset's top directory. Nothing below it changes, so files already there keep their owners.
+- **Removal.** Datasets are never destroyed. One you take out of the config is reported and left alone.
+- **Properties.** Encryption and volume properties aren't supported yet.
+
+## Replace a disk
+
+<Steps>
+  <Step title="Attach the new disk">
+    Find its serial with `tarnctl disks`.
+  </Step>
+  <Step title="Swap it in the config">
+    Put the new disk in the old one's place in the pool's `disks` list. If it already holds data, name it in `storage.wipe` too. Several disks swapped at once pair up in order.
+  </Step>
+  <Step title="Plan and approve">
+    `tarnctl plan` shows which device it replaces. Apply with the plan's hash.
+  </Step>
+  <Step title="Wait for the resilver">
+    `tarnctl pools` shows its progress. The old disk leaves the pool when it finishes.
+  </Step>
+</Steps>
+
+### Find the disk in the rack
+
+On hardware whose drive bays the kernel knows, `tarnctl disks` shows each disk's bay. This turns on its locate light:
+
+```sh
+tarnctl disks locate ZCH0FFE1
+tarnctl disks locate ZCH0FFE1 --off
+```
+
+The bay's fault light comes on by itself, within about 15 seconds, when a disk fails its SMART check or ZFS reports it as faulted. It stays on if the disk disappears, and goes off when the disk recovers, is replaced, or another disk is put in the bay.
+
+## Snapshots
+
+```yaml
+storage:
+  snapshotPolicies:
+    - name: apps
+      datasets: [tank/apps]
+      keep: { hourly: 48, daily: 14, weekly: 8, monthly: 12 }
+```
+
+Each kind is taken once a period, in UTC, and named `<dataset>@tarn-<kind>-<time>`, such as `tank/apps@tarn-hourly-20261213T050000Z`. Past the count, the oldest of that kind is destroyed. Other snapshots are never touched.
+
+- Snapshots are per dataset, not recursive.
+- Keeping fewer of a kind destroys the oldest, so it needs approval.
+- A kind you leave out, or a dataset you drop from every policy, stops being snapshotted. The snapshots it has stay.
+- `tarnctl` can't list snapshots yet.
+
+Workloads can also take a [snapshot before each update](/guides/workloads#snapshot-before-an-update).
+
+## Scrubs
+
+Each pool is scrubbed 30 days after its last scrub, and after a resilver. One that was never scrubbed starts at the next hourly check. `tarnctl pools` shows the last scan.

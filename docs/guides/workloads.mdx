@@ -1,0 +1,105 @@
+---
+title: "Workloads"
+description: "Run containers that see only the datasets you bind to them."
+---
+
+<Note>
+Workloads need version 0.3 or newer.
+</Note>
+
+```yaml
+identity:
+  groups: [ { name: media, gid: 2000 } ]
+  users: [ { name: media, uid: 2000, groups: [media] } ]
+workloads:
+  - name: jellyfin
+    image: docker.io/jellyfin/jellyfin:10.11      # the registry is always spelled out
+    user: media                                   # owns the files it writes
+    memory: 4G
+    env: { TZ: Etc/UTC }
+    bind:                                         # the only host storage it can see
+      - { dataset: tank/apps/jellyfin, path: /config, access: rw, snapshotBeforeUpdate: true }
+      - { dataset: tank/media, path: /media }     # read-only unless access is rw
+    ports: [ { host: 8096, container: 8096 } ]    # tcp, or protocol: udp
+```
+
+Every dataset a workload binds has to exist or be listed in `storage.datasets`. All fields are in the [config reference](/reference/config#workloads).
+
+## Manage them
+
+```sh
+tarnctl workloads                  # what each is doing
+tarnctl workload logs jellyfin -f
+tarnctl workload restart jellyfin  # or stop, start
+```
+
+`stop` lasts until the next start, change or boot. To remove a workload and its image, take it out of the config; its datasets always stay.
+
+## Files and users
+
+Nothing in a container runs as root on the host. Each workload has 65,536 host IDs of its own.
+
+- **`user`** is for an ordinary app. That user owns what the app writes to its datasets, with the first of the user's groups. Inside the container, their files look like its own, and everyone else's belong to nobody.
+- **`users`** is for a service that acts as whoever logs in, such as a [file server](/guides/sharing#smb). It can switch to any of them, and what each writes is theirs on the host.
+
+A workload can only write to files and folders whose owner and group it has. If it can't write to a dataset, check the dataset's [`owner`](/guides/storage#datasets); the workload's log names the problem.
+
+## Network
+
+Each workload has a network of its own.
+
+| From | To | Allowed |
+| --- | --- | --- |
+| Outside | The workload | Only its `ports`, on every address of the host |
+| The workload | The LAN and the internet | Yes |
+| The workload | Other workloads | Only their `ports` |
+| The workload | The host | Only its DNS resolver |
+
+The workload sees the real address of whoever connects. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` is in the config format, but it blocks the plan: it doesn't work yet.
+
+## Memory
+
+`memory: 2G` is the most a workload may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit it can use whatever is free, but if the host runs out, containers are stopped before Tarn's own services.
+
+## Updates
+
+Images run by digest. A tag is looked up when planning, and the plan shows the digest it would run, so applying the same config after the tag moved updates the workload.
+
+The new image is downloaded and packed first, and the old one runs until that is done. If the image can't be had, the apply fails and nothing changed. The apply takes as long as the download does, and other changes to the host wait for it.
+
+A new workload isn't waited for: it downloads in the background, and tries again until it works.
+
+### Snapshot before an update
+
+With `snapshotBeforeUpdate: true` on a binding, each update stops the workload and snapshots that dataset before the new version starts. That gives you a way back if the new version converts its data and then doesn't work. The newest three are kept, named `<dataset>@tarn-update-<workload>-<time>`. If the snapshot fails, the old version is started again.
+
+Use it for an app's own data, not for a dataset that others write to.
+
+### Undo an update
+
+```sh
+tarnctl workload rollback jellyfin                  # shows what it would do
+tarnctl workload rollback jellyfin --approve <hash>
+```
+
+This puts back the image that ran before, and the datasets as they were in those snapshots. Only the last update can be undone.
+
+<Warning>
+Everything written to those datasets since the update is lost, whoever wrote it, and so are their later snapshots. The plan names them.
+</Warning>
+
+The config still asks for the newer version, so the next apply would update again. To stay on the old one, set `image` to the digest the command prints.
+
+## How it runs
+
+There is no container daemon. Each workload is a set of systemd units, one per step:
+
+| Unit | What it does |
+| --- | --- |
+| `tarn-fetch@NAME` | Downloads the image |
+| `tarn-pack@NAME` | Checks it and packs it into one read-only file |
+| `tarn-mount@NAME` | Mounts that file and the datasets |
+| `tarn-network@NAME` | Gives it a network |
+| `tarn-workload@NAME` | Is the container, run by `crun` |
+
+The [design](/internals/design#containers) explains why.

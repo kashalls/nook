@@ -1,0 +1,49 @@
+---
+title: "Safety model"
+description: "What Tarn will and won't do to your disks, and who can tell it to."
+---
+
+## Disks and pools
+
+- **Only disks the config names are touched,** matched by WWN or serial, never by `/dev/sdX`.
+- **Data is never overwritten implicitly.** A disk that holds anything (a known signature, ZFS labels inside a partition, or any non-zero bytes at either end) is wiped only if `storage.wipe` names its serial. Its identity is checked again right before writing, and the wipe is refused if the disk or any partition on it is mounted, in a pool, or otherwise held open.
+- **A disk is never claimed twice,** and never if it belongs to an imported pool, or to an exported pool that the same config imports. Device links are resolved again right before `zpool create`.
+- **Pools are imported by GUID,** never forced, never upgraded, and without mounting their datasets.
+- **Datasets are never destroyed.** Those that aren't in the config are reported and left alone.
+- **Properties that can discard data,** such as `volsize`, are not accepted.
+
+## Plans and approvals
+
+`tarnctl plan` shows every step before anything happens.
+
+**Destructive plans need their hash.** These steps run only with `--approve <hash>`:
+
+- wiping a disk;
+- creating a pool;
+- adding a spare;
+- replacing a disk;
+- keeping fewer snapshots;
+- rolling back a workload.
+
+If the host or the config changes after you plan, the hash changes and the apply is refused.
+
+**Every change is signed.** `tarnctl apply` signs the plan it shows you with your admin key: the full SHA-256 of its steps, the host's name, and a 10-minute deadline. The host checks that signature against its CA before it runs anything. `tarnctl` also checks that the hash the host shows matches the steps it shows.
+
+## Connections
+
+- **TLS 1.3, post-quantum on both halves.** Key exchange is hybrid ML-KEM only (X25519MLKEM768 or SecP256r1MLKEM768), so traffic recorded today can't be decrypted later by a quantum computer. Every certificate and key is ML-DSA-65 (FIPS 204). Clients that offer only classical key exchange are refused.
+- **Client certificates carry a [role](/reference/tarnctl#roles):** `admin`, `read` or `metrics`.
+
+## Privilege separation
+
+The daemon on the network has no privileges:
+
+| | `tarnd` | `tarn-helper` |
+| --- | --- | --- |
+| Runs as | `tarn`, with no capabilities | root, with only the capabilities it needs |
+| Reachable from | The network, over mutual TLS | A Unix socket only the `tarn` group can open |
+| Disks and ZFS | Never touches them | Answers a fixed set of requests |
+
+The helper plans each apply again itself, and runs it only with an admin's signature over those exact steps. A compromised `tarnd` can neither run arbitrary commands as root nor approve changes on its own: at worst it can refuse service or lie about what it reads.
+
+Every `zpool` and `zfs` command has a time limit, so a hung one can't hold the host's lock forever: 60 seconds for queries and 30 minutes for changes, set with `tarn-helper --zfs-query-timeout` and `--zfs-change-timeout`.

@@ -1,6 +1,9 @@
-# The Tarn host image
+---
+title: "Host image"
+description: "The signed, immutable, self-updating OS image, and why it is built this way."
+---
 
-The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs on any Linux host with ZFS, under the systemd units in `dist/systemd`. This document describes the image that makes it an installable, immutable, self-updating OS. How the image is built, package by package, is in [stagex.md](stagex.md).
+The control plane (`tarnd`, `tarn-helper`, `tarnctl`) runs on any Linux host with ZFS, under the systemd units in `dist/systemd`. This document describes the image that makes it an installable, immutable, self-updating OS. How the image is built, package by package, is in [Building on StageX](./stagex.md).
 
 ## In one paragraph
 
@@ -11,7 +14,7 @@ The image is built from source on **StageX**, with **our own kernel** and **Open
 ### Build: StageX
 
 - StageX is bootstrapped from a tiny seed and reproducible, and every package is an OCI layer built from a Containerfile. Tarn's packages and the image are built the same way, with Docker Bake, on the public runners.
-- We build the kernel, systemd, OpenZFS, the NFS server and a few libraries ourselves, with the options Tarn needs; everything else comes from StageX. [stagex.md](stagex.md) lists which.
+- We build the kernel, systemd, OpenZFS, the NFS server and a few libraries ourselves, with the options Tarn needs; everything else comes from StageX. [Building on StageX](./stagex.md) lists which.
 - Rejected:
   - Talos's tooling: an upstream we don't control. Its ZFS is a system extension tied to Talos versions.
   - Buildroot: every package would be ours to maintain, with no reproducible toolchain underneath.
@@ -60,7 +63,7 @@ The kernel command line and sysctls follow what Talos applies, from the Kernel S
   - `printk.devkmsg=on` stops log lines written to `/dev/kmsg` from being rate-limited away.
 - **Sysctls (`/usr/lib/sysctl.d/50-tarn.conf`):**
   - Kernel pointers and dmesg are hidden from unprivileged users; so are perf, ptrace beyond a process's children, unprivileged BPF and userfaultfd.
-  - User namespaces are off; nothing on the host uses them.
+  - User namespaces are limited to 256: one for each workload, and one while each of its mounts is made. Containers and Tarn's own services that face the network can't make any.
   - Hard and symbolic links, FIFOs and files in sticky directories get the `fs.protected_*` checks.
   - A panic reboots after ten seconds, so an unattended host comes back, and boot counting rolls back a version that keeps panicking.
 
@@ -111,7 +114,7 @@ A fresh image has no PKI, and `tarnd` won't start without one. Options:
    - **Spike finding: ESP credentials don't fit.** systemd-stub does load `*.cred` files from `/loader/credentials/` and `<uki>.efi.extra.d/` on the ESP. But they are meant to be encrypted, and a machine preparing the install can't encrypt them for the target: the target's host key doesn't exist yet, and its TPM isn't reachable. The only alternative is the null key. Under the default `systemd.credentials_boot_policy=relaxed`, null-key credentials are refused once Secure Boot is on and a TPM is present, which is exactly the setup we want.
 2. **Maintenance mode.** On first boot without credentials, `tarnd` generates its own key, shows its fingerprint on the console, and accepts one CA, trusting the first use (the way Talos's insecure mode works). Easier to use, but someone on the LAN can race you to it.
 
-Network: DHCP on every wired interface by default through systemd-networkd. A `network:` section in the Tarn config comes later.
+Network: DHCP on every wired interface by default through systemd-networkd, until `host.network` in the Tarn config says otherwise.
 
 ## Keys we need to hold
 
