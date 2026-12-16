@@ -278,6 +278,38 @@ fn import_guid_mismatches_block() {
 }
 
 #[test]
+fn a_pool_another_system_may_still_use_is_not_imported() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("tank", 77, vec![]);
+    h.zfs
+        .set_import_status("The pool was last accessed by another system.");
+    let p = h.plan(IMPORT);
+    assert!(p.steps.is_empty(), "{:?}", p.steps);
+    assert!(
+        has(&p.blockers, "export it there first"),
+        "{:?}",
+        p.blockers
+    );
+}
+
+#[test]
+fn datasets_that_arent_mounted_are_named() {
+    let h = Host::new();
+    h.zfs.add_exported_pool("tank", 77, vec![]);
+    h.zfs.import(77, false).unwrap();
+    h.zfs.leave_unmounted("tank/ROOT/pve-1", "it mounts at /");
+    let p = h.plan(IMPORT);
+    assert!(
+        has(
+            &p.warnings,
+            "pool tank has 1 dataset(s) that Tarn doesn't mount: tank/ROOT/pve-1 (it mounts at /)"
+        ),
+        "{:?}",
+        p.warnings
+    );
+}
+
+#[test]
 fn property_drift_is_reconciled_by_normalized_value() {
     let h = Host::new();
     h.zfs

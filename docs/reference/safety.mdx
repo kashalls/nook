@@ -10,6 +10,7 @@ description: "What Tarn will and won't do to your disks, and who can tell it to.
 - **A disk is never claimed twice,** and never if it belongs to an imported pool, or to an exported pool that the same config imports. Device links are resolved again right before `zpool create` and `zpool add`.
 - **A pool only grows by a vdev like those it has,** and only when `extraVdevs` lists it, the pool is healthy and the config names every disk already in it. A changed `disks` list never adds one, and `zpool add` is never forced.
 - **Pools are imported by GUID,** never forced, never upgraded, and without mounting their datasets.
+- **Datasets are mounted only under `/<pool>`,** on import and at every boot, so one from another system can't cover the host's own files.
 - **Datasets are never destroyed.** Those that aren't in the config are reported and left alone.
 - **Properties that can discard data,** such as `volsize`, are not accepted.
 

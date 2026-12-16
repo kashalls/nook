@@ -470,3 +470,150 @@ fn lists_snapshots_with_their_sizes() {
     let gone = h.zfs.snapshots(&format!("{pool}/gone")).unwrap_err();
     assert!(matches!(gone, tarn_zfs::Error::NotFound(_)), "{gone}");
 }
+
+fn zfs(args: &[&str]) {
+    let st = Command::new("zfs").args(args).status().unwrap();
+    assert!(st.success(), "zfs {args:?} failed");
+}
+
+#[test]
+fn adopts_a_pool_from_another_system() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("tarnadopt{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    let ds = |name: &str| format!("{pool}/{name}");
+    let dir = h.vdev(0).parent().unwrap().to_path_buf();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (d0, d1) = (h.vdev(0), h.vdev(1));
+    let devices = [d0.to_str().unwrap(), d1.to_str().unwrap()];
+    zpool(&[
+        "create",
+        "-R",
+        &path("alt"),
+        &pool,
+        "mirror",
+        devices[0],
+        devices[1],
+    ]);
+    zfs(&["create", &ds("media")]);
+    std::fs::write(format!("{}/{pool}/media/file", path("alt")), "theirs").unwrap();
+    zfs(&["create", "-u", "-o", "mountpoint=/", &ds("root")]);
+    let elsewhere = path("elsewhere");
+    zfs(&[
+        "create",
+        "-u",
+        "-o",
+        &format!("mountpoint={elsewhere}"),
+        &ds("vz"),
+    ]);
+    std::fs::write(path("key"), [7; 32]).unwrap();
+    let key = format!("keylocation=file://{}", path("key"));
+    let encrypt = ["-o", "encryption=on", "-o", "keyformat=raw", "-o", &key];
+    zfs(&[&["create", "-u"][..], &encrypt, &[&ds("secret")]].concat());
+    zfs(&["create", "-V", "16M", &ds("vm")]);
+    zfs(&["snapshot", &ds("media@auto-2026-12-15")]);
+    zpool(&["export", &pool]);
+
+    let importable = h.zfs.importable().unwrap();
+    let guid = importable.iter().find(|i| i.name == pool).unwrap().guid;
+    let config = |datasets: &str| {
+        format!(
+            "version: v1alpha1\nstorage:\n  pools:\n    - {{ name: {pool}, mode: import, guid: \"{guid}\", disks: [ {{ serial: FILE0 }}, {{ serial: FILE1 }} ] }}\n  datasets: [ {datasets} ]\n"
+        )
+    };
+    let p = h.apply(&config(""));
+    assert!(
+        matches!(&p.steps[..], [Step::ImportPool { .. }]),
+        "{:?}",
+        p.steps
+    );
+    assert_eq!(
+        std::fs::read(format!("/{pool}/media/file")).unwrap(),
+        b"theirs"
+    );
+    assert!(!Path::new(&elsewhere).exists());
+
+    let p = h.plan(&config(""));
+    assert!(p.steps.is_empty() && p.blockers.is_empty(), "{p:?}");
+    let left = p
+        .warnings
+        .iter()
+        .find(|w| w.contains("doesn't mount"))
+        .unwrap();
+    for why in [
+        format!("{} (it mounts at /)", ds("root")),
+        format!("{} (it mounts at {elsewhere})", ds("vz")),
+        format!("{} (its key isn't loaded)", ds("secret")),
+    ] {
+        assert!(left.contains(&why), "{why}: {left}");
+    }
+    assert!(left.contains("3 dataset(s)"), "{left}");
+
+    let moved = format!(
+        "{{ name: {0}, properties: {{ mountpoint: /{0} }} }}",
+        ds("vz")
+    );
+    h.apply(&config(&moved));
+    let mounted = h.zfs.properties(&ds("vz"), &["mounted".into()]).unwrap();
+    assert_eq!(mounted["mounted"].value, "yes");
+}
+
+/// Makes ZFS take this host for another one, until dropped.
+struct OtherHost;
+
+const HOST_ID: &str = "/sys/module/spl/parameters/spl_hostid";
+
+impl OtherHost {
+    fn new() -> Self {
+        std::fs::write(HOST_ID, "305419896").unwrap();
+        Self
+    }
+}
+
+impl Drop for OtherHost {
+    fn drop(&mut self) {
+        let _ = std::fs::write(HOST_ID, "0");
+    }
+}
+
+#[test]
+fn a_pool_its_host_never_exported_is_refused() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("tarndead{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    let (device, kept) = (h.vdev(0), h.vdev(0).with_extension("kept"));
+    {
+        let _other = OtherHost::new();
+        zpool(&["create", &pool, device.to_str().unwrap()]);
+        zpool(&["sync", &pool]);
+        // What the disk holds if that host dies now.
+        std::fs::copy(&device, &kept).unwrap();
+        zpool(&["destroy", &pool]);
+    }
+    std::fs::rename(&kept, &device).unwrap();
+
+    let importable = h.zfs.importable().unwrap();
+    let found = importable.iter().find(|i| i.name == pool).unwrap();
+    let p = h.plan(&format!(
+        "version: v1alpha1\nstorage:\n  pools: [ {{ name: {pool}, mode: import, guid: \"{}\" }} ]\n",
+        found.guid
+    ));
+    assert!(
+        p.blockers
+            .iter()
+            .any(|b| b.contains("last used by another system")),
+        "{found:?}: {:?}",
+        p.blockers
+    );
+    let forced = h.zfs.import(found.guid, false).unwrap_err().to_string();
+    assert!(
+        forced.contains("previously in use from another system"),
+        "{forced}"
+    );
+}

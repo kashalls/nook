@@ -29,6 +29,8 @@ pub struct Observed {
     pub disks: Vec<ObservedDisk>,
     pub pools: Vec<Pool>,
     pub importable: Vec<Importable>,
+    /// Filesystems of the config's pools that Tarn won't mount, and why.
+    pub unmounted: BTreeMap<String, Vec<(String, String)>>,
     /// Every dataset in each configured, imported pool.
     pub datasets: BTreeMap<String, Vec<String>>,
     /// Current values of configured properties on configured datasets that exist.
@@ -145,6 +147,7 @@ pub fn observe(
         .collect();
 
     let mut datasets = BTreeMap::new();
+    let mut unmounted = BTreeMap::new();
     let mut properties = BTreeMap::new();
     let mut owners = BTreeMap::new();
     for pool in &cfg.storage.pools {
@@ -173,12 +176,14 @@ pub fn observe(
             }
         }
         datasets.insert(pool.name.clone(), names);
+        unmounted.insert(pool.name.clone(), zfs.unmounted(&pool.name)?);
     }
 
     Ok(Observed {
         disks,
         pools,
         importable,
+        unmounted,
         datasets,
         properties,
         hostname: sys.hostname().ok(),

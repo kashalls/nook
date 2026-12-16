@@ -362,7 +362,7 @@ jobs:
           s.connect("/run/tarn/helper.sock")
           cfg = {"version": "v1alpha1", "storage": {
               "pools": [{"name": "tarnci", "mode": "import", "guid": os.environ["GUID"]}],
-              "datasets": [{"name": "tarnci/evil", "properties": {"mountpoint": "/etc/evil"}}]}}
+              "datasets": [{"name": "tarnci/evil"}]}}
           s.sendall((json.dumps({"op": "apply", "config": cfg, "approval": None, "caller": "ci"}) + "\n").encode())
           s.shutdown(socket.SHUT_WR)
           print(s.makefile().read())
