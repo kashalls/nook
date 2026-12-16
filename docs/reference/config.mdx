@@ -175,6 +175,7 @@ Identity says who owns workloads' files. It doesn't create logins on the host.
 | --- | --- | --- |
 | `name` | required | Lowercase letters, digits and hyphens, at most 63 |
 | `image` | required | `REGISTRY/REPOSITORY` with a tag, a digest or both |
+| `signedBy` | | The public key that must have [signed the image](/guides/workloads#signed-images) with `cosign`, in PEM |
 | `user` | | The user who owns its files. This or `users` is required with `bind`. |
 | `users` | `[]` | Users it may switch to. Not together with `user`. |
 | `env` | `{}` | Added to the image's environment |

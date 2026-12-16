@@ -1,14 +1,17 @@
 //! The parts of the OCI distribution protocol that pulling needs.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 
 use crate::digest::Hashing;
+use crate::signature::{Format, Signature};
 use crate::{Digest, Error, Http, Reference, Response, Result};
 
 const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -16,6 +19,15 @@ const DOCKER_LIST: &str = "application/vnd.docker.distribution.manifest.list.v2+
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 
+const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
+const SIMPLE_SIGNING: &str = "application/vnd.dev.cosign.simplesigning.v1+json";
+/// Says what a bundle is about, if the signer added it.
+const PREDICATE: &str = "dev.sigstore.bundle.predicateType";
+const SIGNED: &str = "https://sigstore.dev/cosign/sign/v1";
+
+/// More than this many signatures of one image aren't looked at.
+const MAX_SIGNATURES: usize = 32;
+const MAX_SIGNATURE: u64 = 256 << 10;
 /// Manifests and configs are small JSON documents.
 const MAX_JSON: u64 = 4 << 20;
 const MAX_TOKEN: u64 = 64 << 10;
@@ -48,6 +60,26 @@ struct Manifest {
     config: Option<Descriptor>,
     #[serde(default)]
     layers: Vec<Descriptor>,
+}
+
+/// What refers to an image, or what such a thing consists of.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Part {
+    #[serde(default)]
+    media_type: String,
+    #[serde(default)]
+    artifact_type: String,
+    digest: Digest,
+    #[serde(default)]
+    annotations: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Parts {
+    manifests: Vec<Part>,
+    layers: Vec<Part>,
 }
 
 /// What the image says about running it.
@@ -292,7 +324,8 @@ impl<'a> Client<'a> {
             .ok_or_else(refused)
     }
 
-    fn get(&self, url: &str, accept: &str) -> Result<Response> {
+    /// The answer, or nothing if the registry doesn't have that.
+    fn find(&self, url: &str, accept: &str) -> Result<Option<Response>> {
         let token = self.token.borrow().clone();
         let mut res = self.http.get(url, accept, token.as_deref())?;
         if res.status == 401 {
@@ -300,13 +333,72 @@ impl<'a> Client<'a> {
             res = self.http.get(url, accept, Some(&token))?;
             *self.token.borrow_mut() = Some(token);
         }
-        if res.status != 200 {
-            return Err(Error::Http(
-                url.to_string(),
-                format!("status {}", res.status),
-            ));
+        match res.status {
+            200 => Ok(Some(res)),
+            404 => Ok(None),
+            s => Err(Error::Http(url.to_string(), format!("status {s}"))),
         }
-        Ok(res)
+    }
+
+    fn get(&self, url: &str, accept: &str) -> Result<Response> {
+        self.find(url, accept)?
+            .ok_or_else(|| Error::Http(url.to_string(), "status 404".into()))
+    }
+
+    fn parts(&self, kind: &str, id: &str) -> Result<Option<Parts>> {
+        let accept = [OCI_INDEX, OCI_MANIFEST].join(", ");
+        let Some(res) = self.find(&self.url(kind, id), &accept)? else {
+            return Ok(None);
+        };
+        let what = format!("the signatures of {}", self.image);
+        Ok(Some(json(
+            &what,
+            &read_limited(res.body, MAX_JSON, &what)?,
+        )?))
+    }
+
+    fn signature_blob(&self, digest: &Digest) -> Result<Vec<u8>> {
+        let res = self.get(&self.url("blobs", &digest.to_string()), "*/*")?;
+        read_limited(res.body, MAX_SIGNATURE, "a signature")
+    }
+
+    /// Everything the registry offers as a signature of the image with `digest`,
+    /// for [`crate::check_signed`] to judge.
+    pub fn signatures(&self, digest: &Digest) -> Result<Vec<Signature>> {
+        let mut out = Vec::new();
+        let tag = format!("sha256-{}", digest.hex());
+        let old = self.parts("manifests", &format!("{tag}.sig"))?;
+        for part in old.unwrap_or_default().layers.iter().take(MAX_SIGNATURES) {
+            let signature = part.annotations.get("dev.cosignproject.cosign/signature");
+            if let (SIMPLE_SIGNING, Some(signature)) = (&part.media_type[..], signature) {
+                out.push(Signature {
+                    format: Format::SimpleSigning,
+                    payload: BASE64_STANDARD.encode(self.signature_blob(&part.digest)?),
+                    signature: signature.clone(),
+                });
+            }
+        }
+        // Registries that don't keep track of what refers to an image have a
+        // list under this tag instead, which the signer keeps.
+        let referring = match self.parts("referrers", &digest.to_string())? {
+            None => self.parts("manifests", &tag)?,
+            found => found,
+        };
+        let bundles = referring.unwrap_or_default().manifests;
+        for part in bundles
+            .iter()
+            .filter(|p| {
+                p.artifact_type == BUNDLE
+                    && p.annotations.get(PREDICATE).is_none_or(|t| t == SIGNED)
+            })
+            .take(MAX_SIGNATURES)
+        {
+            let bundle = self.parts("manifests", &part.digest.to_string())?;
+            for layer in bundle.unwrap_or_default().layers.iter().take(1) {
+                out.extend(Signature::from_bundle(&self.signature_blob(&layer.digest)?));
+            }
+        }
+        Ok(out)
     }
 
     fn manifest(&self, id: &str) -> Result<Vec<u8>> {
@@ -414,11 +506,11 @@ impl<'a> Client<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use serde_json::json;
 
     use super::*;
+    use crate::check_signed;
+    use crate::signature::tests::{Signer, simple, statement};
 
     /// A registry that wants a token and serves fixed answers.
     #[derive(Default)]
@@ -514,6 +606,67 @@ mod tests {
             logins,
             ["https://auth.example/token?scope=repository%3Aa%2Fb%3Apull&service=a%20b"]
         );
+    }
+
+    /// Where a registry can have an image's bundles.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Bundles {
+        Nowhere,
+        Referrers,
+        Tag,
+    }
+
+    #[test]
+    fn signatures_are_found_wherever_cosign_puts_them() {
+        let signer = Signer::new();
+        for (old, bundles, count) in [
+            (false, Bundles::Nowhere, 0),
+            (true, Bundles::Nowhere, 1),
+            (false, Bundles::Referrers, 1),
+            (false, Bundles::Tag, 1),
+            (true, Bundles::Tag, 2),
+        ] {
+            let mut r = Registry::with_image(b"layer");
+            let digest = r.client().resolve().unwrap();
+            let tag = format!("{REPO}/manifests/sha256-{}", digest.hex());
+            if old {
+                let payload = simple(&digest).to_string();
+                let mut layer = r.add("blobs", SIMPLE_SIGNING, payload.as_bytes());
+                layer["annotations"] = json!({
+                    "dev.cosignproject.cosign/signature": signer.sign(payload.as_bytes())
+                });
+                let m = json!({ "mediaType": OCI_MANIFEST, "layers": [layer] }).to_string();
+                r.answers
+                    .insert(format!("{tag}.sig"), (OCI_MANIFEST.into(), m.into_bytes()));
+            }
+            if bundles != Bundles::Nowhere {
+                let bundle = signer
+                    .bundle("application/vnd.in-toto+json", &statement(&digest))
+                    .to_string();
+                let layer = r.add("blobs", BUNDLE, bundle.as_bytes());
+                let m = json!({ "artifactType": BUNDLE, "layers": [layer] }).to_string();
+                let mut m = r.add("manifests", OCI_MANIFEST, m.as_bytes());
+                m["artifactType"] = json!(BUNDLE);
+                // Not fetched: the registry has neither.
+                let mut scan = m.clone();
+                scan["digest"] = json!(Digest::of(b"scan").to_string());
+                let mut sbom = scan.clone();
+                scan["annotations"] = json!({ PREDICATE: "https://example.com/scan" });
+                sbom["artifactType"] = json!("application/spdx+json");
+                let index = json!({ "manifests": [scan, sbom, m] }).to_string();
+                let at = match bundles {
+                    Bundles::Referrers => format!("{REPO}/referrers/{digest}"),
+                    _ => tag,
+                };
+                r.answers.insert(at, (OCI_INDEX.into(), index.into_bytes()));
+            }
+            let found = r.client().signatures(&digest).unwrap();
+            assert_eq!(found.len(), count);
+            assert_eq!(
+                check_signed(&found, &digest, &signer.key()).is_ok(),
+                count > 0
+            );
+        }
     }
 
     #[test]

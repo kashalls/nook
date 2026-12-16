@@ -83,7 +83,8 @@ deploy() {
   }' >"$etc/$1.json"
   chmod 600 "$etc/$1.json"
   jq '{ image: .workload.image, digest, mounts: ([.workload.bind[]?.path]
-    + if .workload.capabilities // [] | index("smb_passwords") then ["/run/tarn"] else [] end) }' "$etc/$1.json" >"$etc/$1.image.json"
+    + if .workload.capabilities // [] | index("smb_passwords") then ["/run/tarn"] else [] end) }
+    + (.workload | if .signedBy then { signedBy } else {} end)' "$etc/$1.json" >"$etc/$1.image.json"
 }
 
 logs() { journalctl --no-pager -o short-precise -u "tarn-*@$1.service"; }
@@ -472,5 +473,28 @@ downloads=$(logs busybox | grep -c 'downloading public.ecr.aws')
 systemctl restart tarn-workload@busybox.service
 [ "$(logs busybox | grep -c 'downloading public.ecr.aws')" = "$downloads" ] || { logs busybox; fail "it was downloaded again"; }
 stop busybox
+
+if [ -n "${SIGNED_IMAGE:-}" ]; then
+  echo "--- signed images"
+  signed_by=$(jq -n --rawfile key "$SIGNED_KEY" '{ signedBy: $key }')
+  # As an update's image, which isn't tried again.
+  for what in BUNDLE OLD; do
+    digest=SIGNED_$what
+    deploy signed.next "$SIGNED_IMAGE" "${!digest}" "$signed_by"
+    systemctl start tarn-pack@signed.next.service || { logs signed.next; fail "$what: its signature isn't accepted"; }
+    [ "$(jq -r .wanted.digest /var/lib/tarn-images/signed.next/image.json)" = "${!digest}" ] || fail "$what: not packed"
+  done
+  deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" "$signed_by"
+  if systemctl start tarn-pack@theirs.next.service; then fail "another's signature is accepted"; fi
+  logs theirs.next | grep 'has no signature by the key' || { logs theirs.next; fail "it failed for another reason"; }
+  [ -z "$(ls /var/lib/tarn-fetch/theirs.next)" ] || fail "it was downloaded all the same"
+  # The packer checks too, whatever the downloader left for it.
+  deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" '{}'
+  systemctl start tarn-fetch@theirs.next.service
+  deploy theirs.next "$SIGNED_IMAGE" "$SIGNED_THEIRS" "$signed_by"
+  cp /var/lib/tarn-fetch/{signed,theirs}.next/signatures.json
+  if tarn-workload pack theirs.next 2>"$work/err"; then fail "the packer doesn't check signatures"; fi
+  grep 'has no signature by the key' "$work/err" || { cat "$work/err"; fail "it failed for another reason"; }
+fi
 
 echo "all passed"

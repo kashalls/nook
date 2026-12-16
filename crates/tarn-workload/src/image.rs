@@ -7,7 +7,9 @@ use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tarn_config::WantedImage;
-use tarn_oci::{Client, Config, Digest, Https, Layer, Limits, Reference, User};
+use tarn_oci::{
+    Client, Config, Digest, Https, Layer, Limits, Reference, Signature, User, check_signed,
+};
 
 use crate::linux::Paths;
 
@@ -18,6 +20,9 @@ pub const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
 } else {
     "amd64"
 };
+
+/// Where `fetch` leaves the image's signatures for `pack`.
+const SIGNATURES: &str = "signatures.json";
 
 /// What `pack` made, beside the image itself.
 #[derive(Debug, Serialize, Deserialize)]
@@ -54,7 +59,21 @@ pub fn fetch(paths: &Paths) -> anyhow::Result<()> {
     println!("downloading {name} ({})", wanted.digest);
     let ca = fs::read(CA_CERTIFICATES).context(CA_CERTIFICATES)?;
     let http = Https::new(&ca)?;
-    Client::new(&http, name, ARCHITECTURE).fetch(&wanted.digest, &paths.fetched)?;
+    let client = Client::new(&http, name, ARCHITECTURE);
+    let signatures = match &wanted.signed_by {
+        Some(key) => {
+            let found = client.signatures(&wanted.digest)?;
+            // Not worth downloading otherwise. The check that counts is `pack`'s.
+            check_signed(&found, &wanted.digest, key)?;
+            found
+        }
+        None => Vec::new(),
+    };
+    client.fetch(&wanted.digest, &paths.fetched)?;
+    fs::write(
+        paths.fetched.join(SIGNATURES),
+        serde_json::to_vec(&signatures)?,
+    )?;
     Ok(())
 }
 
@@ -64,6 +83,10 @@ pub fn pack(paths: &Paths) -> anyhow::Result<()> {
         return Ok(());
     }
     let name = wanted.image.parse()?;
+    if let Some(key) = &wanted.signed_by {
+        let found: Vec<Signature> = read(&paths.fetched.join(SIGNATURES))?;
+        check_signed(&found, &wanted.digest, key)?;
+    }
     let image = tarn_oci::stored(&name, ARCHITECTURE, &wanted.digest, &paths.fetched)?;
     let layers: Vec<_> = image
         .layers
