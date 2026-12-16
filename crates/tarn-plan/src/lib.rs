@@ -423,6 +423,12 @@ impl fmt::Display for Step {
                 if let Some(key) = &w.signed_by {
                     write!(f, "; must be signed by the key {}", key.fingerprint())?;
                 }
+                if !w.command.is_empty() {
+                    write!(f, "; running {}", w.command[0])?;
+                }
+                if !w.args.is_empty() {
+                    write!(f, "; with arguments from the config")?;
+                }
                 if !w.users.is_empty() {
                     write!(f, "; may act as {}", w.users.join(", "))?;
                 }

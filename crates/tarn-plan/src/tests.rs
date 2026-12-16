@@ -1063,6 +1063,8 @@ workloads:
     image: ghcr.io/a/b@{digest}
     users: [media]
     network: host
+    command: [/usr/sbin/smbd, --foreground]
+    args: [--password=secret]
     capabilities: [smb_passwords]
     bind: [ {{ dataset: tank/media, path: /media }} ]
     shares: [ {{ name: Films, path: /media/films }} ]
@@ -1071,7 +1073,7 @@ workloads:
     assert_eq!(p.steps.len(), 1);
     assert!(
         p.steps[0].to_string().ends_with(
-            "; may act as media; tank/media at /media ro; on the host's network, with any port it \
+            "; running /usr/sbin/smbd; with arguments from the config; may act as media; tank/media at /media ro; on the host's network, with any port it \
              opens; /media/films shared over SMB as \"Films\"; \
              may read their SMB password hashes"
         ),
