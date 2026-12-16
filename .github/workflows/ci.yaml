@@ -236,7 +236,7 @@ jobs:
           save: false
       - uses: $/.github/actions/apt
         with:
-          packages: crun erofs-utils iproute2 nftables nvme-cli systemd-cryptsetup zfsutils-linux
+          packages: crun erofs-utils iproute2 nfs-kernel-server nftables nvme-cli systemd-cryptsetup zfsutils-linux
       - name: Load the modules
         run: |
           sudo modprobe zfs
@@ -248,23 +248,7 @@ jobs:
       - name: Build
         run: cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-nvmet
       - name: Install the units as shipped
-        run: |
-          sudo install -m 0755 target/debug/nookd target/debug/nook-helper target/debug/nook-workload target/debug/nook-nvmet /usr/local/bin/
-          sudo install -D -m 0644 dist/systemd/nook.sysusers.conf /usr/lib/sysusers.d/nook.conf
-          sudo install -D -m 0644 dist/systemd/resolved-workloads.conf /etc/systemd/resolved.conf.d/nook-workloads.conf
-          sudo systemctl restart systemd-resolved.service
-          sudo systemd-sysusers
-          sudo install -m 0644 dist/systemd/nook-helper.service dist/systemd/nookd.service dist/systemd/nook-nvme.service dist/systemd/nook-{fetch,pack,mount,network,workload}@.service /etc/systemd/system/
-          systemd-analyze verify /etc/systemd/system/nook-helper.service /etc/systemd/system/nookd.service /etc/systemd/system/nook-nvme.service
-          # File-backed vdevs stand in for disks.
-          sudo mkdir -p /etc/systemd/system/nook-helper.service.d /var/tmp/nook-vdevs
-          printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/nook-helper --socket /run/nook/helper.sock --socket-group nook --approval-ca /etc/nook/pki/ca.pem --zfs-search-dir /var/tmp/nook-vdevs\n' \
-            | sudo tee /etc/systemd/system/nook-helper.service.d/ci.conf
-          target/debug/nookctl pki init -o pki --san localhost --san 127.0.0.1
-          sudo install -d -m 0700 /etc/nook/pki
-          sudo install -m 0600 pki/server.pem pki/server-key.pem pki/ca.pem /etc/nook/pki/
-          sudo systemctl daemon-reload
-          sudo systemctl start nookd.service
+        run: tests/install-host.sh localhost 127.0.0.1
       - name: Export a pool to import
         run: |
           for i in 0 1; do sudo truncate -s 256M "/var/tmp/nook-vdevs/d$i"; done
@@ -317,6 +301,41 @@ jobs:
           target/debug/nookctl apply -f import.yaml
           test "$(systemctl is-active nook-nvme.service)" = inactive
           test -z "$(sudo ls /sys/kernel/config/nvmet/subsystems)"
+      - name: Use volumes as Kubernetes does
+        run: |
+          nookctl=target/debug/nookctl
+          host=nqn.2026-12.io.github.kashalls:nook-csi:ci
+          { cat import.yaml; cat <<EOF; } > csi.yaml
+              - { name: nookci/k8s, owner: { uid: 0, gid: 0, mode: "0777" } }
+            provisioning:
+              - { name: k8s, parent: nookci/k8s, hosts: [ "$host" ] }
+          host: { hostname: $(hostname) }
+          shares:
+            nfs:
+              - dataset: nookci/k8s
+                children: true
+                clients: [ { hosts: 127.0.0.1, access: rw, squash: none } ]
+          EOF
+          $nookctl apply -f csi.yaml
+          $nookctl pki client --ca-key pki/ca-key.pem --name k8s --role provision -o csi
+          mkdir csi/host csi/nvme
+          cp pki/ca.pem csi/host/ca.crt
+          cp csi/k8s.pem csi/host/tls.crt
+          cp csi/k8s-key.pem csi/host/tls.key
+          $nookctl nvme-key "$host" > csi/nvme/ci
+          $nookctl nvme
+          bin=$(cargo test -p nook-csi --test real --locked --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "real") | .executable')
+          if ! sudo NOOK_CSI_HOST=127.0.0.1:51000 NOOK_CSI_PKI=csi/host NOOK_CSI_KEYS=csi/nvme "$bin" --nocapture; then
+            sudo dmesg | tail -n 40
+            sudo journalctl -n 60 --no-pager -u nook-helper -u nookd -u nook-nvme -u nfs-server
+            exit 1
+          fi
+          # Nothing is left, and it isn't the config's business that anything was there.
+          $nookctl plan -f csi.yaml | grep 'No changes'
+          test "$(sudo zfs list -H -o name -r nookci/k8s)" = nookci/k8s
+          test "$(systemctl is-active nook-nvme.service)" = inactive
+          $nookctl apply -f import.yaml
       - name: Run a workload
         run: |
           set -x

@@ -19,6 +19,7 @@ description: "The crates, and how to test a change."
 | `nook-oci` | Downloads, checks and packs container images |
 | `nook-workload` | Runs the steps of a workload |
 | `nook-nvmet` | Sets up the kernel's NVMe target |
+| `nook-csi` | The storage driver for Kubernetes, which runs in the cluster |
 | `nook-dash` | The dashboard that `nookctl` and the console draw |
 | `nookctl` | The CLI, for Linux, macOS and Windows |
 
@@ -30,6 +31,7 @@ description: "The crates, and how to test a change."
 | `host.network` | `/etc/systemd/network/10-nook-NN.network`, one per interface | `systemd-networkd`, restarted when any change |
 | `host.logging` | `/etc/nook/logging.json` | `nook-logship`, restarted to use it |
 | `storage.snapshotPolicies` | `/etc/nook/snapshots.json` | `nook-helper`, every minute |
+| `storage.provisioning` | `/etc/nook/provisioners.json`, and what they offer over NVMe in `/etc/nook/nvme-provisioned.json` | `nook-helper` and `nook-nvmet` |
 | `shares.nfs` | `/etc/exports.d/nook.exports`, with `mp` so that only mounted datasets are exported | The kernel NFS server, started, reloaded or stopped to match |
 | `shares.nvme` | `/etc/nook/nvme.json` | `nook-nvmet`, which sets up the kernel's target through configfs |
 

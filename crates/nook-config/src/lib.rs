@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, SignedBy};
 pub use nvme::{
     NVME_DEVICES, NVME_KEYS, NVME_PORT, NVME_PROVISIONED, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare,
-    NvmeTarget, nvme_key, nvme_name, valid_host_nqn, valid_nvme_key,
+    NvmeTarget, nvme_key, nvme_name, nvme_volume, valid_host_nqn, valid_nvme_key,
 };
 pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,

@@ -1,0 +1,40 @@
+# Nook's storage driver for Kubernetes: the driver, and the programs of
+# e2fsprogs that it runs, with no shell.
+FROM stagex/pallet-rust AS fetch
+WORKDIR /src
+COPY --from=nook/source Cargo.toml Cargo.lock ./
+COPY --from=nook/source crates ./crates
+RUN cargo fetch --locked --target x86_64-unknown-linux-musl
+
+FROM fetch AS build
+ENV CARGO_INCREMENTAL=0 RUSTFLAGS="-C target-feature=+crt-static"
+RUN --network=none cargo build --frozen --release --target x86_64-unknown-linux-musl --bin nook-csi
+
+FROM stagex/pallet-clang-gnu-busybox AS collect
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/user-e2fsprogs . /
+RUN --network=none <<-EOF
+	set -euo pipefail
+	for name in mke2fs e2fsck resize2fs; do
+		program=$(command -v "$name")
+		mkdir -p /rootfs/usr/bin
+		cp -L "$program" "/rootfs/usr/bin/$name"
+		ldd "$program" >/tmp/libraries
+		if grep '^Error\|not found' /tmp/libraries; then exit 1; fi
+		grep -o '/[^ ]*' /tmp/libraries
+	done | sort -u >/tmp/files
+	while read -r file; do
+		dir=$(cd "$(dirname "$file")" && pwd -P)
+		mkdir -p "/rootfs$dir"
+		cp -L "$file" "/rootfs$dir/"
+	done </tmp/files
+	ln -s mke2fs /rootfs/usr/bin/mkfs.ext4
+	find /rootfs -type f -exec ls -l {} +
+EOF
+
+FROM stagex/core-filesystem
+COPY --from=collect /rootfs/ /
+COPY --from=build /src/target/x86_64-unknown-linux-musl/release/nook-csi /usr/bin/
+USER 0:0
+ENV PATH=/usr/bin
+ENTRYPOINT ["/usr/bin/nook-csi"]

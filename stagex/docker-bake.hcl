@@ -27,6 +27,10 @@ variable "SAMBA_TAGS" {
   default = "nook/samba"
 }
 
+variable "CSI_TAGS" {
+  default = "ghcr.io/kashalls/nook-csi:dev"
+}
+
 group "default" {
   targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
 }
@@ -153,6 +157,16 @@ target "samba-image" {
     "nook/samba"  = "target:samba"
   }
   tags = split(",", SAMBA_TAGS)
+}
+
+# The storage driver for Kubernetes, not part of the OS either.
+target "csi-image" {
+  inherits = ["_package"]
+  context  = "stagex/workloads/csi"
+  contexts = {
+    "nook/source" = "."
+  }
+  tags = split(",", CSI_TAGS)
 }
 
 target "binaries" {

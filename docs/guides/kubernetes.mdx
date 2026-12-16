@@ -1,0 +1,102 @@
+---
+title: "Kubernetes"
+description: "Give pods volumes on the host, made and destroyed as they are claimed."
+---
+
+`nook-csi` is a storage driver (CSI) for Kubernetes. A claim becomes a dataset or a volume on the host, and is destroyed with it.
+
+| StorageClass | On the host | Use it for |
+| --- | --- | --- |
+| `nook-files` | A dataset with a quota, over NFS | Files that pods on several machines use at once |
+| `nook-block` | A [volume](/guides/storage#volumes) with ext4, over NVMe/TCP | Databases and anything else that one pod has to itself |
+
+The machines need to be `amd64`, with the kernel module `nvme-tcp` loaded for `nook-block`.
+
+## Set it up
+
+<Steps>
+  <Step title="Give Kubernetes a dataset">
+    Every machine of the cluster connects under a name that ends in its own: `nqn.2026-12.io.github.kashalls:nook-csi:<node>`.
+
+    ```yaml
+    host:
+      hostname: nas
+    storage:
+      datasets:
+        - { name: tank/k8s, owner: { uid: 0, gid: 0, mode: "0777" } }
+      provisioning:
+        - name: k8s
+          parent: tank/k8s
+          hosts:
+            - nqn.2026-12.io.github.kashalls:nook-csi:worker-1
+            - nqn.2026-12.io.github.kashalls:nook-csi:worker-2
+    shares:
+      nfs:
+        - dataset: tank/k8s
+          children: true
+          clients: [ { hosts: 10.0.10.0/24, access: rw, squash: none } ]
+    ```
+
+    <Warning>
+      From then on, the cluster can destroy every volume that it made, without asking you. It can't touch anything else on the host.
+    </Warning>
+  </Step>
+  <Step title="Make its certificate and keys">
+    ```sh
+    nookctl pki client --ca-key pki/ca-key.pem --name k8s --role provision -o k8s
+    mkdir keys
+    for node in worker-1 worker-2; do
+      nookctl nvme-key "nqn.2026-12.io.github.kashalls:nook-csi:$node" > "keys/$node"
+    done
+    ```
+  </Step>
+  <Step title="Hand them to the cluster">
+    ```sh
+    kubectl create namespace nook-csi
+    kubectl -n nook-csi create configmap nook-csi --from-literal=host=nas.lan
+    kubectl -n nook-csi create secret generic nook-csi-host \
+      --from-file=ca.crt=pki/ca.pem --from-file=tls.crt=k8s/k8s.pem --from-file=tls.key=k8s/k8s-key.pem
+    kubectl -n nook-csi create secret generic nook-csi-nvme --from-file=keys
+    rm -r keys
+    ```
+  </Step>
+  <Step title="Install the driver">
+    With the host's version for `ref`:
+
+    ```sh
+    kubectl apply -k 'https://github.com/kashalls/nook//dist/kubernetes?ref=v0.3.0'
+    ```
+  </Step>
+  <Step title="Claim a volume">
+    ```yaml
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: data
+    spec:
+      storageClassName: nook-block
+      accessModes: [ ReadWriteOnce ]
+      resources: { requests: { storage: 10Gi } }
+    ```
+  </Step>
+</Steps>
+
+On Talos Linux, load the module in the machine config:
+
+```yaml
+machine:
+  kernel:
+    modules:
+      - name: nvme_tcp
+```
+
+## What to know
+
+- **Growing.** Raise the claim's `storage`. Pods keep running and see the new size within a minute or two. Nothing shrinks.
+- **Space.** `nook-block` takes space as it is written. Set `sparse: "false"` in a StorageClass of your own to set it all aside.
+- **Raw devices.** `volumeMode: Block` works with `nook-block`.
+- **When a machine dies,** Kubernetes moves a `nook-block` volume to another one only once the first is gone from the cluster or marked `out-of-service`. The host cuts the old connection before it lets the new machine in.
+- **When the host reboots,** pods wait for it and go on.
+- **A new machine** has to be in `hosts` and needs a key in the secret `nook-csi-nvme`, for `nook-block` only.
+- **Backups.** The volumes aren't in `storage.snapshotPolicies` or [replication](/guides/replication), and Kubernetes' snapshots aren't supported. Back them up from the cluster.
+- **Who can read what.** Any machine in `clients` can read all of `nook-files`, since NFS trusts machines. The key of a `nook-block` volume's machine opens only what the cluster gave that machine.
