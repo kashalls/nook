@@ -7,13 +7,13 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, ensure};
 use nix::sched::{CloneFlags, setns};
-use tarn_config::{Capability, Deployment, ID_BASE, Port, Protocol, WorkloadNetwork};
+use tarn_config::{Capability, Deployment, ID_BASE, Port, Protocol, Workload, WorkloadNetwork};
 use tarn_oci::GATEWAY;
 
 use crate::image::read;
@@ -23,6 +23,13 @@ use crate::run::IDS;
 
 /// Set aside for testing network equipment (RFC 2544), so no real network has it.
 const SUBNET: &str = "198.18.0.0/15";
+/// Unique local addresses (RFC 4193). They never leave the host, so it doesn't
+/// matter that every Tarn host uses the same ones.
+const SUBNET6: &str = "fd54:6172:6e77::/64";
+/// The host's address on every container's link.
+const GATEWAY6: &str = "fe80::1";
+/// How neighbours find each other's hardware address, as ARP does for IPv4.
+const NEIGHBOURS: &str = "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert }";
 /// Every workload's link, by its name on the host.
 const LINKS: &str = "\"tarn-w*\"";
 /// The only name of the link in the container.
@@ -34,12 +41,14 @@ pub const CONTAINER_LINK: &str = "eth0";
 struct Link {
     /// Its name on the host.
     name: String,
-    /// The container's address.
+    /// The container's addresses.
     address: Ipv4Addr,
+    /// None if the workload has IPv6 turned off.
+    address6: Option<Ipv6Addr>,
 }
 
 impl Link {
-    fn new(id_base: u32) -> anyhow::Result<Self> {
+    fn new(id_base: u32, ipv6: bool) -> anyhow::Result<Self> {
         let offset = id_base
             .checked_sub(ID_BASE)
             .filter(|o| o % IDS == 0)
@@ -48,6 +57,10 @@ impl Link {
         Ok(Self {
             name: format!("tarn-w{n}"),
             address: Ipv4Addr::from_bits(Ipv4Addr::new(198, 18, 0, 1).to_bits() + n),
+            address6: ipv6.then(|| {
+                let first = Ipv6Addr::new(0xfd54, 0x6172, 0x6e77, 0, 0, 0, 0, 1);
+                Ipv6Addr::from_bits(first.to_bits() + u128::from(n))
+            }),
         })
     }
 }
@@ -58,14 +71,17 @@ pub const HOST_RESOLVER: &str = "nameserver 127.0.0.53\n";
 
 /// The container's `/etc/hosts`. Many programs look their own name up, and
 /// without it here wait for a DNS server that doesn't know it.
-pub fn hosts(network: WorkloadNetwork, name: &str, id_base: u32) -> anyhow::Result<String> {
-    let address = match network {
-        WorkloadNetwork::Private => Link::new(id_base)?.address,
-        WorkloadNetwork::Host => Ipv4Addr::new(127, 0, 1, 1),
+pub fn hosts(workload: &Workload, id_base: u32) -> anyhow::Result<String> {
+    let name = &workload.name;
+    let own = match workload.network {
+        WorkloadNetwork::Private => {
+            let link = Link::new(id_base, workload.ipv6)?;
+            let own6 = link.address6.map(|a| format!("{a} {name}\n"));
+            format!("{} {name}\n{}", link.address, own6.unwrap_or_default())
+        }
+        WorkloadNetwork::Host => format!("127.0.1.1 {name}\n"),
     };
-    Ok(format!(
-        "127.0.0.1 localhost\n::1 localhost\n{address} {name}\n"
-    ))
+    Ok(format!("127.0.0.1 localhost\n::1 localhost\n{own}"))
 }
 
 /// What holds for all workloads: the host routes for them and nobody else, and
@@ -85,8 +101,10 @@ table inet tarn {{
     iifname {LINKS} ct state established,related accept
     iifname {LINKS} ip daddr {GATEWAY} udp dport 53 accept
     iifname {LINKS} ip daddr {GATEWAY} tcp dport 53 accept
+    iifname {LINKS} {NEIGHBOURS} accept
     iifname {LINKS} drop
     iifname != \"lo\" ip daddr {SUBNET} drop
+    iifname != \"lo\" ip6 daddr {SUBNET6} drop
   }}
 }}
 "
@@ -101,21 +119,47 @@ fn no_table(table: &str) -> String {
 /// A workload's own rules. A packet passes only if no table drops it, so these
 /// can't allow what [`shared_rules`] doesn't.
 fn rules(table: &str, link: &Link, ports: &[Port]) -> String {
-    let Link { name, address } = link;
-    let ports = |from: &str| -> String {
+    let Link {
+        name,
+        address,
+        address6,
+    } = link;
+    // Nobody on the LAN can be answered from behind a link-local address.
+    let ports = |from: &str, from6: &str| -> String {
         ports.iter().map(|p| {
             let protocol = match p.protocol {
                 Protocol::Tcp => "tcp",
                 Protocol::Udp => "udp",
             };
-            format!(
-                "    {from}ip daddr != {SUBNET} fib daddr type local {protocol} dport {} dnat ip to {address}:{}\n",
-                p.host, p.container
-            )
+            let to = format!("fib daddr type local {protocol} dport {} dnat", p.host);
+            let container = p.container;
+            let mut rules =
+                format!("    {from}ip daddr != {SUBNET} {to} ip to {address}:{container}\n");
+            if let Some(a) = address6 {
+                rules += &format!("    {from6}ip6 daddr != {{ {SUBNET6}, fe80::/10 }} {to} ip6 to [{a}]:{container}\n");
+            }
+            rules
         })
         .collect()
     };
-    let (outside, host) = (ports(""), ports("ip daddr != 127.0.0.0/8 "));
+    let outside = ports("", "");
+    let host = ports("ip daddr != 127.0.0.0/8 ", "ip6 daddr != ::1 ");
+    let (source6, workloads6) = match address6 {
+        Some(a) => (
+            format!(
+                "    iifname \"{name}\" {NEIGHBOURS} accept
+    iifname \"{name}\" ip6 saddr != {a} drop\n"
+            ),
+            format!(
+                "    ip6 daddr {a} ct status dnat accept
+    ip6 daddr {a} meta skuid >= {ID_BASE} drop\n"
+            ),
+        ),
+        None => (
+            format!("    iifname \"{name}\" meta nfproto ipv6 drop\n"),
+            String::new(),
+        ),
+    };
     // Workloads that use another's port, or their own, through the host's
     // address would otherwise get answers from an address they never asked.
     // What the host and workloads on its network send goes through `output`.
@@ -123,9 +167,8 @@ fn rules(table: &str, link: &Link, ports: &[Port]) -> String {
         "{}table inet {table} {{
   chain source {{
     type filter hook prerouting priority raw; policy accept;
-    iifname \"{name}\" meta nfproto ipv6 drop
     iifname \"{name}\" ip saddr != {address} drop
-  }}
+{source6}  }}
   chain forward {{
     type filter hook forward priority filter; policy accept;
     oifname \"{name}\" ct state established,related accept
@@ -142,7 +185,7 @@ fn rules(table: &str, link: &Link, ports: &[Port]) -> String {
     type filter hook output priority filter; policy accept;
     ip daddr {address} ct status dnat accept
     ip daddr {address} meta skuid >= {ID_BASE} drop
-  }}
+{workloads6}  }}
   chain postrouting {{
     type nat hook postrouting priority srcnat; policy accept;
     iifname \"{name}\" oifname != {LINKS} masquerade
@@ -185,6 +228,25 @@ fn namespace(paths: &Paths) -> PathBuf {
     Path::new("/run/netns").join(own(paths))
 }
 
+/// Let the kernel forward IPv6, unless the host has it turned off.
+fn forward_ipv6() -> anyhow::Result<bool> {
+    let conf = Path::new("/proc/sys/net/ipv6/conf");
+    let is = |path: &Path, value: &str| fs::read_to_string(path).is_ok_and(|v| v.trim() == value);
+    if !is(&conf.join("default/disable_ipv6"), "0") {
+        return Ok(false);
+    }
+    // A host that forwards doesn't listen to routers, so one whose kernel does
+    // that itself would lose its own addresses.
+    for link in fs::read_dir(conf)? {
+        let accept = link?.path().join("accept_ra");
+        if is(&accept, "1") {
+            fs::write(&accept, "2").with_context(|| accept.display().to_string())?;
+        }
+    }
+    fs::write(conf.join("all/forwarding"), "1").context("turn on IPv6 forwarding")?;
+    Ok(true)
+}
+
 pub fn connect(paths: &Paths) -> anyhow::Result<()> {
     disconnect(paths)?;
     let Deployment {
@@ -195,8 +257,12 @@ pub fn connect(paths: &Paths) -> anyhow::Result<()> {
         let this = std::process::id().to_string();
         return command("ip", &["netns", "attach", &own(paths), &this]);
     }
-    let link = Link::new(id_base)?;
-    let Link { name, address } = &link;
+    let link = Link::new(id_base, workload.ipv6)?;
+    let Link {
+        name,
+        address,
+        address6,
+    } = &link;
     let (own, address) = (own(paths), format!("{address}/32"));
     let gateway = format!("{GATEWAY}/32");
 
@@ -227,6 +293,20 @@ pub fn connect(paths: &Paths) -> anyhow::Result<()> {
         ip(&format!("-n {own} {args}"))?;
     }
     fs::write("/proc/sys/net/ipv4/ip_forward", "1").context("turn on forwarding")?;
+    if let Some(address6) = address6
+        && forward_ipv6()?
+    {
+        // Nobody else is on the link, so there is no need to wait and see
+        // whether an address is taken.
+        for args in [
+            format!("address add {GATEWAY6}/64 dev {name} nodad"),
+            format!("route add {address6}/128 dev {name}"),
+            format!("-n {own} address add {address6}/128 dev {CONTAINER_LINK} nodad"),
+            format!("-n {own} route add default via {GATEWAY6} dev {CONTAINER_LINK}"),
+        ] {
+            ip(&args)?;
+        }
+    }
 
     // The capability itself means nothing here: the kernel wants it in the
     // namespace the network belongs to, the host's.
@@ -253,25 +333,36 @@ mod tests {
 
     #[test]
     fn every_workload_has_its_own_link() {
-        let link = |n: u32| Link::new(ID_BASE + n * IDS).unwrap();
+        let link = |n: u32| Link::new(ID_BASE + n * IDS, true).unwrap();
         assert_eq!(link(0).name, "tarn-w0");
         assert_eq!(link(0).address, Ipv4Addr::new(198, 18, 0, 1));
+        assert_eq!(link(0).address6.unwrap().to_string(), "fd54:6172:6e77::1");
         assert_eq!(link(256).address, Ipv4Addr::new(198, 18, 1, 1));
+        assert_eq!(
+            link(256).address6.unwrap().to_string(),
+            "fd54:6172:6e77::101"
+        );
         let last = link((u32::MAX - ID_BASE) / IDS);
         assert!(last.address < GATEWAY && last.name.len() < 16, "{last:?}");
-        assert!(Link::new(0).is_err() && Link::new(ID_BASE + 1).is_err());
+        assert!(Link::new(0, true).is_err() && Link::new(ID_BASE + 1, true).is_err());
     }
 
     #[test]
     fn a_container_knows_its_own_name() {
-        assert_eq!(
-            hosts(WorkloadNetwork::Private, "files", ID_BASE + IDS).unwrap(),
-            "127.0.0.1 localhost\n::1 localhost\n198.18.0.2 files\n"
-        );
-        assert_eq!(
-            hosts(WorkloadNetwork::Host, "files", ID_BASE + IDS).unwrap(),
-            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 files\n"
-        );
+        for (network, own) in [
+            (
+                r#""network": "private""#,
+                "198.18.0.2 files\nfd54:6172:6e77::2 files\n",
+            ),
+            (r#""ipv6": false"#, "198.18.0.2 files\n"),
+            (r#""network": "host""#, "127.0.1.1 files\n"),
+        ] {
+            let workload = format!(r#"{{ "name": "files", "image": "a", {network} }}"#);
+            assert_eq!(
+                hosts(&serde_json::from_str(&workload).unwrap(), ID_BASE + IDS).unwrap(),
+                format!("127.0.0.1 localhost\n::1 localhost\n{own}")
+            );
+        }
     }
 
     #[test]
@@ -281,7 +372,7 @@ mod tests {
             container,
             protocol,
         };
-        let link = Link::new(ID_BASE).unwrap();
+        let link = Link::new(ID_BASE, true).unwrap();
         let r = rules(
             "tarn-app",
             &link,
@@ -295,11 +386,24 @@ mod tests {
             dnat,
             [
                 "tcp dport 8080 dnat ip to 198.18.0.1:80",
-                "udp dport 53 dnat ip to 198.18.0.1:5353"
+                "tcp dport 8080 dnat ip6 to [fd54:6172:6e77::1]:80",
+                "udp dport 53 dnat ip to 198.18.0.1:5353",
+                "udp dport 53 dnat ip6 to [fd54:6172:6e77::1]:5353"
             ]
             .repeat(2),
             "from outside, and from the host itself"
         );
-        assert!(!rules("tarn-app", &link, &[]).contains("dnat ip to"));
+        assert!(!rules("tarn-app", &link, &[]).contains("dnat ip"));
+
+        let link = Link::new(ID_BASE, false).unwrap();
+        let r = rules("tarn-app", &link, &[port(8080, 80, Protocol::Tcp)]);
+        assert!(
+            r.contains("dnat ip to 198.18.0.1:80") && !r.contains("ip6"),
+            "{r}"
+        );
+        assert!(
+            r.contains("iifname \"tarn-w0\" meta nfproto ipv6 drop"),
+            "{r}"
+        );
     }
 }

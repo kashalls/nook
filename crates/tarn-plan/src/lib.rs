@@ -452,6 +452,9 @@ impl fmt::Display for Step {
                     };
                     write!(f, "; host port {}/{protocol} to {}", p.host, p.container)?;
                 }
+                if !w.ipv6 {
+                    write!(f, "; without IPv6")?;
+                }
                 for s in &w.shares {
                     write!(f, "; {} shared over SMB as {:?}", s.path, s.name)?;
                 }

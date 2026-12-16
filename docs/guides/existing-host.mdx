@@ -9,7 +9,7 @@ Tarn's daemons also run on a Linux host with the ZFS module loaded, as two syste
 - `tarnd.service` runs as `tarn` with no capabilities, a read-only view of the system, and its TLS keys passed in as systemd credentials.
 
 <Warning>
-Starting a workload turns on IPv4 forwarding and blocks all forwarding that isn't for workloads. Don't run workloads next to Docker or on a router.
+Starting a workload turns on IPv4 and IPv6 forwarding and blocks all forwarding that isn't for workloads. Don't run workloads next to Docker or on a router.
 </Warning>
 
 <Steps>

@@ -179,6 +179,7 @@ The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious imag
 - Each workload has its own network namespace, reachable only on the ports its config lists. `network: host` is for apps that need broadcast or multicast, and the plan says so. Such a workload has no rights over the network, because its user namespace doesn't own it, but it does reach what listens on the host's loopback.
 - That namespace belongs to the host, so even the container's root can't change its addresses or firewall. The kernel forwards its traffic, which costs far less than a proxy in user space; a step of its own sets up the link and the nftables rules, and has the right to change the network but none to files.
 - A container with its own network can't reach the host's services, only its DNS resolver.
+- Containers have IPv6 the way they have IPv4: a private address, translated to the host's. One of the LAN's own addresses would need the router to delegate a prefix, which many don't, and would change with it.
 
 ## Dataset bindings and the capability model
 

@@ -50,12 +50,16 @@ Each workload has a network of its own.
 
 | From | To | Allowed |
 | --- | --- | --- |
-| Outside | The workload | Only its `ports`, on every address of the host |
+| Outside | The workload | Only its `ports`, on every address of the host except IPv6 link-local ones (`fe80::`) |
 | The workload | The LAN and the internet | Yes |
 | The workload | Other workloads | Only their `ports` |
 | The workload | The host | Only its DNS resolver |
 
-The workload sees the real address of whoever connects. Containers use addresses in 198.18.0.0/15, and only IPv4 so far.
+The workload sees the real address of whoever connects. Containers use addresses in 198.18.0.0/15 and fd54:6172:6e77::/64, which never leave the host: what they send goes out from the host's own address.
+
+IPv6 works when the host has it. Ports then answer on the host's public IPv6 addresses too, so they can be reached from the internet unless your router blocks that. With `ipv6: false`, a workload has only IPv4, and so do its ports.
+
+Programs that follow the usual address rules still pick IPv4 first for a name that has both.
 
 ### Use the host network
 

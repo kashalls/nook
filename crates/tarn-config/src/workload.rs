@@ -47,6 +47,10 @@ pub struct Workload {
     pub bind: Vec<Binding>,
     #[serde(default)]
     pub network: WorkloadNetwork,
+    /// Off, the container has only IPv4, and its ports don't answer on the
+    /// host's IPv6 addresses.
+    #[serde(default = "on", skip_serializing_if = "Clone::clone")]
+    pub ipv6: bool,
     /// Ports of the host's that lead to the container.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<Port>,
@@ -55,6 +59,10 @@ pub struct Workload {
     /// For an SMB server: what it shares, in [`SHARES_FILE`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<Share>,
+}
+
+fn on() -> bool {
+    true
 }
 
 /// A folder that an SMB server offers under a name.
@@ -380,6 +388,12 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
                 "with network: host the workload's ports are already the host's",
             );
         }
+        if w.network == WorkloadNetwork::Host && !w.ipv6 {
+            e.push(
+                format!("{p}.ipv6"),
+                "can't be turned off with network: host, where the workload has the host's addresses",
+            );
+        }
         if w.network == WorkloadNetwork::Host
             && w.capabilities.contains(&Capability::NetBindService)
         {
@@ -605,6 +619,7 @@ workloads:
       - { dataset: tank/media, path: /media }
       - { dataset: old, path: /media-old }
     ports: [ { host: 8096, container: 8096 }, { host: 8096, container: 1, protocol: udp } ]
+    ipv6: false
   - name: plain
     image: ghcr.io/a/b:1
 "#;
@@ -613,6 +628,7 @@ workloads:
         assert_eq!(cfg.workloads[0].bind[1].access, Access::Ro);
         let plain = &cfg.workloads[1];
         assert_eq!(plain.network, WorkloadNetwork::Private);
+        assert!(plain.ipv6 && !cfg.workloads[0].ipv6);
         assert_eq!(plain.signed_by, None);
         assert!(plain.capabilities.is_empty() && plain.ports.is_empty());
         assert_eq!(plain.owner(&cfg), None);
@@ -628,7 +644,7 @@ workloads:
         let e = errors(
             r#"
   - { name: ../up, image: "alpine:3", user: nobody, env: { "A=B": x } }
-  - { name: a, image: "ghcr.io/a/b:1", network: host, capabilities: [net_bind_service], command: [""], args: ["a\0"], ports: [ { host: 80, container: 80 } ] }
+  - { name: a, image: "ghcr.io/a/b:1", network: host, ipv6: false, capabilities: [net_bind_service], command: [""], args: ["a\0"], ports: [ { host: 80, container: 80 } ] }
   - { name: a, image: "ghcr.io/a/b:1", bind: [ { dataset: tank/a, path: /a } ] }
   - name: b
     image: ghcr.io/a/b:1
@@ -660,6 +676,7 @@ workloads:
             "workloads[1].args: can't contain a NUL",
             "workloads[1].command: doesn't name a program",
             "workloads[1].ports: with network: host",
+            "workloads[1].ipv6: can't be turned off with network: host",
             "workloads[1].capabilities: net_bind_service doesn't work",
             "workloads[2]: duplicate workload name",
             "workloads[2].user: needed to own",
