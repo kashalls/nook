@@ -20,6 +20,11 @@ mod linux {
     use std::path::PathBuf;
 
     use clap::{Parser, Subcommand};
+    use tarn_config::NEXT;
+
+    /// Tells systemd not to try again: whoever asked is told instead, and the
+    /// workload still runs its old image.
+    const NO_RETRY: i32 = 3;
 
     #[derive(Parser)]
     #[command(version)]
@@ -71,7 +76,7 @@ mod linux {
             // Units pass their instance name, which anyone who can start units
             // can choose.
             anyhow::ensure!(
-                tarn_config::valid_label(&name),
+                tarn_config::valid_label(name.strip_suffix(NEXT).unwrap_or(&name)),
                 "{name:?} is not a workload's name"
             );
             Ok(Self {
@@ -87,7 +92,13 @@ mod linux {
 
     pub fn main() -> anyhow::Result<()> {
         match Args::parse().step {
-            Step::Fetch { name } => crate::image::fetch(&Paths::new(name)?),
+            Step::Fetch { name } => match crate::image::fetch(&Paths::new(name.clone())?) {
+                Err(e) if name.ends_with(NEXT) => {
+                    eprintln!("Error: {e:?}");
+                    std::process::exit(NO_RETRY)
+                }
+                r => r,
+            },
             Step::Pack { name } => crate::image::pack(&Paths::new(name)?),
             Step::Prepare { name } => crate::mounts::prepare(&Paths::new(name)?),
             Step::Passwords { name } => crate::mounts::passwords(&Paths::new(name)?),

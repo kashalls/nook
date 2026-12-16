@@ -221,7 +221,10 @@ jobs:
           tarnctl=target/debug/tarnctl
           state() {
             for _ in $(seq 60); do
-              if $tarnctl workloads | grep -qE "^pause +$1 "; then return; fi
+              if $tarnctl workloads | grep -qE "^pause +$1 "; then
+                # Its unit runs a moment before the container in it does.
+                if [ "$1" != running ] || pgrep -x pause >/dev/null; then return; fi
+              fi
               sleep 1
             done
             $tarnctl workloads
@@ -275,12 +278,26 @@ jobs:
           $tarnctl plan -f workload.yaml | grep 'snapshot tarnci/media first'
           $tarnctl apply -f workload.yaml
           state running
-          $tarnctl workload logs pause | grep 'packing registry.k8s.io/pause:3.9'
+          # The old one ran until the new image was ready.
+          $tarnctl workload logs pause | tee log
+          packed=$(grep -n 'packing registry.k8s.io/pause:3.9' log | cut -d: -f1)
+          test "$packed" -lt "$(grep -n 'Shutting down' log | tail -1 | cut -d: -f1)"
+          test "$(wc -l <<<"$packed")" = 1
+          sudo test ! -e /var/lib/tarn-fetch/pause.next
+          sudo test ! -e /var/lib/tarn-images/pause.next
+          pid=$(pgrep -x pause)
+          sed "s/pause:3.9/pause@sha256:$(printf '0%.0s' {1..64})/" workload.yaml > missing.yaml
+          if $tarnctl apply -f missing.yaml 2>err; then exit 1; fi
+          grep 'pause is as it was' err
+          test "$(pgrep -x pause)" = "$pid"
+          $tarnctl plan -f workload.yaml | grep 'No changes'
+          test "$(sudo zfs list -H -o name -t snapshot tarnci/media | wc -l)" = 1
           sudo zfs list -H -o name -t snapshot tarnci/media | grep '@tarn-update-pause-'
           $tarnctl apply -f import.yaml
           $tarnctl workloads | grep 'no workloads'
           test -z "$(pgrep -x pause)"
           sudo test ! -e /var/lib/tarn-images/pause
+          sudo test ! -e /var/lib/tarn-fetch/pause.next
           test "$(systemctl show -P MemoryMax tarn-workload@pause.service)" = infinity
           findmnt -n /tarnci/media
       - name: The tarn user can't change anything without a signature

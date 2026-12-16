@@ -939,6 +939,15 @@ fn an_update_is_preceded_by_snapshots_of_a_stopped_workload() {
     assert!(!has(&left, "tarn-update-app-a"), "{left:?}");
     assert!(has(&left, "tarn-update-app-2-a"), "{left:?}");
 
+    h.sys.miss_image(&format!("sha256:{:064}", 4));
+    let p = h.plan(&with(4, "2G", "tank/apps"));
+    assert!(p.steps[0].downloads_first());
+    let e = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
+    assert!(e.to_string().contains("app is as it was"), "{e}");
+    assert!(h.sys.runs("app"));
+    assert_eq!(ours().len(), 6, "no snapshot without an update");
+    assert!(!h.plan(&with(2, "3G", "tank/apps")).steps[0].downloads_first());
+
     h.zfs.fail_next("snapshot");
     let p = h.plan(&with(3, "2G", "tank/apps"));
     let e = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();

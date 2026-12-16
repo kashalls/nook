@@ -163,6 +163,10 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             s(sys.set_owner(&path, to.uid, to.gid, to.mode_bits()))
         }
         Step::DeployWorkload { from, to } => {
+            if step.downloads_first() {
+                sys.stage_workload(to)
+                    .map_err(|e| format!("{e}; {} is as it was", to.workload.name))?;
+            }
             let datasets = from
                 .as_ref()
                 .map(|from| to.snapshots_after(from))

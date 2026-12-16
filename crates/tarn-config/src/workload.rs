@@ -230,6 +230,10 @@ impl Deployment {
     }
 }
 
+/// What follows a workload's name in the steps that get its next image while it
+/// still runs. No workload's name has a dot.
+pub const NEXT: &str = ".next";
+
 /// The image to run, and where it needs folders to mount datasets on: it is
 /// read-only, so they have to be packed with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -142,6 +142,18 @@ pub enum Step {
 }
 
 impl Step {
+    /// Whether the step waits for an image to download before it changes
+    /// anything: an update leaves the old one running until then.
+    pub fn downloads_first(&self) -> bool {
+        match self {
+            Step::DeployWorkload {
+                from: Some(from),
+                to,
+            } => from.wanted() != to.wanted(),
+            _ => false,
+        }
+    }
+
     /// Steps that write to disks which may hold data, and keeping fewer
     /// snapshots, which destroys the oldest. Property changes are never
     /// destructive because properties that can discard data are not accepted.

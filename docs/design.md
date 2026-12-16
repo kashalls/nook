@@ -194,7 +194,7 @@ GPU drivers and their firmware aren't in the base image. `gpu.render` will need 
 
 What bindings enable:
 
-- **Snapshot before update:** a binding with `snapshotBeforeUpdate` has its dataset snapshotted while the workload is stopped, before the new image starts. It is set per binding because rolling back a dataset others write to would undo their changes too. Then `tarnctl rollback workload jellyfin` will restore both the previous image digest and the snapshot.
+- **Snapshot before update:** a binding with `snapshotBeforeUpdate` has its dataset snapshotted between the old image and the new one, which is downloaded and packed before the workload stops. It is set per binding because rolling back a dataset others write to would undo their changes too. Then `tarnctl rollback workload jellyfin` will restore both the previous image digest and the snapshot.
 - **Per-app backup:** replicating a workload means its owned datasets plus its spec, so it can be restored as a unit on another Tarn host.
 - **Teardown:** deleting a workload never deletes its datasets. They become orphaned and are reported until explicitly removed.
 
