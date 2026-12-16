@@ -10,7 +10,7 @@ Everything happens from your workstation through `nookctl`: the host has no shel
 - **A workstation** with Linux, macOS or Windows.
 - **For a VM:** QEMU with KVM and OVMF (UEFI) on Linux, or Proxmox, libvirt or anything else that boots UEFI. Give it 2 CPUs, 2 GiB of memory, a boot disk of 8 GiB or more, and at least two blank data disks.
 - **For hardware:** an x86-64 machine that boots UEFI, a boot disk for Nook alone, and the disks for the pool.
-- **Secure Boot off.** Releases sign the kernel, its modules and ZFS with our own keys, but booting with Secure Boot on [isn't tested yet](/internals/image#keys-we-need-to-hold).
+- **Secure Boot** off, or on with [Nook's key trusted](#secure-boot).
 
 <Warning>
 The boot disk is wiped. Data disks are never touched until a config names them.
@@ -94,11 +94,34 @@ The boot disk is wiped. Data disks are never touched until a config names them.
     sudo dd if=nook-os_<version>.raw of=/dev/<boot disk> bs=4M conv=fsync status=progress
     ```
 
-    Boot it with UEFI and Secure Boot off. The root partition grows into the rest of the boot disk. Every wired interface takes an address by DHCP until a config says otherwise.
+    Boot it with UEFI, and with Secure Boot off unless you set up [Nook's key](#secure-boot). The root partition grows into the rest of the boot disk. Every wired interface takes an address by DHCP until a config says otherwise.
   </Tab>
 </Tabs>
 
 The console shows the version, addresses, pool health and the server certificate's fingerprint. The first boot takes a little longer, while the host creates its root partition.
+
+## Secure Boot
+
+Nook isn't signed by Microsoft, so with Secure Boot on, firmware only starts it once you tell it to trust Nook's key. That part differs between mainboards, and has only been tested in a VM with OVMF. Everything also works with Secure Boot off, except that nothing then checks what the firmware starts.
+
+<Steps>
+  <Step title="Convert the certificate">
+    Firmware reads certificates as DER:
+
+    ```sh
+    curl -LO https://raw.githubusercontent.com/kashalls/nook/main/image/keys/tarn-image.crt
+    openssl x509 -in tarn-image.crt -outform der -out nook.cer
+    ```
+
+    Copy `nook.cer` to a USB stick formatted as FAT32.
+  </Step>
+  <Step title="Trust it">
+    In the firmware's Secure Boot settings, in custom mode, add `nook.cer` to the signature database, `db`. Keep the keys that are there if the machine has cards with firmware of their own, such as an HBA: Microsoft signs those.
+  </Step>
+  <Step title="Turn Secure Boot on">
+    You can do this before the first boot or any time later.
+  </Step>
+</Steps>
 
 ## Connect
 

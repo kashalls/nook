@@ -89,7 +89,6 @@ Signing and reproducibility pull against each other:
 
 ## Still to do
 
-- **Secure Boot on.** Every build is signed and boots with Secure Boot off; a user who wants it trusts our key in their firmware and turns it on. Either way, the kernel only loads modules we signed. No test boots with Secure Boot on yet.
 - **Rebuild checks for the image.** CI checks that two builds of the binaries match; the packages and the image aren't compared yet.
 
 ## Limits
