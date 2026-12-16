@@ -28,9 +28,9 @@ Every dataset a workload binds has to exist or be listed in `storage.datasets`. 
 ## Manage them
 
 ```sh
-tarnctl workloads                  # what each is doing
-tarnctl workload logs jellyfin -f
-tarnctl workload restart jellyfin  # or stop, start
+nookctl workloads                  # what each is doing
+nookctl workload logs jellyfin -f
+nookctl workload restart jellyfin  # or stop, start
 ```
 
 `stop` lasts until the next start, change or boot. To remove a workload and its image, take it out of the config; its datasets always stay.
@@ -55,7 +55,7 @@ Each workload has a network of its own.
 | The workload | Other workloads | Only their `ports` |
 | The workload | The host | Only its DNS resolver |
 
-The workload sees the real address of whoever connects. Containers use addresses in 198.18.0.0/15 and fd54:6172:6e77::/64, which never leave the host: what they send goes out from the host's own address.
+The workload sees the real address of whoever connects. Containers use addresses in 198.18.0.0/15 and fd4e:6f6f:6b77::/64, which never leave the host: what they send goes out from the host's own address.
 
 IPv6 works when the host has it. Ports then answer on the host's public IPv6 addresses too, so they can be reached from the internet unless your router blocks that. With `ipv6: false`, a workload has only IPv4, and so do its ports.
 
@@ -98,7 +98,7 @@ Any admin can read the config back, so don't put passwords in either, or in `env
 
 ## Memory
 
-`memory: 2G` is the most a workload may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit it can use whatever is free, but if the host runs out, containers are stopped before Tarn's own services.
+`memory: 2G` is the most a workload may use. One that needs more is stopped and started again, which affects nothing else on the host. Without a limit it can use whatever is free, but if the host runs out, containers are stopped before Nook's own services.
 
 ## Updates
 
@@ -110,15 +110,15 @@ A new workload isn't waited for: it downloads in the background, and tries again
 
 ### Snapshot before an update
 
-With `snapshotBeforeUpdate: true` on a binding, each update stops the workload and snapshots that dataset before the new version starts. That gives you a way back if the new version converts its data and then doesn't work. The newest three are kept, named `<dataset>@tarn-update-<workload>-<time>`. If the snapshot fails, the old version is started again.
+With `snapshotBeforeUpdate: true` on a binding, each update stops the workload and snapshots that dataset before the new version starts. That gives you a way back if the new version converts its data and then doesn't work. The newest three are kept, named `<dataset>@nook-update-<workload>-<time>`. If the snapshot fails, the old version is started again.
 
 Use it for an app's own data, not for a dataset that others write to.
 
 ### Undo an update
 
 ```sh
-tarnctl workload rollback jellyfin                  # shows what it would do
-tarnctl workload rollback jellyfin --approve <hash>
+nookctl workload rollback jellyfin                  # shows what it would do
+nookctl workload rollback jellyfin --approve <hash>
 ```
 
 This puts back the image that ran before, and the datasets as they were in those snapshots. Only the last update can be undone.
@@ -135,10 +135,10 @@ There is no container daemon. Each workload is a set of systemd units, one per s
 
 | Unit | What it does |
 | --- | --- |
-| `tarn-fetch@NAME` | Downloads the image |
-| `tarn-pack@NAME` | Checks it and packs it into one read-only file |
-| `tarn-mount@NAME` | Mounts that file and the datasets |
-| `tarn-network@NAME` | Gives it a network |
-| `tarn-workload@NAME` | Is the container, run by `crun` |
+| `nook-fetch@NAME` | Downloads the image |
+| `nook-pack@NAME` | Checks it and packs it into one read-only file |
+| `nook-mount@NAME` | Mounts that file and the datasets |
+| `nook-network@NAME` | Gives it a network |
+| `nook-workload@NAME` | Is the container, run by `crun` |
 
 The [design](/internals/design#containers) explains why.

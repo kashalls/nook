@@ -1,12 +1,12 @@
-# Tarn's own packages, built on StageX. Every stagex/* image comes from
-# pins.hcl; packages name each other as tarn/<name>.
+# Nook's own packages, built on StageX. Every stagex/* image comes from
+# pins.hcl; packages name each other as nook/<name>.
 #   docker buildx bake -f stagex/docker-bake.hcl -f stagex/pins.hcl
 # Path to the module-signing key, a PEM private key and its certificate.
-variable "TARN_MODULE_KEY" {
+variable "NOOK_MODULE_KEY" {
   default = ""
 }
 
-variable "TARN_COMMIT" {
+variable "NOOK_COMMIT" {
   default = ""
 }
 
@@ -15,11 +15,11 @@ variable "IMAGE_VERSION" {
 }
 
 # The image signing key and certificate (PEM).
-variable "TARN_IMAGE_KEY" {
+variable "NOOK_IMAGE_KEY" {
   default = ""
 }
 
-variable "TARN_IMAGE_CERT" {
+variable "NOOK_IMAGE_CERT" {
   default = ""
 }
 
@@ -46,7 +46,7 @@ target "erofs-utils" {
   inherits = ["_package"]
   context  = "stagex/packages/erofs-utils"
   contexts = {
-    "tarn/lz4" = "target:lz4"
+    "nook/lz4" = "target:lz4"
   }
 }
 
@@ -64,8 +64,8 @@ target "cryptsetup" {
   inherits = ["_package"]
   context  = "stagex/packages/cryptsetup"
   contexts = {
-    "tarn/lvm2" = "target:lvm2"
-    "tarn/popt" = "target:popt"
+    "nook/lvm2" = "target:lvm2"
+    "nook/popt" = "target:popt"
   }
 }
 
@@ -73,23 +73,23 @@ target "systemd" {
   inherits = ["_package"]
   context  = "stagex/packages/systemd"
   contexts = {
-    "tarn/lvm2"       = "target:lvm2"
-    "tarn/cryptsetup" = "target:cryptsetup"
+    "nook/lvm2"       = "target:lvm2"
+    "nook/cryptsetup" = "target:cryptsetup"
   }
 }
 
 target "linux" {
   inherits = ["_package"]
   context  = "stagex/packages/linux"
-  secret   = ["id=module_key,src=${TARN_MODULE_KEY}"]
+  secret   = ["id=module_key,src=${NOOK_MODULE_KEY}"]
 }
 
 target "zfs" {
   inherits = ["_package"]
   context  = "stagex/packages/zfs"
   contexts = {
-    "tarn/libtirpc" = "target:libtirpc"
-    "tarn/systemd"  = "target:systemd"
+    "nook/libtirpc" = "target:libtirpc"
+    "nook/systemd"  = "target:systemd"
   }
 }
 
@@ -102,8 +102,8 @@ target "rpcbind" {
   inherits = ["_package"]
   context  = "stagex/packages/rpcbind"
   contexts = {
-    "tarn/libtirpc" = "target:libtirpc"
-    "tarn/systemd"  = "target:systemd"
+    "nook/libtirpc" = "target:libtirpc"
+    "nook/systemd"  = "target:systemd"
   }
 }
 
@@ -111,9 +111,9 @@ target "nfs-utils" {
   inherits = ["_package"]
   context  = "stagex/packages/nfs-utils"
   contexts = {
-    "tarn/libnl"    = "target:libnl"
-    "tarn/libtirpc" = "target:libtirpc"
-    "tarn/systemd"  = "target:systemd"
+    "nook/libnl"    = "target:libnl"
+    "nook/libtirpc" = "target:libtirpc"
+    "nook/systemd"  = "target:systemd"
   }
 }
 
@@ -136,7 +136,7 @@ target "samba" {
   inherits = ["_package"]
   context  = "stagex/packages/samba"
   contexts = {
-    "tarn/gnutls" = "target:gnutls"
+    "nook/gnutls" = "target:gnutls"
   }
 }
 
@@ -145,17 +145,17 @@ target "samba-image" {
   inherits = ["_package"]
   context  = "stagex/workloads/samba"
   contexts = {
-    "tarn/gnutls" = "target:gnutls"
-    "tarn/samba"  = "target:samba"
+    "nook/gnutls" = "target:gnutls"
+    "nook/samba"  = "target:samba"
   }
-  tags = ["tarn/samba"]
+  tags = ["nook/samba"]
 }
 
 target "binaries" {
   context    = "."
-  dockerfile = "stagex/tarn.Containerfile"
+  dockerfile = "stagex/nook.Containerfile"
   args = {
-    TARN_COMMIT = TARN_COMMIT
+    NOOK_COMMIT = NOOK_COMMIT
   }
 }
 
@@ -169,24 +169,24 @@ target "image" {
   contexts = {
     "extra"           = "image/extra"
     "repart"          = "image/repart"
-    "tarn/lvm2"       = "target:lvm2"
-    "tarn/popt"       = "target:popt"
-    "tarn/cryptsetup" = "target:cryptsetup"
-    "tarn/libtirpc"   = "target:libtirpc"
-    "tarn/systemd"    = "target:systemd"
-    "tarn/zfs"        = "target:zfs"
-    "tarn/linux"      = "target:linux"
-    "tarn/lz4"        = "target:lz4"
-    "tarn/erofs-utils" = "target:erofs-utils"
-    "tarn/crun"        = "target:crun"
-    "tarn/libnl"       = "target:libnl"
-    "tarn/rpcbind"     = "target:rpcbind"
-    "tarn/nfs-utils"   = "target:nfs-utils"
-    "tarn/smartmontools" = "target:smartmontools"
+    "nook/lvm2"       = "target:lvm2"
+    "nook/popt"       = "target:popt"
+    "nook/cryptsetup" = "target:cryptsetup"
+    "nook/libtirpc"   = "target:libtirpc"
+    "nook/systemd"    = "target:systemd"
+    "nook/zfs"        = "target:zfs"
+    "nook/linux"      = "target:linux"
+    "nook/lz4"        = "target:lz4"
+    "nook/erofs-utils" = "target:erofs-utils"
+    "nook/crun"        = "target:crun"
+    "nook/libnl"       = "target:libnl"
+    "nook/rpcbind"     = "target:rpcbind"
+    "nook/nfs-utils"   = "target:nfs-utils"
+    "nook/smartmontools" = "target:smartmontools"
   }
   secret = [
-    "id=image_key,src=${TARN_IMAGE_KEY}",
-    "id=image_cert,src=${TARN_IMAGE_CERT}",
+    "id=image_key,src=${NOOK_IMAGE_KEY}",
+    "id=image_cert,src=${NOOK_IMAGE_CERT}",
   ]
   output = ["type=local,dest=image/output/${IMAGE_VERSION}"]
 }

@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.3.0-rc.3"
 edition = "2024"
 rust-version = "1.88"
-repository = "https://github.com/kashalls/tarn"
+repository = "https://github.com/kashalls/nook"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

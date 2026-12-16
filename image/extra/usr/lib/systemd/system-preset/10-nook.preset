@@ -1,0 +1,17 @@
+# Applied on first boot, since /etc starts empty. Only what Nook needs runs.
+enable systemd-networkd.service
+enable systemd-networkd.socket
+enable systemd-networkd-wait-online.service
+enable systemd-resolved.service
+enable zfs-import-cache.service
+enable zfs-mount.service
+enable zfs-zed.service
+enable zfs.target
+enable zfs-import.target
+enable nook-provision.service
+enable nook-helper.service
+enable nookd.service
+enable nook-healthy.service
+enable nook-console.service
+enable nook-logship.service
+disable *

@@ -41,7 +41,7 @@ jobs:
       - name: Make a throwaway module-signing key
         run: |
           openssl req -new -x509 -newkey rsa:4096 -sha512 -days 3650 -nodes \
-            -subj "/CN=Tarn CI module signing" \
+            -subj "/CN=Nook CI module signing" \
             -keyout "$RUNNER_TEMP/module_key.pem" -out "$RUNNER_TEMP/module_cert.pem" 2>/dev/null
           cat "$RUNNER_TEMP/module_cert.pem" >> "$RUNNER_TEMP/module_key.pem"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -52,7 +52,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
-          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
+          NOOK_MODULE_KEY: ${{ runner.temp }}/module_key.pem
         with:
           source: .
           files: |
@@ -61,8 +61,8 @@ jobs:
           targets: ${{ matrix.target }}
           # The kernel's cache keeps only its package: its build tree is several GB.
           set: |
-            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }}
-            *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/tarn-cache:${{ matrix.target }},mode=${{ matrix.target == 'linux' && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
+            *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/nook-cache:${{ matrix.target }}
+            *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/nook-cache:${{ matrix.target }},mode=${{ matrix.target == 'linux' && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
 
   samba:
     name: build and test the Samba image
@@ -87,18 +87,18 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y smbclient
-      - run: docker image ls tarn/samba
-      - run: sudo tests/samba.sh tarn/samba
+      - run: docker image ls nook/samba
+      - run: sudo tests/samba.sh nook/samba
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build -p tarn-workload --locked
+      - run: cargo build -p nook-workload --locked
       - run: sudo tests/install-workloads.sh
       - name: Run it as a workload
         run: |
           mkdir "$RUNNER_TEMP/samba"
-          docker save tarn/samba | tar -x -C "$RUNNER_TEMP/samba"
+          docker save nook/samba | tar -x -C "$RUNNER_TEMP/samba"
           sudo SAMBA_IMAGE="$RUNNER_TEMP/samba" tests/workloads.sh
 
   image:
@@ -117,11 +117,11 @@ jobs:
         run: |
           k=$RUNNER_TEMP
           openssl req -new -x509 -newkey rsa:4096 -sha512 -days 3650 -nodes \
-            -subj "/CN=Tarn CI module signing" -keyout "$k/module_key.pem" -out "$k/module_cert.pem" 2>/dev/null
+            -subj "/CN=Nook CI module signing" -keyout "$k/module_key.pem" -out "$k/module_cert.pem" 2>/dev/null
           cat "$k/module_cert.pem" >> "$k/module_key.pem"
           openssl req -new -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-            -subj "/CN=Tarn CI image signing" -keyout "$k/image.key" -out "$k/image.crt" 2>/dev/null
-          gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Tarn CI updates' ed25519 sign never
+            -subj "/CN=Nook CI image signing" -keyout "$k/image.key" -out "$k/image.crt" 2>/dev/null
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Nook CI updates' ed25519 sign never
           # The boot test checks GitHub's latest release, signed with the release key.
           gpg --batch --import image/keys/tarn-updates.asc
           gpg --export > "$k/updates.gpg"
@@ -131,10 +131,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build Tarn's binaries
+      - name: Build Nook's binaries
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
-          TARN_COMMIT: ${{ github.sha }}
+          NOOK_COMMIT: ${{ github.sha }}
         with:
           source: .
           files: |
@@ -145,57 +145,57 @@ jobs:
             binaries.output=type=local,dest=${{ runner.temp }}/bin
       - name: Stage the image's files
         env:
-          TARN_BIN_DIR: ${{ runner.temp }}/bin
-          TARN_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
-          TARN_UPDATE_URL: http://10.0.2.2:8080
+          NOOK_BIN_DIR: ${{ runner.temp }}/bin
+          NOOK_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
+          NOOK_UPDATE_URL: http://10.0.2.2:8080
         run: image/stage.sh
       - name: Build 0.2.rc.1
         env:
           IMAGE_VERSION: 0.2.rc.1
-          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
-          TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
-          TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
+          NOOK_MODULE_KEY: ${{ runner.temp }}/module_key.pem
+          NOOK_IMAGE_KEY: ${{ runner.temp }}/image.key
+          NOOK_IMAGE_CERT: ${{ runner.temp }}/image.crt
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/nook-cache
       - name: Build 0.2.0
         env:
           IMAGE_VERSION: 0.2.0
-          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
-          TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
-          TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
-      - name: Stage a tarnd that never starts
+          NOOK_MODULE_KEY: ${{ runner.temp }}/module_key.pem
+          NOOK_IMAGE_KEY: ${{ runner.temp }}/image.key
+          NOOK_IMAGE_CERT: ${{ runner.temp }}/image.crt
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/nook-cache
+      - name: Stage a nookd that never starts
         run: |
           broken=$RUNNER_TEMP/broken
           mkdir -p "$broken"
-          cp "$RUNNER_TEMP"/bin/tarn-helper "$RUNNER_TEMP"/bin/tarn-health "$RUNNER_TEMP"/bin/tarn-console \
-            "$RUNNER_TEMP"/bin/tarn-logship "$RUNNER_TEMP"/bin/tarn-workload "$broken/"
+          cp "$RUNNER_TEMP"/bin/nook-helper "$RUNNER_TEMP"/bin/nook-health "$RUNNER_TEMP"/bin/nook-console \
+            "$RUNNER_TEMP"/bin/nook-logship "$RUNNER_TEMP"/bin/nook-workload "$broken/"
           # A real program, because the image drops scripts. It exits on
-          # tarnd's arguments.
-          cp "$RUNNER_TEMP"/bin/tarn-health "$broken/tarnd"
+          # nookd's arguments.
+          cp "$RUNNER_TEMP"/bin/nook-health "$broken/nookd"
       - name: Stage 0.3.0's files
         env:
-          TARN_BIN_DIR: ${{ runner.temp }}/broken
-          TARN_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
-          TARN_UPDATE_URL: http://10.0.2.2:8080
+          NOOK_BIN_DIR: ${{ runner.temp }}/broken
+          NOOK_UPDATE_KEYRING: ${{ runner.temp }}/updates.gpg
+          NOOK_UPDATE_URL: http://10.0.2.2:8080
         run: image/stage.sh
       - name: Build 0.3.0
         env:
           IMAGE_VERSION: 0.3.0
-          TARN_MODULE_KEY: ${{ runner.temp }}/module_key.pem
-          TARN_IMAGE_KEY: ${{ runner.temp }}/image.key
-          TARN_IMAGE_CERT: ${{ runner.temp }}/image.crt
-        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/tarn-cache
+          NOOK_MODULE_KEY: ${{ runner.temp }}/module_key.pem
+          NOOK_IMAGE_KEY: ${{ runner.temp }}/image.key
+          NOOK_IMAGE_CERT: ${{ runner.temp }}/image.crt
+        run: stagex/bake-image.sh ghcr.io/${{ github.repository_owner }}/nook-cache
       - run: ls -lhR image/output
       - name: Check the boot chain is signed
         run: |
           sudo apt-get update
           sudo apt-get install -y sbsigntool mtools fdisk
           out=image/output/0.2.rc.1
-          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/tarn-os_0.2.rc.1.efi"
-          xz -dc "$out/tarn-os_0.2.rc.1.raw.xz" > "$RUNNER_TEMP/disk.raw"
+          sbverify --cert "$RUNNER_TEMP/image.crt" "$out/nook-os_0.2.rc.1.efi"
+          xz -dc "$out/nook-os_0.2.rc.1.raw.xz" > "$RUNNER_TEMP/disk.raw"
           start=$(sfdisk --json "$RUNNER_TEMP/disk.raw" |
             jq '.partitiontable.partitions[] | select(.type == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B") | .start')
-          for f in BOOT/BOOTX64.EFI systemd/systemd-bootx64.efi Linux/tarn_0.2.rc.1.efi; do
+          for f in BOOT/BOOTX64.EFI systemd/systemd-bootx64.efi Linux/nook_0.2.rc.1.efi; do
             MTOOLS_SKIP_CHECK=1 mcopy -n -i "$RUNNER_TEMP/disk.raw@@$((start * 512))" "::/EFI/$f" "$RUNNER_TEMP/check.efi"
             sbverify --cert "$RUNNER_TEMP/image.crt" "$RUNNER_TEMP/check.efi"
           done
@@ -211,37 +211,37 @@ jobs:
             sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Boot it and drive it with tarnctl
+      - name: Boot it and drive it with nookctl
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_SCREENSHOT: ${{ runner.temp }}/console.png
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_SCREENSHOT: ${{ runner.temp }}/console.png
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/test.sh "$PWD/image/output/0.2.rc.1"
       - name: Check that emergency mode offers no shell
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/emergency-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Rebuild a host whose boot disk is lost
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/rebuild-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Adopt a pool from another system
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/adopt-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Replace a pulled disk
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/replace-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Drop a disk and cut the power while files are written
         timeout-minutes: 15
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
-          TARN_LOG_DIR: ${{ runner.temp }}/console
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
+          NOOK_LOG_DIR: ${{ runner.temp }}/console
         run: image/fault-test.sh "$PWD/image/output/0.2.rc.1"
       - name: Keep the console screenshot and logs
         if: ${{ !cancelled() }}
@@ -253,5 +253,5 @@ jobs:
             ${{ runner.temp }}/console/
       - name: Update a release candidate to its release, then fall back from a broken 0.3.0
         env:
-          TARNCTL: ${{ runner.temp }}/bin/tarnctl
+          NOOKCTL: ${{ runner.temp }}/bin/nookctl
         run: image/update-test.sh "$PWD"/image/output/{0.2.rc.1,0.2.0,0.3.0}

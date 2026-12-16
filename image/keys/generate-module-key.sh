@@ -20,9 +20,9 @@ fi
 mkdir -m 0700 "$out"
 umask 077
 # The kernel's own choices for a module key (certs/default_x509.genkey), with
-# the SHA-512 that stagex/packages/linux/tarn.config signs with.
+# the SHA-512 that stagex/packages/linux/nook.config signs with.
 openssl req -new -x509 -newkey rsa:4096 -sha512 -days 36500 -nodes -utf8 \
-    -subj "/CN=Tarn OS module signing" \
+    -subj "/CN=Nook OS module signing" \
     -addext "basicConstraints=critical,CA:FALSE" \
     -addext "keyUsage=digitalSignature" \
     -addext "subjectKeyIdentifier=hash" \

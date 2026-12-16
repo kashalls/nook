@@ -3,8 +3,8 @@
 FROM stagex/pallet-clang-gnu-busybox AS build
 COPY --from=stagex/core-bsd-compat-headers . /
 COPY --from=stagex/core-pkgconf . /
-COPY --from=tarn/libtirpc . /
-COPY --from=tarn/systemd . /
+COPY --from=nook/libtirpc . /
+COPY --from=nook/systemd . /
 ADD --checksum=sha256:8e551b445f5172f8ef218845af342fb2a2d741b57ce8c777c781a01ea92f92a5 \
     https://downloads.sourceforge.net/project/rpcbind/rpcbind/1.3.1/rpcbind-1.3.1.tar.bz2 /src/
 WORKDIR /src

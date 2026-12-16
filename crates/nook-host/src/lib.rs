@@ -1,0 +1,1028 @@
+//! Everything that needs privileges on the host, behind one interface.
+//!
+//! [`Local`] reads disks and drives ZFS directly. The `nook-helper` daemon runs
+//! it as root and [`serve`]s it on a Unix socket; the network-facing `nookd`
+//! runs unprivileged and talks to it through [`Remote`]. Only fixed operations
+//! cross the socket: an apply is re-observed and re-planned inside the helper,
+//! and runs only with an admin's signature over those exact steps, so the
+//! caller can neither run arbitrary commands nor approve changes itself.
+
+pub mod lights;
+pub mod metrics;
+pub mod os;
+pub mod scrub;
+pub mod smart;
+pub mod snapshots;
+#[cfg(unix)]
+mod socket;
+pub mod workloads;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use nook_config::{Config, Password};
+use nook_disks::fake::FakeInventory;
+use nook_disks::{Disk, Inventory, Usage};
+use nook_pki::approval::{
+    Approval, Refused, Verifier, password_digest, reboot_digest, upgrade_digest, workload_digest,
+};
+use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
+use nook_zfs::fake::FakeZfs;
+use nook_zfs::{Importable, Pool, Snapshot, Zfs};
+use serde::{Deserialize, Serialize};
+
+#[cfg(unix)]
+pub use socket::{MAX_REQUEST, Remote, serve};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// This host's name, as approvals name it.
+pub fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_string())
+        .ok()
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "nook".into())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorKind {
+    /// The request or config is invalid.
+    Invalid,
+    /// The host couldn't be read, or the helper couldn't be reached.
+    Unavailable,
+    /// The plan is blocked, needs approval, or the approval is stale or expired.
+    Precondition,
+    /// The approval isn't signed by an admin of this host.
+    Denied,
+    /// A step failed partway through an apply.
+    Aborted,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+pub struct HostError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl HostError {
+    pub fn new(kind: ErrorKind, message: impl std::fmt::Display) -> Self {
+        Self {
+            kind,
+            message: message.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub disk: Disk,
+    /// The imported pool the disk is part of, if any.
+    pub member_of: Option<String>,
+    /// What that pool calls this disk's devices.
+    pub member_devices: Vec<String>,
+    /// What it is used for outside of pools.
+    pub usage: Usage,
+    /// The drive bay it is in, if the host can tell.
+    #[serde(default)]
+    pub bay: Option<BayInfo>,
+    /// The latest SMART reading, if the disk has been read.
+    #[serde(default)]
+    pub smart: Option<smart::Health>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BayInfo {
+    /// Empty for NVMe, whose slots are the host's own.
+    pub enclosure: String,
+    pub slot: String,
+}
+
+impl From<nook_disks::Bay> for BayInfo {
+    fn from(b: nook_disks::Bay) -> Self {
+        Self {
+            enclosure: b.enclosure,
+            slot: b.slot,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolsInfo {
+    pub pools: Vec<Pool>,
+    pub importable: Vec<Importable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub plan: Plan,
+    pub steps_run: usize,
+}
+
+/// The privileged operations, all blocking.
+pub trait Host: Send + Sync {
+    fn disks(&self) -> Result<Vec<DiskInfo>, HostError>;
+    /// The drive bays their enclosure says nothing is in.
+    fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError>;
+    /// Turn the locate light of a disk's bay on or off. `disk` is its kernel
+    /// name, serial or WWN.
+    fn locate(&self, disk: &str, on: bool) -> Result<(), HostError>;
+    fn pools(&self) -> Result<PoolsInfo, HostError>;
+    /// The snapshots of `dataset`, not its children's, or of every pool.
+    fn snapshots(&self, dataset: Option<&str>) -> Result<Vec<Snapshot>, HostError>;
+    /// What the snapshot policies did lately.
+    fn snapshot_report(&self) -> Result<snapshots::Report, HostError>;
+    fn plan(&self, cfg: &Config) -> Result<Plan, HostError>;
+    /// Plan again and apply, if `approval` is an admin's signature over the
+    /// plan's steps. A plan that changes nothing needs none. `caller` is only
+    /// recorded in the log.
+    fn apply(
+        &self,
+        cfg: &Config,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError>;
+    /// Prometheus text for disks and pools.
+    fn metrics(&self) -> Result<String, HostError>;
+    /// The running image version, what is installed and what is offered.
+    fn updates(&self) -> Result<Updates, HostError>;
+    /// Start installing image `version` into the inactive slot, with an admin's
+    /// approval of exactly that for this boot.
+    fn upgrade(
+        &self,
+        version: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// Reboot, with an admin's approval for this boot.
+    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError>;
+    /// The workloads last applied, and what each is doing.
+    fn workloads(&self) -> Result<WorkloadList, HostError>;
+    /// Start, stop or restart a workload, with an admin's approval for this boot.
+    fn act_on_workload(
+        &self,
+        name: &str,
+        action: Action,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// The plan to undo a workload's last update.
+    fn plan_rollback(&self, name: &str) -> Result<Plan, HostError>;
+    /// Plan that again and run it, with an admin's signature over its steps.
+    fn roll_back(
+        &self,
+        name: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError>;
+    /// Whose SMB passwords are set, but never the passwords.
+    fn passwords(&self) -> Result<PasswordList, HostError>;
+    /// Set the SMB password of the user `name` to the one with the NT hash
+    /// `nt_hash`, in hex, or remove it if that is empty. Needs an admin's
+    /// approval for this boot.
+    fn set_password(
+        &self,
+        name: &str,
+        nt_hash: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// A workload's last `lines` log lines, or the first that many after the
+    /// line with the cursor `after`.
+    fn workload_logs(
+        &self,
+        name: &str,
+        after: Option<&str>,
+        lines: u32,
+    ) -> Result<Vec<LogLine>, HostError>;
+}
+
+pub use os::{Updates, Upgrade, UpgradeState};
+pub use workloads::{Action, LogLine, PasswordList, WorkloadInfo, WorkloadList};
+
+/// The host itself, or fakes of it.
+pub struct Local {
+    inv: Arc<dyn Inventory>,
+    zfs: Arc<dyn Zfs>,
+    sys: Arc<dyn System>,
+    os: Arc<dyn os::Os>,
+    workloads: Arc<dyn workloads::Workloads>,
+    /// Where sysupdate puts each version's list of supported ZFS pool features.
+    zfs_features: PathBuf,
+    approvals: Verifier,
+    /// SMART readings, refreshed elsewhere; none with the fake backend.
+    smart: Option<Arc<smart::Smart>>,
+    snapshots: Mutex<snapshots::Report>,
+    /// Serializes plan and apply so an apply always acts on the state it observed.
+    lock: Mutex<()>,
+}
+
+impl Local {
+    pub fn new(inv: Arc<dyn Inventory>, zfs: Arc<dyn Zfs>, approvals: Verifier) -> Self {
+        Self {
+            inv,
+            zfs,
+            sys: Arc::new(LocalSystem::new("/")),
+            os: Arc::new(os::Systemd::default()),
+            workloads: Arc::new(workloads::Systemd::default()),
+            zfs_features: PathBuf::from("/var/lib/nook-zfs-features"),
+            approvals,
+            smart: None,
+            snapshots: Mutex::default(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn with_smart(mut self, smart: Arc<smart::Smart>) -> Self {
+        self.smart = Some(smart);
+        self
+    }
+
+    pub fn with_os(mut self, os: Arc<dyn os::Os>) -> Self {
+        self.os = os;
+        self
+    }
+
+    pub fn with_workloads(mut self, workloads: Arc<dyn workloads::Workloads>) -> Self {
+        self.workloads = workloads;
+        self
+    }
+
+    pub fn with_system(mut self, sys: Arc<dyn System>) -> Self {
+        self.sys = sys;
+        self
+    }
+
+    pub fn with_zfs_features(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.zfs_features = dir.into();
+        self
+    }
+
+    /// The features `version`'s OpenZFS lacks but an imported pool has enabled,
+    /// as "pool tank: a, b"; empty if it can read them all or published no list.
+    fn unreadable_features(&self, version: &str) -> Result<Vec<String>, HostError> {
+        let path = self
+            .zfs_features
+            .join(format!("nook_{version}.zfs-features"));
+        let list = match std::fs::read_to_string(&path) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(%version, "no list of supported ZFS features; not checking");
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(unavailable(format!("{}: {e}", path.display()))),
+        };
+        let supported: BTreeSet<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut out = Vec::new();
+        for pool in self.zfs.pools().map_err(unavailable)? {
+            let missing: Vec<String> = self
+                .zfs
+                .features(&pool.name)
+                .map_err(unavailable)?
+                .into_iter()
+                .filter(|f| !supported.contains(f.as_str()))
+                .collect();
+            if !missing.is_empty() {
+                out.push(format!("pool {}: {}", pool.name, missing.join(", ")));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Four blank 4 TiB disks sda..sdd (serials FAKE0000..FAKE0003), no pools,
+    /// and image 0.1.0 running with 0.2.0 offered.
+    pub fn fake(approvals: Verifier) -> Self {
+        let disks = (0..4u8)
+            .map(|i| {
+                let c = char::from(b'a' + i);
+                let d = FakeInventory::disk(
+                    &format!("sd{c}"),
+                    &format!("0x5000c5000000000{c}"),
+                    &format!("FAKE000{i}"),
+                    4 << 40,
+                );
+                (d, Vec::new())
+            })
+            .collect();
+        Self::new(
+            Arc::new(FakeInventory::new(disks)),
+            Arc::new(FakeZfs::new()),
+            approvals,
+        )
+        .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
+        .with_system(Arc::new(FakeSystem::new("nas")))
+        .with_workloads(Arc::new(workloads::FakeWorkloads::default()))
+    }
+
+    /// Follow the snapshot policies last applied, and keep what came of it for
+    /// [`Host::snapshot_report`].
+    pub fn run_snapshot_policies(&self, now: u64) {
+        let run = match self.sys.snapshot_retention() {
+            Ok(keep) => snapshots::run(self.zfs.as_ref(), &keep, now),
+            Err(e) => {
+                let mut none = snapshots::Outcome::default();
+                none.fail(snapshots::ALL, format!("read the policies: {e}"));
+                none
+            }
+        };
+        self.report().record(run, now);
+    }
+
+    fn report(&self) -> std::sync::MutexGuard<'_, snapshots::Report> {
+        self.snapshots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Check `approval` covers `digest`, for an action described as `what`.
+    fn approve(
+        &self,
+        what: &str,
+        digest: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<String, HostError> {
+        let a = approval.ok_or_else(|| {
+            HostError::new(
+                ErrorKind::Precondition,
+                format!("{what} needs an admin's signed approval"),
+            )
+        })?;
+        self.approvals
+            .verify(a, digest, SystemTime::now())
+            .map_err(|e| {
+                tracing::warn!(%caller, action = what, error = %e, "approval refused");
+                let kind = match e {
+                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
+                    _ => ErrorKind::Denied,
+                };
+                HostError::new(kind, e)
+            })
+    }
+
+    /// Only names that were applied reach systemd or the journal.
+    fn applied_workload(&self, name: &str) -> Result<(), HostError> {
+        let found = self
+            .sys
+            .workloads()
+            .map_err(unavailable)?
+            .iter()
+            .any(|d| d.workload.name == name);
+        found.then_some(()).ok_or_else(|| {
+            HostError::new(ErrorKind::Invalid, format!("there is no workload {name:?}"))
+        })
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        // The guarded state is the host, not anything in memory, so a panic
+        // while holding the lock leaves nothing to repair.
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn plan_locked(&self, cfg: &Config) -> Result<Plan, HostError> {
+        let obs = nook_plan::observe(cfg, self.inv.as_ref(), self.zfs.as_ref(), self.sys.as_ref())
+            .map_err(|e| HostError::new(ErrorKind::Unavailable, format!("observe host: {e}")))?;
+        Ok(nook_plan::plan(cfg, &obs))
+    }
+
+    fn plan_rollback_locked(&self, name: &str) -> Result<Plan, HostError> {
+        self.applied_workload(name)?;
+        nook_plan::plan_rollback(name, self.zfs.as_ref(), self.sys.as_ref()).map_err(unavailable)
+    }
+
+    /// Run a plan just made, if `approval` is an admin's signature over it.
+    fn run_plan(
+        &self,
+        plan: Plan,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        let mut signer = None;
+        if plan.blockers.is_empty() && !plan.is_noop() {
+            let refused = |e: Refused| {
+                tracing::warn!(%caller, plan = %plan.hash, error = %e, "approval refused");
+                let kind = match e {
+                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
+                    _ => ErrorKind::Denied,
+                };
+                HostError::new(kind, e)
+            };
+            let a = approval.ok_or_else(|| {
+                HostError::new(
+                    ErrorKind::Precondition,
+                    format!(
+                        "plan {} changes the host; applying it needs an admin's signed approval",
+                        plan.hash
+                    ),
+                )
+            })?;
+            signer = Some(
+                self.approvals
+                    .verify(a, &plan.digest(), SystemTime::now())
+                    .map_err(refused)?,
+            );
+        }
+        // The signature covers these exact steps, which includes the plan's own approval.
+        match nook_plan::apply(
+            &plan,
+            Some(&plan.hash),
+            self.inv.as_ref(),
+            self.zfs.as_ref(),
+            self.sys.as_ref(),
+        ) {
+            Ok(steps_run) => {
+                tracing::info!(%caller, signer = signer.as_deref().unwrap_or("-"), plan = %plan.hash, steps = steps_run, "applied");
+                Ok(Applied { plan, steps_run })
+            }
+            Err(e) => {
+                tracing::warn!(%caller, plan = %plan.hash, error = %e, "apply refused or failed");
+                let kind = match e {
+                    ApplyError::StepFailed { .. } => ErrorKind::Aborted,
+                    _ => ErrorKind::Precondition,
+                };
+                Err(HostError::new(kind, e))
+            }
+        }
+    }
+}
+
+fn unavailable(e: impl std::fmt::Display) -> HostError {
+    HostError::new(ErrorKind::Unavailable, e)
+}
+
+impl Host for Local {
+    fn disks(&self) -> Result<Vec<DiskInfo>, HostError> {
+        let readings = self
+            .smart
+            .as_ref()
+            .map(|s| s.readings())
+            .unwrap_or_default();
+        let pools = self.zfs.pools().map_err(unavailable)?;
+        let mut members = BTreeMap::new();
+        let mut devices: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for p in &pools {
+            for path in p.status.device_paths() {
+                if let Some(d) = self.inv.disk_for_path(Path::new(path)) {
+                    devices.entry(d.clone()).or_default().push(path.into());
+                    members.insert(d, p.name.clone());
+                }
+            }
+        }
+        Ok(self
+            .inv
+            .disks()
+            .map_err(unavailable)?
+            .into_iter()
+            .map(|disk| DiskInfo {
+                member_of: members.get(&disk.name).cloned(),
+                member_devices: devices.remove(&disk.name).unwrap_or_default(),
+                usage: self.inv.usage(&disk.name),
+                bay: self.inv.bay(&disk.name).map(BayInfo::from),
+                smart: readings.get(&disk.name).map(smart::Health::from),
+                disk,
+            })
+            .collect())
+    }
+
+    fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError> {
+        Ok(self
+            .inv
+            .empty_bays()
+            .into_iter()
+            .map(BayInfo::from)
+            .collect())
+    }
+
+    fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {
+        let invalid = |m: String| HostError::new(ErrorKind::Invalid, m);
+        let found: Vec<Disk> = self
+            .inv
+            .disks()
+            .map_err(unavailable)?
+            .into_iter()
+            .filter(|d| d.name == disk || d.matches_serial(disk) || d.matches_wwn(disk))
+            .collect();
+        let [d] = &found[..] else {
+            return Err(invalid(if found.is_empty() {
+                format!("no disk {disk} is attached")
+            } else {
+                format!("{disk} matches more than one disk; use a kernel name or WWN")
+            }));
+        };
+        let light = self
+            .inv
+            .bay(&d.name)
+            .and_then(|b| b.locate)
+            .ok_or_else(|| invalid(format!("the bay of {} has no locate light", d.name)))?;
+        nook_disks::set_light(&light, on).map_err(unavailable)
+    }
+
+    fn pools(&self) -> Result<PoolsInfo, HostError> {
+        Ok(PoolsInfo {
+            pools: self.zfs.pools().map_err(unavailable)?,
+            importable: self.zfs.importable().map_err(unavailable)?,
+        })
+    }
+
+    fn snapshots(&self, dataset: Option<&str>) -> Result<Vec<Snapshot>, HostError> {
+        let Some(dataset) = dataset else {
+            return self.zfs.all_snapshots().map_err(unavailable);
+        };
+        let invalid = |e: String| HostError::new(ErrorKind::Invalid, e);
+        nook_config::valid_dataset_name(dataset).map_err(invalid)?;
+        self.zfs.snapshots(dataset).map_err(|e| match e {
+            nook_zfs::Error::NotFound(e) => invalid(e),
+            e => unavailable(e),
+        })
+    }
+
+    fn snapshot_report(&self) -> Result<snapshots::Report, HostError> {
+        Ok(self.report().clone())
+    }
+
+    fn plan(&self, cfg: &Config) -> Result<Plan, HostError> {
+        let _guard = self.guard();
+        self.plan_locked(cfg)
+    }
+
+    fn apply(
+        &self,
+        cfg: &Config,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        let _guard = self.guard();
+        self.run_plan(self.plan_locked(cfg)?, approval, caller)
+    }
+
+    fn metrics(&self) -> Result<String, HostError> {
+        let smart = self
+            .smart
+            .as_ref()
+            .map(|s| s.readings())
+            .unwrap_or_default();
+        let workloads = self
+            .workloads()
+            .inspect_err(|e| tracing::warn!("metrics: list workloads: {}", e.message))
+            .ok();
+        // Not inside the call: it would hold up the policies while zfs answers.
+        let snapshots_failing = self.report().failing.len();
+        Ok(metrics::render(
+            self.inv.as_ref(),
+            self.zfs.as_ref(),
+            &smart,
+            workloads.as_ref().map(|l| l.workloads.as_slice()),
+            snapshots_failing,
+            VERSION,
+        ))
+    }
+
+    fn updates(&self) -> Result<Updates, HostError> {
+        self.os.updates().map_err(unavailable)
+    }
+
+    fn upgrade(
+        &self,
+        version: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        if !os::valid_version(version) {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                format!("not a version: {version:?}"),
+            ));
+        }
+        let _guard = self.guard();
+        let u = self.os.updates().map_err(unavailable)?;
+        if u.installed.iter().any(|v| v == version) {
+            return Err(HostError::new(
+                ErrorKind::Precondition,
+                format!("{version} is already installed"),
+            ));
+        }
+        if matches!(&u.upgrade, Some(up) if up.state == UpgradeState::Running) {
+            return Err(HostError::new(
+                ErrorKind::Precondition,
+                "an upgrade is already running",
+            ));
+        }
+        let signer = self.approve(
+            &format!("upgrading to {version}"),
+            &upgrade_digest(version, &u.boot_id),
+            approval,
+            caller,
+        )?;
+        self.os.start_upgrade(version).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, from = %u.running, to = %version, "upgrade started");
+        Ok(())
+    }
+
+    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
+        let _guard = self.guard();
+        let u = self.os.updates().map_err(unavailable)?;
+        let signer = self.approve("rebooting", &reboot_digest(&u.boot_id), approval, caller)?;
+        let next = u
+            .installed
+            .iter()
+            .max_by(|a, b| os::compare_versions(a, b))
+            .filter(|v| **v != u.running);
+        if let Some(next) = next {
+            let unreadable = self.unreadable_features(next)?;
+            if !unreadable.is_empty() {
+                self.os.mark_bad(next).map_err(unavailable)?;
+                let _ = std::fs::remove_file(
+                    self.zfs_features.join(format!("nook_{next}.zfs-features")),
+                );
+                tracing::warn!(%caller, version = %next, features = %unreadable.join("; "), "marked bad: its ZFS can't read the pools");
+                return Err(HostError::new(
+                    ErrorKind::Precondition,
+                    format!(
+                        "not rebooting: {next}'s OpenZFS can't read features these pools have enabled ({}). {next} is marked bad, so the host will keep booting {}",
+                        unreadable.join("; "),
+                        u.running
+                    ),
+                ));
+            }
+        }
+        tracing::info!(%caller, %signer, "rebooting");
+        self.os.reboot().map_err(unavailable)
+    }
+
+    fn workloads(&self) -> Result<WorkloadList, HostError> {
+        let workloads = self
+            .sys
+            .workloads()
+            .map_err(unavailable)?
+            .into_iter()
+            .map(|d| {
+                Ok(WorkloadInfo {
+                    status: self
+                        .workloads
+                        .status(&d.workload.name)
+                        .map_err(unavailable)?,
+                    name: d.workload.name,
+                    image: d.workload.image,
+                    digest: d.digest.to_string(),
+                })
+            })
+            .collect::<Result<_, HostError>>()?;
+        Ok(WorkloadList {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            workloads,
+        })
+    }
+
+    fn act_on_workload(
+        &self,
+        name: &str,
+        action: Action,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let _guard = self.guard();
+        self.applied_workload(name)?;
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let verb = action.verb();
+        let signer = self.approve(
+            &format!("a workload's {verb}"),
+            &workload_digest(verb, name, &boot_id),
+            approval,
+            caller,
+        )?;
+        self.workloads.act(name, action).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, workload = %name, "{verb}");
+        Ok(())
+    }
+
+    fn plan_rollback(&self, name: &str) -> Result<Plan, HostError> {
+        let _guard = self.guard();
+        self.plan_rollback_locked(name)
+    }
+
+    fn roll_back(
+        &self,
+        name: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        let _guard = self.guard();
+        self.run_plan(self.plan_rollback_locked(name)?, approval, caller)
+    }
+
+    fn passwords(&self) -> Result<PasswordList, HostError> {
+        let set = self.sys.passwords().map_err(unavailable)?;
+        Ok(PasswordList {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            set: set.into_iter().map(|(n, p)| (n, p.set_at)).collect(),
+        })
+    }
+
+    fn set_password(
+        &self,
+        name: &str,
+        nt_hash: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        let is_hash = nt_hash.len() == 32 && nt_hash.bytes().all(hex);
+        if !nook_config::valid_account_name(name) || !(nt_hash.is_empty() || is_hash) {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                "not a user name and an NT hash",
+            ));
+        }
+        let _guard = self.guard();
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let signer = self.approve(
+            "setting a password",
+            &password_digest(name, nt_hash, &boot_id),
+            approval,
+            caller,
+        )?;
+        let mut all = self.sys.passwords().map_err(unavailable)?;
+        if nt_hash.is_empty() {
+            all.remove(name);
+        } else {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let password = Password {
+                nt_hash: nt_hash.into(),
+                set_at: now.unwrap_or_default().as_secs(),
+            };
+            all.insert(name.into(), password);
+        }
+        self.sys.set_passwords(&all).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, user = %name, removed = nt_hash.is_empty(), "password changed");
+        for d in self.sys.workloads().map_err(unavailable)? {
+            let w = &d.workload;
+            if w.reads_passwords() && w.users.iter().any(|u| u == name) {
+                self.workloads.reload_passwords(&w.name).map_err(|e| {
+                    unavailable(format!(
+                        "the password is saved, but workload {} still has the old one: {e}",
+                        w.name
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn workload_logs(
+        &self,
+        name: &str,
+        after: Option<&str>,
+        lines: u32,
+    ) -> Result<Vec<LogLine>, HostError> {
+        self.applied_workload(name)?;
+        self.workloads.logs(name, after, lines).map_err(unavailable)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use nook_pki::approval::{LIFETIME, deadline, sign};
+    use nook_pki::{Bundle, generate};
+    use rustls_pki_types::pem::PemObject;
+
+    pub(crate) const MIRROR: &str = "version: v1alpha1\nstorage:\n  pools:\n    - { name: tank, mode: create, layout: mirror, disks: [ { serial: FAKE0000 }, { serial: FAKE0001 } ] }\n";
+
+    pub(crate) fn pki() -> Bundle {
+        generate(&["localhost".into()], "alice", 30, 30).unwrap()
+    }
+
+    pub(crate) fn fake(pki: &Bundle) -> Local {
+        Local::fake(Verifier::new(pki.ca.cert.as_bytes(), "nas").unwrap())
+    }
+
+    pub(crate) fn approve(pki: &Bundle, plan: &Plan) -> Approval {
+        let not_after = deadline(LIFETIME);
+        Approval {
+            digest: plan.digest(),
+            host: "nas".into(),
+            not_after,
+            signature: sign(&pki.client.key, &plan.digest(), "nas", not_after).unwrap(),
+            cert: rustls_pki_types::CertificateDer::from_pem_slice(pki.client.cert.as_bytes())
+                .unwrap()
+                .to_vec(),
+        }
+    }
+
+    fn approve_digest(pki: &Bundle, digest: &str) -> Approval {
+        let not_after = deadline(LIFETIME);
+        Approval {
+            digest: digest.into(),
+            host: "nas".into(),
+            not_after,
+            signature: sign(&pki.client.key, digest, "nas", not_after).unwrap(),
+            cert: rustls_pki_types::CertificateDer::from_pem_slice(pki.client.cert.as_bytes())
+                .unwrap()
+                .to_vec(),
+        }
+    }
+
+    #[test]
+    fn upgrades_and_reboots_need_a_signature_for_this_boot() {
+        let pki = pki();
+        let host = fake(&pki);
+        let u = host.updates().unwrap();
+        assert_eq!(
+            (u.running.as_str(), u.available.as_deref()),
+            ("0.1.0", Some("0.2.0"))
+        );
+
+        let err = host.upgrade("0.2.0", None, "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        let wrong = approve_digest(&pki, &upgrade_digest("0.3.0", &u.boot_id));
+        assert_eq!(
+            host.upgrade("0.2.0", Some(&wrong), "t").unwrap_err().kind,
+            ErrorKind::Precondition
+        );
+        let err = host.upgrade("0.2.0 --x", None, "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid);
+
+        let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
+        host.upgrade("0.2.0", Some(&ok), "t").unwrap();
+        let u = host.updates().unwrap();
+        assert_eq!(u.upgrade.unwrap().state, UpgradeState::Done);
+        let err = host.upgrade("0.2.0", Some(&ok), "t").unwrap_err();
+        assert!(err.message.contains("already installed"), "{err}");
+
+        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
+        host.reboot(Some(&reboot), "t").unwrap();
+        let after = host.updates().unwrap();
+        assert_eq!(after.running, "0.2.0");
+        // An approval names the boot it was made in, so it can't be replayed after.
+        assert_eq!(
+            host.reboot(Some(&reboot), "t").unwrap_err().kind,
+            ErrorKind::Precondition
+        );
+    }
+
+    #[test]
+    fn passwords_are_set_with_approval_and_never_shown() {
+        let pki = pki();
+        let host = fake(&pki);
+        let boot = host.passwords().unwrap().boot_id;
+        let hash = "0123456789abcdef".repeat(2);
+        let set = |name: &str, hash: &str, approval: Option<&Approval>| {
+            host.set_password(name, hash, approval, "t")
+                .map_err(|e| e.kind)
+        };
+        assert_eq!(set("alice", &hash, None), Err(ErrorKind::Precondition));
+        let other = approve_digest(&pki, &password_digest("bob", &hash, &boot));
+        assert_eq!(
+            set("alice", &hash, Some(&other)),
+            Err(ErrorKind::Precondition)
+        );
+        for (name, hash) in [
+            ("alice", "AB"),
+            ("Alice\n", &hash[..]),
+            ("alice", &hash[1..]),
+        ] {
+            assert_eq!(
+                set(name, hash, None),
+                Err(ErrorKind::Invalid),
+                "{name} {hash}"
+            );
+        }
+
+        let ok = approve_digest(&pki, &password_digest("alice", &hash, &boot));
+        set("alice", &hash, Some(&ok)).unwrap();
+        let list = host.passwords().unwrap();
+        assert!(list.set["alice"] > 1_700_000_000);
+        assert!(!serde_json::to_string(&list).unwrap().contains(&hash));
+        assert_eq!(host.sys.passwords().unwrap()["alice"].nt_hash, hash);
+
+        let gone = approve_digest(&pki, &password_digest("alice", "", &boot));
+        set("alice", "", Some(&gone)).unwrap();
+        assert!(host.passwords().unwrap().set.is_empty());
+    }
+
+    #[test]
+    fn workloads_are_restarted_only_with_a_signature_for_that() {
+        let pki = pki();
+        let host = fake(&pki);
+        let cfg = Config::from_yaml(&format!(
+            "version: v1alpha1\nworkloads: [ {{ name: web, image: \"ghcr.io/a/b:1@sha256:{:064}\" }} ]\n",
+            1
+        ))
+        .unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        assert!(host.workloads().unwrap().workloads.is_empty());
+        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
+        let state = |h: &Local| h.workloads().unwrap().workloads[0].status.state;
+        assert_eq!(state(&host), workloads::State::Running);
+
+        let boot = host.workloads().unwrap().boot_id;
+        let stop = approve_digest(&pki, &workload_digest("stop", "web", &boot));
+        for (name, action, approval, kind) in [
+            ("web", Action::Stop, None, ErrorKind::Precondition),
+            ("web", Action::Restart, Some(&stop), ErrorKind::Precondition),
+            ("other", Action::Stop, Some(&stop), ErrorKind::Invalid),
+        ] {
+            let err = host
+                .act_on_workload(name, action, approval, "t")
+                .unwrap_err();
+            assert_eq!(err.kind, kind, "{name} {action:?}: {err}");
+        }
+        assert_eq!(state(&host), workloads::State::Running);
+        host.act_on_workload("web", Action::Stop, Some(&stop), "t")
+            .unwrap();
+        assert_eq!(state(&host), workloads::State::Stopped);
+
+        let lines = host.workload_logs("web", None, 1).unwrap();
+        assert_eq!(lines[0].message, "web line 1");
+        assert!(host.workload_logs("--file=/x", None, 1).is_err());
+    }
+
+    #[test]
+    fn reboots_refuse_a_version_that_cant_read_the_pools() {
+        let pki = pki();
+        let dir = tempfile::tempdir().unwrap();
+        let zfs = Arc::new(FakeZfs::new());
+        let host = Local::new(
+            Arc::new(FakeInventory::new(vec![
+                (
+                    FakeInventory::disk("sda", "0x1", "FAKE0000", 4 << 40),
+                    vec![],
+                ),
+                (
+                    FakeInventory::disk("sdb", "0x2", "FAKE0001", 4 << 40),
+                    vec![],
+                ),
+            ])),
+            zfs.clone(),
+            Verifier::new(pki.ca.cert.as_bytes(), "nas").unwrap(),
+        )
+        .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
+        .with_zfs_features(dir.path());
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
+        zfs.set_features("tank", &["async_destroy", "lz4_compress", "fast_dedup"]);
+        let list = dir.path().join("nook_0.2.0.zfs-features");
+        std::fs::write(&list, "# OpenZFS 2.2\nasync_destroy\nlz4_compress\n").unwrap();
+
+        let u = host.updates().unwrap();
+        let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
+        host.upgrade("0.2.0", Some(&ok), "t").unwrap();
+        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
+        let err = host.reboot(Some(&reboot), "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        assert!(err.message.contains("pool tank: fast_dedup"), "{err}");
+        assert!(!list.exists());
+
+        // Marked bad, 0.2.0 is passed over and the host comes back on 0.1.0.
+        host.reboot(Some(&reboot), "t").unwrap();
+        assert_eq!(host.updates().unwrap().running, "0.1.0");
+    }
+
+    #[test]
+    fn changes_need_an_admins_signature_over_the_plan() {
+        let pki = pki();
+        let host = fake(&pki);
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        assert!(plan.needs_approval());
+
+        let err = host.apply(&cfg, None, "test").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition);
+        let mut forged = approve(&pki, &plan);
+        forged.signature[0] ^= 1;
+        let err = host.apply(&cfg, Some(&forged), "test").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Denied);
+
+        let other = Config::from_yaml(&MIRROR.replace("FAKE0001", "FAKE0002")).unwrap();
+        let err = host
+            .apply(&other, Some(&approve(&pki, &plan)), "test")
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition, "{err}");
+
+        let done = host
+            .apply(&cfg, Some(&approve(&pki, &plan)), "test")
+            .unwrap();
+        assert_eq!(done.steps_run, 1);
+        assert_eq!(done.plan, plan);
+        let noop = host.plan(&cfg).unwrap();
+        assert!(noop.is_noop());
+        host.apply(&cfg, None, "test").unwrap();
+
+        let disks = host.disks().unwrap();
+        let sda = disks.iter().find(|d| d.disk.name == "sda").unwrap();
+        assert_eq!(sda.member_of.as_deref(), Some("tank"));
+        assert_eq!(host.pools().unwrap().pools.len(), 1);
+        assert!(
+            host.metrics()
+                .unwrap()
+                .contains("nook_pool_healthy{pool=\"tank\"} 1")
+        );
+    }
+}

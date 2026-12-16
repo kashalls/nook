@@ -1,0 +1,6 @@
+# nook-workload sets these up.
+[Match]
+Name=nook-w*
+
+[Link]
+Unmanaged=yes

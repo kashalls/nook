@@ -19,14 +19,14 @@ umask 077
 
 # RSA 2048 is what UEFI firmware accepts everywhere for db keys.
 openssl req -new -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-    -subj "/CN=Tarn OS image signing" \
+    -subj "/CN=Nook OS image signing" \
     -keyout "$out/tarn-image.key" -out "$out/tarn-image.crt" 2>/dev/null
 
 GNUPGHOME=$(mktemp -d)
 export GNUPGHOME
 trap 'gpgconf --kill gpg-agent 2>/dev/null || true; rm -rf "$GNUPGHOME"' EXIT
 gpg --batch --pinentry-mode loopback --passphrase '' \
-    --quick-gen-key 'Tarn OS updates' ed25519 sign never 2>/dev/null
+    --quick-gen-key 'Nook OS updates' ed25519 sign never 2>/dev/null
 gpg --armor --export >"$out/tarn-updates.asc"
 gpg --armor --export-secret-keys >"$out/tarn-updates-secret.asc"
 

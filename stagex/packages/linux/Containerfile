@@ -1,7 +1,7 @@
 # The kernel and the OpenZFS modules, built and signed together.
 #
 # base.config is StageX's linux-server config (user-linux-server
-# sx2026.11.1, /linux.config). tarn.config adds loadable modules, signed
+# sx2026.11.1, /linux.config). nook.config adds loadable modules, signed
 # with the module_key secret (a PEM private key and its certificate) and
 # enforced, lockdown, erofs and dm-verity root hash signatures, and turns
 # off what a NAS on ZFS doesn't use.
@@ -25,20 +25,20 @@ ADD --checksum=sha256:d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1
     https://github.com/openzfs/zfs/releases/download/zfs-2.4.5/zfs-2.4.5.tar.gz /src/
 WORKDIR /src
 RUN tar -xJf linux-6.18.67.tar.xz && tar -xzf zfs-2.4.5.tar.gz
-COPY base.config tarn.config /src/linux-6.18.67/
+COPY base.config nook.config /src/linux-6.18.67/
 WORKDIR /src/linux-6.18.67
 ENV LLVM=1 \
     KBUILD_BUILD_TIMESTAMP=@1 \
-    KBUILD_BUILD_USER=tarn \
-    KBUILD_BUILD_HOST=tarn \
+    KBUILD_BUILD_USER=nook \
+    KBUILD_BUILD_HOST=nook \
     SOURCE_DATE_EPOCH=1
 RUN --network=none --mount=type=secret,id=module_key,required=true <<-EOF
 	set -eux
-	scripts/kconfig/merge_config.sh -m base.config tarn.config
+	scripts/kconfig/merge_config.sh -m base.config nook.config
 	make olddefconfig
 	while IFS= read -r line; do
 		grep -qxF "$line" .config || { echo "not in .config: $line" >&2; exit 1; }
-	done < tarn.config
+	done < nook.config
 	make -j "$(nproc)" bzImage modules
 	kver=$(make -s kernelrelease)
 	make INSTALL_MOD_PATH=/rootfs/usr modules_install

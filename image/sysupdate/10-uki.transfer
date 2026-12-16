@@ -4,13 +4,13 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn-os_@v.efi tarn-os_@v.efi.xz
+MatchPattern=nook-os_@v.efi nook-os_@v.efi.xz
 
 [Target]
 Type=regular-file
 Path=/EFI/Linux
 PathRelativeTo=boot
-MatchPattern=tarn_@v+@l-@d.efi tarn_@v+@l.efi tarn_@v.efi
+MatchPattern=nook_@v+@l-@d.efi nook_@v+@l.efi nook_@v.efi
 Mode=0644
 TriesLeft=3
 TriesDone=0

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Upgrade a host through the API with `tarnctl upgrade --reboot` from version 1
+# Upgrade a host through the API with `nookctl upgrade --reboot` from version 1
 # to 2, and check that 2 is blessed after a healthy boot. Then offer a version 3
-# whose tarnd never starts, and check that the host tries it once, marks it bad
-# and falls back to 2 for good, and that tarnctl says so.
+# whose nookd never starts, and check that the host tries it once, marks it bad
+# and falls back to 2 for good, and that nookctl says so.
 # Usage: update-test.sh V1-OUTPUT-DIR V2-OUTPUT-DIR V3-OUTPUT-DIR
 # The images must fetch updates from http://10.0.2.2:8080 and trust the
 # OpenPGP key gpg signs with by default here.
@@ -17,7 +17,7 @@ echo $! >"$work/http.pid"
 
 # publish DIR: offer the build in DIR as an update, next to what is already offered.
 publish() {
-    find "$1" -maxdepth 1 \( -name 'tarn-os_*.usr-*' -o -name 'tarn-os_*.efi*' -o -name 'tarn-os_*.zfs-features' \) -exec cp -t "$www" {} +
+    find "$1" -maxdepth 1 \( -name 'nook-os_*.usr-*' -o -name 'nook-os_*.efi*' -o -name 'nook-os_*.zfs-features' \) -exec cp -t "$www" {} +
     (cd "$www" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -printf '%f\n' | sort |
         xargs sha256sum >SHA256SUMS && gpg --batch --yes --detach-sign -o SHA256SUMS.gpg SHA256SUMS)
     ls -l "$www"
@@ -31,7 +31,7 @@ wait_running() {
     echo "the host never came up running $1" >&2
     return 1
 }
-v() { basename "$(image_in "$1")" | sed -E 's/^tarn-os_(.*)\.raw.*/\1/'; }
+v() { basename "$(image_in "$1")" | sed -E 's/^nook-os_(.*)\.raw.*/\1/'; }
 v1=$(v "$1") v2=$(v "$2") v3=$(v "$3")
 
 disk "$(image_in "$1")"
@@ -39,12 +39,12 @@ vm
 wait_running "$v1"
 mirror_config
 # A file shared over NFS on v1 must still be served after the update.
-cat >>"$work/tarn.yaml" <<'YAML'
+cat >>"$work/nook.yaml" <<'YAML'
 shares:
   nfs:
     - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
 YAML
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 mkdir -p "$work/nfs"
 sudo mount -t nfs4 -o port=2049,timeo=50,retrans=2 127.0.0.1:/tank/media "$work/nfs"
 echo "written on $v1" | sudo tee "$work/nfs/before-update.txt" >/dev/null
@@ -89,10 +89,10 @@ poweroff
 layout | tee "$work/layout"
 start=$(awk -v t="$esp" 'toupper($2) == t {print $3}' "$work/layout")
 MTOOLS_SKIP_CHECK=1 mdir -b -i "$work/boot.raw@@$((start * 512))" ::/EFI/Linux | tee "$work/ukis"
-grep -q "/tarn_$v2.efi\$" "$work/ukis" || { echo "$v2 isn't blessed" >&2; exit 1; }
-grep -q "/tarn_$v3+0-[0-9]*.efi\$" "$work/ukis" || { echo "$v3 isn't marked bad" >&2; exit 1; }
-! grep -q "tarn_$v1" "$work/ukis" || { echo "$v1 should have been removed" >&2; exit 1; }
+grep -q "/nook_$v2.efi\$" "$work/ukis" || { echo "$v2 isn't blessed" >&2; exit 1; }
+grep -q "/nook_$v3+0-[0-9]*.efi\$" "$work/ukis" || { echo "$v3 isn't marked bad" >&2; exit 1; }
+! grep -q "nook_$v1" "$work/ukis" || { echo "$v1 should have been removed" >&2; exit 1; }
 for v in "$v2" "$v3"; do
-    grep -qiP "^tarn_$v\t$usr\t" "$work/layout" || { echo "no usr partition for $v" >&2; exit 1; }
+    grep -qiP "^nook_$v\t$usr\t" "$work/layout" || { echo "no usr partition for $v" >&2; exit 1; }
 done
 echo "update test passed"

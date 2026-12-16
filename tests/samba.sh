@@ -1,12 +1,12 @@
 #!/bin/bash
 # Log in to the Samba image over SMB:  sudo tests/samba.sh IMAGE
-# The container gets what tarn-workload gives one: a read-only root, a small
+# The container gets what nook-workload gives one: a read-only root, a small
 # /tmp, and the three capabilities for acting as users. Needs docker, smbclient
 # and openssl.
 set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO" >&2' ERR
 image=$1
-name=tarn-samba-test
+name=nook-samba-test
 work=$(mktemp -d)
 port=1445
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -17,7 +17,7 @@ fail() {
   exit 1
 }
 
-# password USER UID PASSWORD: a line of the file that tarn-workload writes.
+# password USER UID PASSWORD: a line of the file that nook-workload writes.
 password() {
   local hash
   hash=$(printf %s "$3" | iconv -t UTF-16LE | openssl dgst -provider legacy -provider default -md4 -r | cut -d' ' -f1)
@@ -69,7 +69,7 @@ chmod 700 "$work/private"
 
 docker run -d --name "$name" --read-only --tmpfs /tmp:size=64m,mode=1777,nosuid,nodev \
   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
-  -v "$work/etc/passwd:/etc/passwd:ro" -v "$work/etc/group:/etc/group:ro" -v "$work/run:/run/tarn:ro" \
+  -v "$work/etc/passwd:/etc/passwd:ro" -v "$work/etc/group:/etc/group:ro" -v "$work/run:/run/nook:ro" \
   -v "$work/media:/shares/media" -v "$work/private:/shares/private" \
   -p "127.0.0.1:$port:445" "$image" >/dev/null
 for _ in $(seq 30); do

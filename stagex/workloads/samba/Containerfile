@@ -1,8 +1,8 @@
 # A file server for SMB, to run as a workload: no shell, no tools, only smbd,
 # its RPC helpers and the libraries they load. It expects
 #   /etc/passwd, /etc/group   the users who may log in
-#   /run/tarn/smbpasswd       their passwords' NT hashes
-#   /run/tarn/shares.conf     the shares, as sections of smb.conf
+#   /run/nook/smbpasswd       their passwords' NT hashes
+#   /run/nook/shares.conf     the shares, as sections of smb.conf
 # and runs as root with CAP_SETUID and CAP_SETGID, to act as whoever logged in,
 # and CAP_DAC_OVERRIDE, to leave a folder that only they can enter.
 FROM stagex/pallet-clang-gnu-busybox AS collect
@@ -13,8 +13,8 @@ COPY --from=stagex/core-zlib . /
 COPY --from=stagex/user-libcap . /
 COPY --from=stagex/user-libtasn1 . /
 COPY --from=stagex/user-nettle . /
-COPY --from=tarn/gnutls . /
-COPY --from=tarn/samba . /
+COPY --from=nook/gnutls . /
+COPY --from=nook/samba . /
 RUN --network=none <<-EOF
 	set -eu
 	programs="/usr/sbin/smbd /usr/lib/samba/samba-dcerpcd /usr/lib/samba/rpcd_classic /usr/lib/samba/rpcd_lsad /usr/lib/samba/rpcd_winreg"

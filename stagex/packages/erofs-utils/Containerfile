@@ -8,7 +8,7 @@ COPY --from=stagex/core-ncurses . /
 COPY --from=stagex/core-perl . /
 COPY --from=stagex/core-pkgconf . /
 COPY --from=stagex/core-util-linux . /
-COPY --from=tarn/lz4 . /
+COPY --from=nook/lz4 . /
 ADD --checksum=sha256:7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80 \
     https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git/snapshot/erofs-utils-1.9.4.tar.gz /src/
 WORKDIR /src

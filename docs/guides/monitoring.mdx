@@ -6,8 +6,8 @@ description: "Watch a host with the dashboard, events, Prometheus metrics and lo
 ## Dashboard and events
 
 ```sh
-tarnctl dashboard     # live view; l for the disk layout, q to quit
-tarnctl events -f     # what happens, as it happens
+nookctl dashboard     # live view; l for the disk layout, q to quit
+nookctl events -f     # what happens, as it happens
 ```
 
 Both need only a `read` certificate. The host's console shows the same dashboard.
@@ -22,30 +22,30 @@ Events report:
 - snapshot policies that fail, with the reason: when it starts, when another dataset is affected, once a day while it lasts, and when there has been no failure for 10 minutes;
 - configs applied, upgrades and reboots.
 
-The last 1,000 are kept in memory until `tarnd` restarts. They also go to the journal, and from there to your log destinations.
+The last 1,000 are kept in memory until `nookd` restarts. They also go to the journal, and from there to your log destinations.
 
 ## Metrics
 
 Metrics are served on port 9273 over mutual TLS. Issue a certificate that can only scrape:
 
 ```sh
-tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom
+nookctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom
 curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key.pem \
-  https://nas.lan:9273/metrics | grep tarn_pool
+  https://nas.lan:9273/metrics | grep nook_pool
 ```
 
 <Note>
-Tarn's certificates are ML-DSA. Prometheus must be built with Go 1.27 or later, and curl needs OpenSSL 3.5 or later.
+Nook's certificates are ML-DSA. Prometheus must be built with Go 1.27 or later, and curl needs OpenSSL 3.5 or later.
 </Note>
 
 ```yaml prometheus.yml
 scrape_configs:
-  - job_name: tarn
+  - job_name: nook
     scheme: https
     tls_config:
-      ca_file: /etc/prometheus/tarn/ca.pem
-      cert_file: /etc/prometheus/tarn/prometheus.pem
-      key_file: /etc/prometheus/tarn/prometheus-key.pem
+      ca_file: /etc/prometheus/nook/ca.pem
+      cert_file: /etc/prometheus/nook/prometheus.pem
+      key_file: /etc/prometheus/nook/prometheus-key.pem
     static_configs:
       - targets: ["nas.lan:9273"]
 ```
@@ -54,11 +54,11 @@ Every metric is listed in the [reference](/reference/metrics).
 
 ### Alert rules
 
-[`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/main/dist/prometheus/tarn-rules.yaml) has [alert rules](/reference/metrics#alert-rules) for pools, snapshots, disks and workloads. They assume the job is named `tarn`.
+[`dist/prometheus/nook-rules.yaml`](https://github.com/kashalls/nook/blob/main/dist/prometheus/nook-rules.yaml) has [alert rules](/reference/metrics#alert-rules) for pools, snapshots, disks and workloads. They assume the job is named `nook`.
 
 ## Disk health
 
-Disks are read with `smartctl` every five minutes, without waking those that are asleep. `tarnctl disks` and the dashboard show each disk's health and temperature.
+Disks are read with `smartctl` every five minutes, without waking those that are asleep. `nookctl disks` and the dashboard show each disk's health and temperature.
 
 ## Log shipping
 

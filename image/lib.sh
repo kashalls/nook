@@ -1,29 +1,29 @@
 # Helpers shared by test.sh and update-test.sh, which source this from image/.
-# Needs qemu-system-x86, ovmf, swtpm, socat, xz, fdisk, jq and a built tarnctl.
+# Needs qemu-system-x86, ovmf, swtpm, socat, xz, fdisk, jq and a built nookctl.
 
-tarnctl=$(realpath "${TARNCTL:-../target/release/tarnctl}")
+nookctl=$(realpath "${NOOKCTL:-../target/release/nookctl}")
 work=$(mktemp -d)
-export TARNCONFIG=$work/tarnconfig.yaml
+export NOOKCONFIG=$work/nookconfig.yaml
 stop_all() {
     for p in qemu swtpm http; do
         kill "$(cat "$work/$p.pid" 2>/dev/null)" 2>/dev/null || true
     done
 }
 # On exit, show the end of the console without systemd's progress spinner, and
-# keep all of it in $TARN_LOG_DIR if that is set.
+# keep all of it in $NOOK_LOG_DIR if that is set.
 on_exit() {
     stop_all
     echo "--- console:"
     grep -av 'A start job is running' "$work/console.log" 2>/dev/null | tail -n 300 || true
-    if [ -n "${TARN_LOG_DIR:-}" ]; then
-        mkdir -p "$TARN_LOG_DIR"
-        cp "$work/console.log" "$TARN_LOG_DIR/$(basename "$0" .sh)-console.log" 2>/dev/null || true
+    if [ -n "${NOOK_LOG_DIR:-}" ]; then
+        mkdir -p "$NOOK_LOG_DIR"
+        cp "$work/console.log" "$NOOK_LOG_DIR/$(basename "$0" .sh)-console.log" 2>/dev/null || true
     fi
 }
 trap on_exit EXIT
 
 # The disk image in a build's output directory, not the split-out partitions.
-image_in() { find "$1" -maxdepth 1 -name 'tarn-os_*.raw*' ! -name '*.usr-*' ! -name '*.esp.*' | head -1; }
+image_in() { find "$1" -maxdepth 1 -name 'nook-os_*.raw*' ! -name '*.usr-*' ! -name '*.esp.*' | head -1; }
 
 # disk IMAGE: a writable 8G copy of IMAGE at $work/boot.raw, with keys for a
 # host reached as localhost.
@@ -33,13 +33,13 @@ disk() {
         *) cp --sparse=always "$1" "$work/boot.raw" ;;
     esac
     truncate -s 8G "$work/boot.raw"
-    "$tarnctl" pki init -o "$work/pki" --san localhost >/dev/null
-    "$tarnctl" image prepare "$work/boot.raw" --pki "$work/pki"
+    "$nookctl" pki init -o "$work/pki" --san localhost >/dev/null
+    "$nookctl" image prepare "$work/boot.raw" --pki "$work/pki"
 }
 
 # vm [QEMU-ARG...]: boot $work/boot.raw with an emulated TPM and 2G data disks,
 # which keep their contents between boots. $data_disks lists them: disk N has
-# the QEMU id diskN and the serial TARNN.
+# the QEMU id diskN and the serial NOOKN.
 data_disks="0 1"
 vm() {
     local i disks=()
@@ -50,7 +50,7 @@ vm() {
     for i in $data_disks; do
         truncate -s 2G "$work/d$i.img"
         disks+=(-drive "if=none,id=d$i,format=raw,file=$work/d$i.img"
-            -device "scsi-hd,id=disk$i,drive=d$i,serial=TARN$i,wwn=0x5000c5000000000$((i + 1))")
+            -device "scsi-hd,id=disk$i,drive=d$i,serial=NOOK$i,wwn=0x5000c5000000000$((i + 1))")
     done
     qemu-system-x86_64 \
         -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
@@ -83,20 +83,20 @@ cut_power() {
     sleep 2
 }
 
-c() { "$tarnctl" -e localhost:51000 "$@"; }
+c() { "$nookctl" -e localhost:51000 "$@"; }
 
-# up: until tarnd answers, for at most three minutes however long each try takes.
+# up: until nookd answers, for at most three minutes however long each try takes.
 up() {
     local deadline=$((SECONDS + 180))
     while [ "$SECONDS" -lt "$deadline" ]; do
         c version >/dev/null 2>&1 && return 0
         sleep 2
     done
-    echo "tarnd never answered" >&2
+    echo "nookd never answered" >&2
     return 1
 }
 
-# wait_pool PATTERN [SECONDS]: until `tarnctl pools` shows PATTERN.
+# wait_pool PATTERN [SECONDS]: until `nookctl pools` shows PATTERN.
 wait_pool() {
     local deadline=$((SECONDS + ${2:-120}))
     while [ "$SECONDS" -lt "$deadline" ]; do
@@ -111,9 +111,9 @@ wait_pool() {
 # swap_disk OLD NEW: put the disk with serial NEW in OLD's place in the config
 # and apply that with approval. The plan stays in $work/plan.
 swap_disk() {
-    sed -i "s/serial: $1/serial: $2/" "$work/tarn.yaml"
-    c plan -f "$work/tarn.yaml" | tee "$work/plan"
-    c apply -f "$work/tarn.yaml" --approve "$(grep -o 'approve [0-9a-f]*' "$work/plan" | awk '{print $2}')"
+    sed -i "s/serial: $1/serial: $2/" "$work/nook.yaml"
+    c plan -f "$work/nook.yaml" | tee "$work/plan"
+    c apply -f "$work/nook.yaml" --approve "$(grep -o 'approve [0-9a-f]*' "$work/plan" | awk '{print $2}')"
 }
 
 # wait_for PATTERN [SECONDS]: until the console shows PATTERN.
@@ -139,22 +139,22 @@ root=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709
 esp=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 
 mirror_config() {
-    cat > "$work/tarn.yaml" <<'YAML'
+    cat > "$work/nook.yaml" <<'YAML'
 version: v1alpha1
 host:
-  hostname: tarn-ci
+  hostname: nook-ci
   network:
     interfaces:
       - { mac: "52:54:00:12:34:56", dns: [10.0.2.3] }
 storage:
   pools:
-    - { name: tank, mode: create, layout: mirror, disks: [ { serial: TARN0 }, { serial: TARN1 } ] }
+    - { name: tank, mode: create, layout: mirror, disks: [ { serial: NOOK0 }, { serial: NOOK1 } ] }
   datasets:
     - { name: tank/media, properties: { recordsize: 1M, compression: zstd }, owner: { uid: 2000, gid: 2000, mode: "0775" } }
   snapshotPolicies:
     - { name: media, datasets: [tank/media], keep: { hourly: 2 } }
 YAML
     local hash
-    hash=$(c plan -f "$work/tarn.yaml" | grep -o 'approve [0-9a-f]*' | awk '{print $2}')
-    c apply -f "$work/tarn.yaml" --approve "$hash"
+    hash=$(c plan -f "$work/nook.yaml" | grep -o 'approve [0-9a-f]*' | awk '{print $2}')
+    c apply -f "$work/nook.yaml" --approve "$hash"
 }

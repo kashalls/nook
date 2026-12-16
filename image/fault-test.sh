@@ -70,12 +70,12 @@ data_disks="0 1 2"
 vm
 up
 mirror_config
-cat >>"$work/tarn.yaml" <<'YAML'
+cat >>"$work/nook.yaml" <<'YAML'
 shares:
   nfs:
     - { dataset: tank/media, clients: [ { hosts: 10.0.2.2, access: rw, squash: none, insecure: true } ] }
 YAML
-c apply -f "$work/tarn.yaml"
+c apply -f "$work/nook.yaml"
 mount_nfs
 write_files first &
 writer=$!
@@ -89,7 +89,7 @@ wait_written 10
 echo "--- the power fails during the resilver"
 # 4M/s, so the resilver is still running when the power goes.
 monitor "block_set_io_throttle disk2 4194304 0 0 0 0 0"
-swap_disk TARN1 TARN2
+swap_disk NOOK1 NOOK2
 wait_pool 'scan:   resilver in progress' 60
 wait_written 3
 wait_pool 'scan:   resilver in progress' 1
@@ -102,7 +102,7 @@ echo "--- the power is back"
 wait_pool 'health: ONLINE' 300
 # The helper scrubs after a resilver, so either can be the last scan.
 grep -qE 'scan:   (resilvered|scrub) ' "$work/pools"
-c plan -f "$work/tarn.yaml" | tee "$work/plan"
+c plan -f "$work/nook.yaml" | tee "$work/plan"
 grep -q 'No changes' "$work/plan"
 check_files "after the resilver"
 

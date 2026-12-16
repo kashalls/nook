@@ -4,11 +4,11 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path=@URL@
-MatchPattern=tarn-os_@v.zfs-features
+MatchPattern=nook-os_@v.zfs-features
 
 [Target]
 Type=regular-file
-Path=/var/lib/tarn-zfs-features
-MatchPattern=tarn_@v.zfs-features
+Path=/var/lib/nook-zfs-features
+MatchPattern=nook_@v.zfs-features
 Mode=0644
 InstancesMax=2

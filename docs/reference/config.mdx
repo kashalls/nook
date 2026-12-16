@@ -3,7 +3,7 @@ title: "Config"
 description: "Every field of the v1alpha1 config document."
 ---
 
-One YAML document describes the whole host, and is applied whole. Unknown fields are errors. `tarnctl validate -f tarn.yaml` checks a file without contacting a host.
+One YAML document describes the whole host, and is applied whole. Unknown fields are errors. `nookctl validate -f nook.yaml` checks a file without contacting a host.
 
 <Accordion title="A full example">
 
@@ -158,7 +158,7 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `serial` | required | A disk whose contents Tarn may destroy |
+| `serial` | required | A disk whose contents Nook may destroy |
 
 ## shares
 
@@ -205,7 +205,7 @@ Each entry in `extraVdevs` needs as many disks as the pool's other vdevs. In a `
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `host` | required | Not 51000 or 9273 over TCP, which Tarn uses, nor 111 or 2049 when the host serves NFS |
+| `host` | required | Not 51000 or 9273 over TCP, which Nook uses, nor 111 or 2049 when the host serves NFS |
 | `container` | required | |
 | `protocol` | `tcp` | `tcp` or `udp` |
 
