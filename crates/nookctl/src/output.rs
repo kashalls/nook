@@ -135,6 +135,9 @@ fn pool(p: &Pool) -> String {
     if !p.scan.is_empty() {
         let _ = writeln!(out, "scan:   {}", p.scan);
     }
+    if !p.expand.is_empty() {
+        let _ = writeln!(out, "expand: {}", p.expand);
+    }
     if !p.errors.is_empty() {
         let _ = writeln!(out, "errors: {}", p.errors);
     }

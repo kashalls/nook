@@ -67,6 +67,9 @@ pub struct PoolStatus {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<String>,
+    /// The latest widening of a raidz vdev by a disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<String>,
     /// The pool's data vdevs: the children of the pool's root line.
@@ -98,6 +101,13 @@ impl PoolStatus {
             .as_deref()
             .is_some_and(|s| s.starts_with("resilver") && s.contains("in progress"))
             || self.vdevs.iter().any(rebuilding)
+    }
+
+    /// Whether a raidz vdev is still spreading its data onto a disk it got.
+    pub fn expanding(&self) -> bool {
+        self.expand
+            .as_deref()
+            .is_some_and(|s| s.contains("in progress"))
     }
 
     pub fn spares(&self) -> &[Vdev] {
@@ -199,6 +209,8 @@ pub trait Zfs: Send + Sync {
     /// Add a data vdev of `vdev_type`, or a single disk if `None`. Never
     /// forced, so ZFS refuses one that doesn't match the pool's others.
     fn add_vdev(&self, pool: &str, vdev_type: Option<&str>, devices: &[PathBuf]) -> Result<()>;
+    /// Add `device` to the mirror or raidz vdev `status` calls `vdev`.
+    fn attach(&self, pool: &str, vdev: &str, device: &std::path::Path) -> Result<()>;
     /// Start replacing the device `status` calls `old` with `device`. The old
     /// one leaves the pool once the resilver is done.
     fn replace(&self, pool: &str, old: &str, device: &std::path::Path) -> Result<()>;

@@ -430,6 +430,67 @@ fn expands_a_mirror_and_a_raidz_pool() {
 }
 
 #[test]
+fn widens_a_mirror_and_a_raidz_vdev_by_a_disk() {
+    if !enabled() {
+        return;
+    }
+    for (layout, disks) in [("mirror", 2), ("raidz1", 3)] {
+        let h = host();
+        let pool = format!("nookwiden{layout}{}", std::process::id());
+        let _guard = PoolGuard(pool.clone());
+        let list = |n: usize| {
+            let refs: Vec<String> = (0..n).map(|i| format!("{{ serial: FILE{i} }}")).collect();
+            refs.join(", ")
+        };
+        let config = |mode: &str, n: usize| {
+            format!(
+                "version: v1alpha1\nstorage:\n  pools:\n    - {{ name: {pool}, {mode}, disks: [ {} ] }}\n",
+                list(n)
+            )
+        };
+        h.apply(&config(&format!("mode: create, layout: {layout}"), disks));
+        let live = || {
+            let pools = h.zfs.pools().unwrap();
+            pools.into_iter().find(|x| x.name == pool).unwrap()
+        };
+        let file = format!("/{pool}/data");
+        std::fs::write(&file, vec![7; 8 << 20]).unwrap();
+
+        let cfg = config(
+            &format!("mode: import, guid: \"{}\"", live().guid),
+            disks + 1,
+        );
+        let p = h.apply(&cfg);
+        assert!(
+            matches!(&p.steps[..], [Step::AttachDisk { .. }]),
+            "{:?}",
+            p.steps
+        );
+        // The disk is the vdev's from the start, so nothing is planned meanwhile.
+        assert!(h.plan(&cfg).steps.is_empty());
+        let wait = if layout == "mirror" {
+            "resilver"
+        } else {
+            "raidz_expand"
+        };
+        zpool(&["wait", "-t", wait, &pool]);
+
+        let after = live();
+        assert_eq!(after.health, "ONLINE");
+        assert!(!after.status.expanding() && !after.status.resilvering());
+        assert_eq!(after.status.expand.is_some(), layout == "raidz1");
+        let [vdev] = &after.status.vdevs[..] else {
+            panic!("{:?}", after.status.vdevs)
+        };
+        let paths: Vec<&Path> = vdev.children.iter().map(|c| Path::new(&c.name)).collect();
+        let want: Vec<PathBuf> = (0..=disks).map(|i| h.vdev(i)).collect();
+        assert_eq!(paths, want);
+        assert!(std::fs::read(&file).unwrap().iter().all(|b| *b == 7));
+        assert!(h.plan(&cfg).steps.is_empty());
+    }
+}
+
+#[test]
 fn lists_snapshots_with_their_sizes() {
     if !enabled() {
         return;

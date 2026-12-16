@@ -154,6 +154,16 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             }
             z(zfs.add_vdev(pool, vdev_type.as_deref(), devices))
         }
+        Step::AttachDisk {
+            pool,
+            vdev,
+            device,
+            disk,
+            ..
+        } => {
+            same_disk(inv, device, disk)?;
+            z(zfs.attach(pool, vdev, device))
+        }
         Step::ReplaceDisk {
             pool,
             old,

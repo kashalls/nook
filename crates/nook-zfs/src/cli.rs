@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CreatePool, Error, Importable, Pool, PropValue, Result, Scan, Snapshot, Zfs, parse_importable,
-    parse_scan, parse_status,
+    CreatePool, Error, Importable, Pool, PoolStatus, PropValue, Result, Scan, Snapshot, Zfs,
+    parse_importable, parse_scan, parse_status,
 };
 
 #[derive(Debug)]
@@ -160,6 +160,27 @@ impl<R: Runner> CliZfs<R> {
 
     fn zpool(&self, kind: Kind, args: Vec<String>) -> Result<String> {
         self.exec(&self.zpool, args, kind).map(|o| o.stdout)
+    }
+
+    /// `zpool status` with its devices named as `flag` says.
+    fn status(&self, pool: &str, flag: &str) -> Result<PoolStatus> {
+        let out = self.zpool(Kind::Query, vec![s("status"), s(flag), s("-p"), s(pool)])?;
+        parse_status(&out).map_err(|e| parse_err("zpool status", e))
+    }
+
+    /// The GUID of the device that `by_path`, the pool's status, calls `name`:
+    /// changes don't accept the partition paths `status -P` prints for whole disks.
+    fn device_guid(&self, by_path: &PoolStatus, pool: &str, name: &str) -> Result<String> {
+        // The same tree, named by GUID.
+        let by_guid = self.status(pool, "-g")?;
+        let (paths, guids) = (by_path.device_paths(), by_guid.device_paths());
+        paths
+            .iter()
+            .position(|p| *p == name)
+            .filter(|_| paths.len() == guids.len())
+            .map(|i| s(guids[i]))
+            .filter(|g| g.parse::<u64>().is_ok())
+            .ok_or_else(|| Error::NotFound(format!("{name} is not in pool {pool}")))
     }
 
     fn zfs(&self, kind: Kind, args: Vec<String>) -> Result<String> {
@@ -318,8 +339,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
                 v.parse::<u64>()
                     .map_err(|_| parse_err("zpool list", format!("bad number {v:?}")))
             };
-            let out = self.zpool(Kind::Query, vec![s("status"), s("-P"), s("-p"), s(name)])?;
-            let status = parse_status(&out).map_err(|d| parse_err("zpool status", d))?;
+            let status = self.status(name, "-P")?;
             pools.push(Pool {
                 name: name.into(),
                 guid: num(guid)?,
@@ -417,25 +437,32 @@ impl<R: Runner> Zfs for CliZfs<R> {
         self.zpool(Kind::Change, args).map(drop)
     }
 
-    fn replace(&self, pool: &str, old: &str, device: &Path) -> Result<()> {
-        // `zpool replace` doesn't accept the partition paths `status -P` prints
-        // for whole disks, so look up the device's GUID: the same tree, named by GUID.
-        let status = |flag: &str| {
-            let out = self.zpool(Kind::Query, vec![s("status"), s(flag), s("-p"), s(pool)])?;
-            parse_status(&out).map_err(|e| parse_err("zpool status", e))
+    fn attach(&self, pool: &str, vdev: &str, device: &Path) -> Result<()> {
+        // A raidz vdev is named itself, and a mirror by one of its disks.
+        let to = if vdev.starts_with("raidz") {
+            s(vdev)
+        } else {
+            let status = self.status(pool, "-P")?;
+            let disk = status
+                .vdevs
+                .iter()
+                .find(|v| v.name == vdev)
+                .and_then(|v| v.leaves().first().map(|l| l.name.clone()))
+                .ok_or_else(|| Error::NotFound(format!("{vdev} is not in pool {pool}")))?;
+            self.device_guid(&status, pool, &disk)?
         };
-        let (by_path, by_guid) = (status("-P")?, status("-g")?);
-        let (paths, guids) = (by_path.device_paths(), by_guid.device_paths());
-        let guid = paths
-            .iter()
-            .position(|p| *p == old)
-            .filter(|_| paths.len() == guids.len())
-            .map(|i| guids[i])
-            .filter(|g| g.parse::<u64>().is_ok())
-            .ok_or_else(|| Error::NotFound(format!("{old} is not in pool {pool}")))?;
         self.zpool(
             Kind::Change,
-            vec![s("replace"), s(pool), s(guid), device.display().to_string()],
+            vec![s("attach"), s(pool), to, device.display().to_string()],
+        )
+        .map(drop)
+    }
+
+    fn replace(&self, pool: &str, old: &str, device: &Path) -> Result<()> {
+        let guid = self.device_guid(&self.status(pool, "-P")?, pool, old)?;
+        self.zpool(
+            Kind::Change,
+            vec![s("replace"), s(pool), guid, device.display().to_string()],
         )
         .map(drop)
     }
@@ -814,6 +841,35 @@ errors: No known data errors
         assert_eq!(
             *script.calls.lock().unwrap(),
             ["zpool add tank raidz1 /d/a /d/b", "zpool add tank /d/c"]
+        );
+    }
+
+    #[test]
+    fn a_disk_is_attached_to_a_raidz_by_name_and_a_mirror_by_member() {
+        let script = Script::new(vec![(0, "", "")]);
+        CliZfs::new(&script)
+            .attach("tank", "raidz1-0", Path::new("/d/c"))
+            .unwrap();
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            ["zpool attach tank raidz1-0 /d/c"]
+        );
+
+        let status = |a: &str, b: &str| -> &'static str {
+            format!(
+                "  pool: tank\n state: ONLINE\nconfig:\n\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\
+                 \t  mirror-0 ONLINE 0 0 0\n\t    {a} ONLINE 0 0 0\n\t    {b} ONLINE 0 0 0\n\nerrors: No known data errors\n"
+            )
+            .leak()
+        };
+        let (paths, guids) = (status("/d/a1", "/d/b1"), status("11", "12"));
+        let script = Script::new(vec![(0, paths, ""), (0, guids, ""), (0, "", "")]);
+        CliZfs::new(&script)
+            .attach("tank", "mirror-0", Path::new("/d/c"))
+            .unwrap();
+        assert_eq!(
+            script.calls.lock().unwrap().last().unwrap(),
+            "zpool attach tank 11 /d/c"
         );
     }
 

@@ -691,6 +691,11 @@ fn vdev_table(pool: Option<&Pool>) -> Table<'static> {
                 Cell::from(format!("scan: {}", p.scan)).dim(),
             ]));
         }
+        if !p.expand.is_empty() {
+            out.push(Row::new(vec![
+                Cell::from(format!("expand: {}", p.expand)).dim(),
+            ]));
+        }
         if !p.errors.is_empty() {
             out.push(Row::new(vec![
                 Cell::from(format!("errors: {}", p.errors)).dim(),
