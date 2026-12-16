@@ -1922,6 +1922,7 @@ dependencies = [
  "nook-plan",
  "nook-zfs",
  "ratatui",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
  "serde_json",

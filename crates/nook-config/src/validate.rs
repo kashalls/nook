@@ -403,10 +403,26 @@ fn validate_logging(cfg: &Config, e: &mut Errs) {
                         "tls needs the PEM certificate of the CA that signed the server's",
                     );
                 }
+                if let Some(cert) = &d.cert {
+                    if cert.contains("PRIVATE KEY-----") {
+                        e.push(
+                            format!("{p}.cert"),
+                            "contains a private key; the host makes its own, see `nookctl log-request`",
+                        );
+                    } else if !cert.contains("-----BEGIN CERTIFICATE-----") {
+                        e.push(format!("{p}.cert"), "not a certificate in PEM");
+                    }
+                }
             }
             Ok((false, ..)) => {
                 if d.ca.is_some() {
                     e.push(format!("{p}.ca"), "a CA only applies to tls:// endpoints");
+                }
+                if d.cert.is_some() {
+                    e.push(
+                        format!("{p}.cert"),
+                        "a certificate only applies to tls:// endpoints",
+                    );
                 }
             }
         }
@@ -865,14 +881,20 @@ host:
       - { endpoint: "tcp://siem:5170", format: json_lines, ca: "x" }
       - { endpoint: "tcp://[fd00::1]:5170", format: json_lines }
       - { endpoint: "tcp://[fd00::1]:5170", format: json_lines }
+      - { endpoint: "tcp://b:1", format: json_lines, cert: "x" }
+      - { endpoint: "tls://b:2", format: json_lines, ca: "-----BEGIN CERTIFICATE-----", cert: "x" }
+      - { endpoint: "tls://b:3", format: json_lines, ca: "-----BEGIN CERTIFICATE-----", cert: "-----BEGIN PRIVATE KEY-----" }
 "#,
         );
+        assert!(has(&e, "a certificate only applies to tls://"), "{e:?}");
+        assert!(has(&e, "not a certificate in PEM"), "{e:?}");
+        assert!(has(&e, "contains a private key"), "{e:?}");
         assert!(has(&e, "must start with tcp:// or tls://"), "{e:?}");
         assert!(has(&e, "tls needs the PEM certificate"), "{e:?}");
         assert!(has(&e, "needs a port"), "{e:?}");
         assert!(has(&e, "only applies to tls://"), "{e:?}");
         assert!(has(&e, "duplicate endpoint"), "{e:?}");
-        assert_eq!(e.len(), 5, "{e:?}");
+        assert_eq!(e.len(), 8, "{e:?}");
     }
 
     #[test]

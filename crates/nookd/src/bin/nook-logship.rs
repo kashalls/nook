@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     use anyhow::Context;
     use clap::Parser;
     use nook_config::LogDestination;
-    use nookd::logship::{connect, cursor_file, ship};
+    use nookd::logship::{connect, cursor_file, own_key, ship};
 
     #[derive(Parser)]
     #[command(version)]
@@ -21,6 +21,9 @@ fn main() -> anyhow::Result<()> {
         /// Where each destination's position in the journal is kept.
         #[arg(long, env = "STATE_DIRECTORY", default_value = "/var/lib/nook-logship")]
         state_dir: PathBuf,
+        /// Where the request to sign this host's certificate is put.
+        #[arg(long, env = "RUNTIME_DIRECTORY", default_value = "/run/nook-logship")]
+        run_dir: PathBuf,
         #[arg(long, default_value = "journalctl", hide = true)]
         journalctl: String,
     }
@@ -35,8 +38,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     /// Connect, then send from the saved cursor until something fails.
-    fn once(d: &LogDestination, args: &Args, backoff: &mut Duration) -> io::Result<()> {
-        let mut out = connect(d)?;
+    fn once(d: &LogDestination, key: &str, args: &Args, backoff: &mut Duration) -> io::Result<()> {
+        let mut out = connect(d, key)?;
         tracing::info!(endpoint = %d.endpoint, "connected");
         *backoff = Duration::from_secs(1);
         let file = cursor_file(&args.state_dir, &d.endpoint);
@@ -67,6 +70,10 @@ fn main() -> anyhow::Result<()> {
         .without_time()
         .init();
     let args = Args::parse();
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").context("read the hostname")?;
+    // Also without destinations, so that the certificate can be there first.
+    let key = own_key(&args.state_dir, &args.run_dir, host.trim())
+        .context("make the key for this host's certificate")?;
     let destinations: Vec<LogDestination> = match std::fs::read_to_string(&args.config) {
         Ok(s) => {
             serde_json::from_str(&s).with_context(|| format!("parse {}", args.config.display()))?
@@ -78,9 +85,7 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("no log destinations configured");
         return Ok(());
     }
-    std::fs::create_dir_all(&args.state_dir)
-        .with_context(|| format!("create {}", args.state_dir.display()))?;
-    let args = std::sync::Arc::new(args);
+    let args = std::sync::Arc::new((args, key));
     let threads: Vec<_> = destinations
         .into_iter()
         .map(|d| {
@@ -88,7 +93,7 @@ fn main() -> anyhow::Result<()> {
             std::thread::spawn(move || {
                 let mut backoff = Duration::from_secs(1);
                 loop {
-                    if let Err(e) = once(&d, &args, &mut backoff) {
+                    if let Err(e) = once(&d, &args.1, &args.0, &mut backoff) {
                         tracing::warn!(endpoint = %d.endpoint, "{e}; retrying in {}s", backoff.as_secs());
                     }
                     std::thread::sleep(backoff);

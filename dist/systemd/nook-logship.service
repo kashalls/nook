@@ -11,6 +11,10 @@ RestartSec=5
 DynamicUser=yes
 SupplementaryGroups=systemd-journal
 StateDirectory=nook-logship
+RuntimeDirectory=nook-logship
+# With nowhere to send logs it ends, but nookd still serves its certificate
+# request from the runtime directory.
+RemainAfterExit=yes
 UMask=0077
 
 CapabilityBoundingSet=
