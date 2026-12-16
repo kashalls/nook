@@ -10,6 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,15 +23,16 @@ jobs:
             exit 1
           fi
           image/image-version.sh "$version"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
+          cache: test
+          save: false
       - name: Test
         run: cargo test --workspace --locked
 
   build:
     needs: check
-    uses: ./.github/workflows/build.yaml
+    uses: $/.github/workflows/build.yaml
     with:
       sign: true
     permissions:
@@ -149,6 +151,7 @@ jobs:
   publish:
     needs: [build, image]
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -181,6 +184,7 @@ jobs:
     # The tap has one nookctl, the latest release's, so a pre-release isn't in it.
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     # Holds the deploy key of kashalls/homebrew-tap, released to tag builds only.
     environment: homebrew
     steps:
@@ -191,7 +195,8 @@ jobs:
         with:
           name: signed-artifacts
           path: dist-binaries
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The push below needs the key to stay, and the job uploads nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           repository: kashalls/homebrew-tap
           ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}

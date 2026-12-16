@@ -1,0 +1,19 @@
+name: Install packages
+description: Install Ubuntu packages.
+inputs:
+  packages:
+    description: Their names, separated by spaces.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        # The runner also lists Microsoft's server, which at times refuses and
+        # fails the update. Nothing here comes from it.
+        { grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm
+        sudo apt-get update
+        read -ra packages <<<"$PACKAGES"
+        sudo apt-get install -y "${packages[@]}"

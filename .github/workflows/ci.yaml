@@ -9,29 +9,83 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Every push to main has its own, because each only checks what it changed.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
+  changes:
+    name: see what changed
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.changes.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+          fetch-depth: 0
+      - id: changes
+        env:
+          # A pull request is checked out merged into its base.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          git cat-file -e "$BASE^{commit}" || BASE=
+          jobs=$(.github/changes.sh "$BASE")
+          echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
+
+  lint:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'lint')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: stable
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: $/.github/actions/rust
+        with:
+          cache: lint
+          components: rustfmt,clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  msrv:
+  workflows:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'workflows')
+    name: check the workflows
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/src:ro" -w /src rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          annotations: true
+
+  dependencies:
+    needs: changes
+    if: github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.jobs), 'dependencies')
+    name: check new dependencies
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  msrv:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'msrv')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,15 +93,18 @@ jobs:
       - name: Read rust-version
         id: msrv
         run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
+          cache: msrv
           toolchain: ${{ steps.msrv.outputs.version }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets --locked
 
   test:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'test')
     name: test ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -56,27 +113,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          cache: test
       - run: cargo test --workspace --locked
 
   zfs:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'zfs')
     name: test against real ZFS
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install ZFS
+          cache: test
+          save: false
+      - uses: $/.github/actions/apt
+        with:
+          packages: zfsutils-linux
+      - name: Load ZFS
         run: |
-          sudo apt-get update
-          sudo apt-get install -y zfsutils-linux
           sudo modprobe zfs
           sudo zfs version
       - name: Run as root
@@ -88,20 +148,24 @@ jobs:
           sudo NOOK_REAL_ZFS=1 "$bin" --test-threads=1 --nocapture
 
   pack:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'pack')
     name: pack and mount a container image
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install the tools
+          cache: test
+          save: false
+      - uses: $/.github/actions/apt
+        with:
+          packages: erofs-utils cryptsetup-bin libcap2-bin
+      - name: Load the modules
         run: |
-          sudo apt-get update
-          sudo apt-get install -y erofs-utils cryptsetup-bin libcap2-bin
           sudo modprobe -a erofs dm-verity
           mkfs.erofs --version
           veritysetup --version
@@ -112,6 +176,8 @@ jobs:
           sudo NOOK_REAL_EROFS=1 "$bin" --test-threads=1 --nocapture
 
   workloads:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'workloads')
     name: run workloads
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -119,10 +185,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          cache: test
+          save: false
       - run: cargo build -p nook-workload --locked
       - run: sudo tests/install-workloads.sh
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -130,11 +196,17 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/signed"
           sudo "PATH=$PATH" tests/sign-images.sh "$RUNNER_TEMP/signed"
-      - run: sudo env $(cat "$RUNNER_TEMP/signed/env") tests/workloads.sh
+      - name: Run them
+        run: |
+          mapfile -t signed <"$RUNNER_TEMP/signed/env"
+          sudo env "${signed[@]}" tests/workloads.sh
 
   alert-rules:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'alert-rules')
     name: alert rules
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,26 +215,30 @@ jobs:
         run: |
           promtool() {
             docker run --rm -v "$PWD/dist/prometheus:/rules:ro" -w /rules \
-              --entrypoint promtool prom/prometheus:v3.17.0 "$@"
+              --entrypoint promtool prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c "$@"
           }
           promtool check rules nook-rules.yaml
           promtool test rules nook-rules.test.yaml
 
   systemd:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'systemd')
     name: run under systemd
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: $/.github/actions/rust
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install ZFS and what workloads need
+          cache: test
+          save: false
+      - uses: $/.github/actions/apt
+        with:
+          packages: crun erofs-utils iproute2 nftables systemd-cryptsetup zfsutils-linux
+      - name: Load the modules
         run: |
-          sudo apt-get update
-          sudo apt-get install -y crun erofs-utils iproute2 nftables systemd-cryptsetup zfsutils-linux
           sudo modprobe zfs
           sudo modprobe dm-verity
           # Ubuntu's own limit on who may use user namespaces; Nook's kernel has none.
@@ -226,7 +302,7 @@ jobs:
           nookctl=target/debug/nookctl
           state() {
             for _ in $(seq 60); do
-              if $nookctl workloads | grep -qE "^pause +$1 "; then
+              if grep -qE "^pause +$1 " <<<"$($nookctl workloads)"; then
                 # Its unit runs a moment before the container in it does.
                 if [ "$1" != running ] || pgrep -x pause >/dev/null; then return; fi
               fi
@@ -271,7 +347,7 @@ jobs:
             if $nookctl events | grep 'workload pause stopped by itself'; then break; fi
             sleep 1
           done
-          $nookctl events | grep -q 'workload pause stopped by itself'
+          grep -q 'workload pause stopped by itself' <<<"$($nookctl events)"
           state running
           curl -sS --cacert pki/ca.pem --cert pki/client.pem --key pki/client-key.pem https://127.0.0.1:9273/metrics >metrics
           grep '^nook_workload' metrics
@@ -379,8 +455,9 @@ jobs:
         run: sudo journalctl -u nook-helper.service -u nookd.service -u 'nook-*@pause.service' --no-pager
 
   build:
-    needs: [lint, test, zfs, systemd]
-    uses: ./.github/workflows/build.yaml
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'build')
+    uses: $/.github/workflows/build.yaml
     with:
       # Only reviewed code on main is signed; pull request builds are not.
       sign: ${{ github.event_name == 'push' }}
@@ -388,3 +465,18 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+
+  # What a merge waits for: a job that was skipped doesn't always report, so
+  # the others can't be required one by one.
+  passed:
+    name: ci passed
+    if: always()
+    needs: [changes, lint, workflows, dependencies, msrv, test, zfs, pack, workloads, alert-rules, systemd, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result) \(.key)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result | IN("success", "skipped"))' <<<"$NEEDS"

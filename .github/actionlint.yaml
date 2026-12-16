@@ -1,0 +1,9 @@
+self-hosted-runner:
+  # GitHub's own, but newer than actionlint.
+  labels: [ubuntu-26.04, ubuntu-26.04-arm]
+paths:
+  .github/workflows/*.yaml:
+    ignore:
+      # It doesn't know GitHub's `$/` for this repository yet.
+      - 'specifying action "\$/\.github/actions/.+" in invalid format'
+      - 'reusable workflow call "\$/\.github/workflows/.+"'

@@ -14,6 +14,7 @@ jobs:
   formula:
     name: check the Homebrew formula on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

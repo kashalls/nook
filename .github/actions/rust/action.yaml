@@ -1,0 +1,62 @@
+name: Rust
+description: A toolchain from the runner's own rustup, and the dependencies main last built with it.
+inputs:
+  cache:
+    description: Name of the cache. Jobs that build in the same way can share one.
+    required: true
+  save:
+    description: Whether this job writes the cache. Only runs on main do.
+    default: "true"
+  toolchain:
+    description: Toolchain to install.
+    default: stable
+  components:
+    description: Components beside the minimal ones, separated by commas.
+    default: ""
+  target:
+    description: Target to build for, if not the runner's.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install the toolchain
+      id: rust
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        args=(--profile minimal --no-self-update)
+        if [[ -n "$COMPONENTS" ]]; then args+=(--component "$COMPONENTS"); fi
+        if [[ -n "$TARGET" ]]; then args+=(--target "$TARGET"); fi
+        rustup toolchain install "$TOOLCHAIN" "${args[@]}"
+        rustup default "$TOOLCHAIN"
+        rustc -vV
+        echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        # What these would add to the cache is never used again.
+        {
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+        } >> "$GITHUB_ENV"
+    # Pull requests only read the cache, so that they neither push main's out of
+    # GitHub's 10 GB nor leave anything behind for it. Main starts over when
+    # Cargo.lock changes, which keeps old dependencies from piling up.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ github.ref == 'refs/heads/main' && inputs.save == 'true' }}
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+          target
+        key: rust-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+    # Releases are built from scratch.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ github.ref_type != 'tag' && !(github.ref == 'refs/heads/main' && inputs.save == 'true') }}
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+          target
+        key: rust-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: rust-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
