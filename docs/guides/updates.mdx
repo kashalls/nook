@@ -1,0 +1,64 @@
+---
+title: "Updates and recovery"
+description: "Update Tarn OS, and get a host back when something fails."
+---
+
+## Update the host
+
+Nothing updates by itself. Ask for it with an admin certificate:
+
+```sh
+tarnctl updates             # what runs, what is installed and what is offered
+tarnctl upgrade --reboot    # install the newest version and reboot into it
+```
+
+Without `--reboot`, the new version waits in the inactive slot until `tarnctl reboot`. `--to <version>` installs a particular one.
+
+The kernel, ZFS and Tarn ship together as one signed image, so they can't get out of step.
+
+### If the new version doesn't work
+
+The first boot of a new version is a trial. Within 90 seconds, `tarnd` has to be listening, the ZFS module loaded, and every pool in the last applied config imported. Otherwise the host reboots into the previous version. With `--reboot`, `tarnctl upgrade` tells you and exits non-zero.
+
+A version that already passed stays up even when a check fails, so a dead disk can't cause a reboot loop.
+
+### If a pool is too new
+
+Tarn refuses to reboot into a version whose ZFS can't read every feature enabled on your pools, and names the pool and the features.
+
+### Pre-releases
+
+Hosts are offered the latest release, never a pre-release. A pre-release reaches only hosts installed from its disk image, and those are offered the final release when it is out.
+
+<Warning>
+Hosts that run v0.2.0 or older are never offered newer versions, because the image's build and file names changed. [Reinstall them](#losing-the-boot-disk); the data disks are kept.
+</Warning>
+
+## Losing the boot disk
+
+The config and the data disks are enough to rebuild a host. Keep a copy of the config off it:
+
+```sh
+tarnctl config get > saved.yaml
+```
+
+<Steps>
+  <Step title="Prepare a fresh image">
+    [Install a release](/install) with the same keys or new ones, and boot it with the data disks attached.
+  </Step>
+  <Step title="Switch the pool to import">
+    `tarnctl plan -f saved.yaml` refuses to create a pool that is already on the disks, and prints the `mode: import` and `guid:` to set instead.
+  </Step>
+  <Step title="Apply">
+    One `tarnctl apply -f saved.yaml` brings back the pools, datasets, shares and workloads.
+  </Step>
+  <Step title="Set the SMB passwords again">
+    They aren't in the config. Use `tarnctl user password` for each user.
+  </Step>
+</Steps>
+
+CI rebuilds a host this way on every image change.
+
+## Power
+
+`tarnctl reboot` restarts the host. Its power button, or an ACPI power-off from a hypervisor, shuts it down cleanly.

@@ -1,0 +1,86 @@
+---
+title: "Metrics and alerts"
+description: "Every Prometheus metric Tarn exports, and the alert rules it ships."
+---
+
+[Monitoring](/guides/monitoring#metrics) shows how to scrape them. All are gauges.
+
+## Pools
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `tarn_pool_info` | `pool`, `guid`, `health` | Pool identity and current health |
+| `tarn_pool_healthy` | `pool` | 1 if the pool is ONLINE |
+| `tarn_pool_size_bytes` | `pool` | Size |
+| `tarn_pool_allocated_bytes` | `pool` | Space allocated |
+| `tarn_pool_free_bytes` | `pool` | Free space |
+| `tarn_pool_read_only` | `pool` | 1 if imported read-only |
+| `tarn_pool_spares_available` | `pool` | Hot spares ready for use |
+| `tarn_pool_scrub_in_progress` | `pool` | 1 while scrubbing |
+| `tarn_pool_resilver_in_progress` | `pool` | 1 while resilvering |
+| `tarn_pool_scan_progress_ratio` | `pool`, `function` | Progress of the running scan |
+| `tarn_pool_scan_errors` | `pool`, `function` | Errors the last scan found |
+| `tarn_pool_last_scrub_end_timestamp_seconds` | `pool` | When the last scrub finished. Missing if the pool was never scrubbed or has resilvered since. |
+| `tarn_vdev_healthy` | `pool`, `vdev`, `state` | 1 if the device is healthy |
+| `tarn_vdev_errors` | `pool`, `vdev`, `type` | Errors, by type |
+
+## Disks
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `tarn_disk_info` | `disk`, `wwn`, `serial`, `model`, `pool` | Disk identity |
+| `tarn_disk_size_bytes` | `disk` | Size |
+| `tarn_disk_smart_available` | `disk` | 1 if SMART data could be read. Asleep disks keep their last reading. |
+| `tarn_disk_smart_passed` | `disk` | 1 if the disk's own assessment passes |
+| `tarn_disk_temperature_celsius` | `disk` | Temperature |
+| `tarn_disk_power_on_hours` | `disk` | Hours powered on |
+| `tarn_disk_ata_attribute_raw` | `disk`, `id`, `name` | Raw ATA attributes that most often come before a failure: 5, 187, 188, 197, 198 and 199 |
+| `tarn_disk_nvme_critical_warning` | `disk` | NVMe critical warning |
+| `tarn_disk_nvme_available_spare_percent` | `disk` | NVMe spare capacity left |
+| `tarn_disk_nvme_percentage_used` | `disk` | NVMe rated endurance used |
+| `tarn_disk_nvme_media_errors` | `disk` | NVMe media errors |
+
+## Workloads
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `tarn_workload_info` | `workload`, `image`, `digest`, `state` | Image and state |
+| `tarn_workload_running` | `workload` | 1 if running |
+| `tarn_workload_restarts` | `workload` | How often it was started again after it stopped by itself |
+| `tarn_workload_memory_bytes` | `workload` | Memory used, page cache included |
+
+## Host
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `tarn_build_info` | `version` | Build information |
+| `tarn_collector_error` | `source` | 1 if collecting from this source failed on this scrape |
+
+## Alert rules
+
+From [`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/main/dist/prometheus/tarn-rules.yaml):
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `TarnDown` | critical | The host hasn't answered a scrape for 5 minutes |
+| `TarnCollectorFailing` | warning | Some metrics can't be read for 10 minutes |
+| `TarnPoolUnhealthy` | critical | A pool isn't ONLINE for a minute |
+| `TarnDeviceUnhealthy` | critical | A device in a pool isn't healthy for a minute |
+| `TarnDeviceErrors` | warning | A device has new errors |
+| `TarnPoolNoHotSpare` | warning | A pool is using its last hot spare |
+| `TarnScrubOverdue` | warning | No scrub has finished in 40 days |
+| `TarnScanFoundErrors` | warning | The last scrub or resilver found errors |
+| `TarnPoolAlmostFull` | warning | A pool is over 80% full for 30 minutes |
+| `TarnPoolFull` | critical | A pool is over 90% full for 10 minutes |
+| `TarnDiskSmartFailing` | critical | A disk reports that it is failing |
+| `TarnDiskUnreadableSectors` | warning | A disk has unreadable sectors for 10 minutes |
+| `TarnDiskErrorsGrowing` | warning | Reallocations, timeouts, CRC or uncorrectable errors went up in the last day |
+| `TarnDiskHot` | warning | A disk is over 55°C (70°C for NVMe) for 10 minutes |
+| `TarnNvmeCriticalWarning` | critical | An NVMe drive raised a critical warning |
+| `TarnNvmeWornOut` | warning | An NVMe drive has used 90% of its rated endurance |
+| `TarnNvmeSpareLow` | warning | An NVMe drive has under 10% of its spare capacity left |
+| `TarnNvmeMediaErrors` | warning | An NVMe drive had media errors in the last day |
+| `TarnWorkloadDown` | warning | A workload you didn't stop is down for 15 minutes |
+| `TarnWorkloadRestarting` | warning | A workload stopped by itself more than three times in 30 minutes |
+
+`promtool test rules dist/prometheus/tarn-rules.test.yaml` checks them.

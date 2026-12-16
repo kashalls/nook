@@ -1,6 +1,9 @@
-# Tarn: an immutable, container-native NAS OS
+---
+title: "Design"
+description: "Why Tarn exists, how it is put together, and where it is going."
+---
 
-Status: draft, not started. Working name only.
+> This is the design, not a description of what ships: the [config reference](../reference/config.mdx) has the fields that exist today. The daemons were built under other names. `tarnd` is `apid` plus the event and metrics side of `healthd`; the root `tarn-helper` covers `configd`, `storaged`, `healthd`'s disk checks and `supervisor`, and drives ZFS through its command-line tools. The root filesystem is erofs.
 
 ## Summary
 
@@ -10,7 +13,7 @@ The new primitive is the **dataset binding**. A workload declares which datasets
 
 **Recommendation:** build a single-node MVP (M0 to M2 below) on a minimal image built with an existing toolchain, and dogfood it on a real raidz2 pool before writing any UI. Decide on the base build system and the ZFS distribution question (see Open questions) first: they're the only decisions that are expensive to reverse.
 
-![Tarn architecture](architecture.svg)
+![Tarn architecture](../architecture.svg)
 
 ## Why this doesn't exist yet
 
@@ -274,7 +277,7 @@ Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to
 
 ## Open questions
 
-Questions 1 to 3 are answered in [image.md](image.md): StageX with our own kernel, ZFS built from source and baked into the signed `/usr`, systemd as init.
+Questions 1 to 3 are answered in [Host image](./image.md): StageX with our own kernel, ZFS built from source and baked into the signed `/usr`, systemd as init.
 
 1. **Base build system.** Reuse Talos's open-source build tooling (fast start, familiar model, ties to an upstream whose direction is uncertain), mkosi (systemd-oriented, well suited to image builds), or Buildroot (smallest, most work). Needs a short spike.
 2. **Shipping ZFS.** ZFS is CDDL and Linux is GPL. Distributions disagree on whether shipping a prebuilt module is acceptable. Shipping it as a separately built, separately signed extension image is the conservative route. Needs a deliberate decision, not a default.

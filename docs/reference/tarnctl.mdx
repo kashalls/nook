@@ -1,0 +1,87 @@
+---
+title: "tarnctl"
+description: "Commands, certificates, contexts and exit codes of the CLI."
+---
+
+`tarnctl <command> --help` lists every option.
+
+## Commands
+
+### Look
+
+| Command | What it does |
+| --- | --- |
+| `version` | Show client and host versions |
+| `disks` | List disks, their health, bays and pools |
+| `pools` | Show imported pools, and those available to import |
+| `workloads` | List workloads and what each is doing |
+| `workload logs <name>` | Show a workload's log. `-n <lines>`, `-f` to follow |
+| `users` | List users, and who has a password |
+| `events` | Show what has happened. `-f` to follow |
+| `dashboard` | Live view. `--interval <seconds>`, 2 by default |
+| `config get` | Print the last applied config |
+| `updates` | Show the Tarn OS versions running, installed and offered |
+
+### Change
+
+| Command | What it does |
+| --- | --- |
+| `validate -f <file>` | Check a config without contacting a host |
+| `plan -f <file>` | Show what applying it would change. `--json` for scripts |
+| `apply -f <file>` | Apply it. `--approve <hash>` if it destroys data |
+| `workload start`, `stop`, `restart <name>` | Control a workload |
+| `workload rollback <name>` | [Undo its last update](/guides/workloads#undo-an-update). Needs `--approve <hash>` |
+| `user password <name>` | Set an SMB password. `--remove` to take it away |
+| `disks locate <disk>` | Turn on a bay's locate light. `--off` to turn it off |
+| `upgrade` | Install a Tarn OS version. `--to <version>`, `--reboot` |
+| `reboot` | Reboot the host |
+
+### Set up
+
+| Command | What it does |
+| --- | --- |
+| `pki init -o <dir> --san <address>` | Create a CA, a server certificate, an admin certificate and a context |
+| `pki client --ca-key <file> --name <name> -o <dir>` | Issue another client certificate. `--role`, `--days` |
+| `image prepare <image> --pki <dir>` | Put a host's keys on an image or disk |
+
+## Roles
+
+A client certificate carries a role, set with `pki client --role`:
+
+| Role | Can do |
+| --- | --- |
+| `admin` | Everything. The default |
+| `read` | Everything that changes nothing, plans included |
+| `metrics` | Scrape metrics, and nothing else |
+
+## Exit codes of `apply`
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Applied, or nothing to change |
+| 1 | Error |
+| 2 | The plan is blocked |
+| 3 | The plan needs approval |
+
+## Contexts
+
+`pki init` saves a context: a host's address and the certificates to reach it with. They live in `tarnconfig.yaml`, in a `tarn` folder in your user config directory (`~/.config/tarn` on Linux).
+
+```yaml
+context: nas.lan
+contexts:
+  nas.lan:
+    endpoint: nas.lan
+    ca: /home/me/pki/ca.pem
+    cert: /home/me/pki/client.pem
+    key: /home/me/pki/client-key.pem
+```
+
+Options override the context:
+
+| Option | Environment | Description |
+| --- | --- | --- |
+| `--tarnconfig` | `TARNCONFIG` | Path to the file |
+| `--context` | | Context to use instead of the current one |
+| `-e`, `--endpoint` | `TARN_ENDPOINT` | `host`, `host:port` or `https://host:port`. The port is 51000 by default. |
+| `--ca`, `--cert`, `--key` | | PEM files |

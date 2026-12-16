@@ -1,0 +1,49 @@
+---
+title: "Run on an existing Linux host"
+description: "Run Tarn's daemons under systemd instead of installing Tarn OS."
+---
+
+Tarn's daemons also run on a Linux host with the ZFS module loaded, as two systemd services from [`dist/systemd`](https://github.com/kashalls/tarn/tree/main/dist/systemd):
+
+- `tarn-helper.service` runs as root, limited to the capabilities ZFS and raw disk access need, with no network access.
+- `tarnd.service` runs as `tarn` with no capabilities, a read-only view of the system, and its TLS keys passed in as systemd credentials.
+
+<Warning>
+Starting a workload turns on IPv4 forwarding and blocks all forwarding that isn't for workloads. Don't run workloads next to Docker or on a router.
+</Warning>
+
+<Steps>
+  <Step title="Make the keys, on your workstation">
+    ```sh
+    tarnctl pki init -o ./pki --san nas.lan
+    ```
+
+    Copy `server.pem`, `server-key.pem` and `ca.pem` to the host, and nothing else.
+  </Step>
+  <Step title="Install the binaries and units, on the host">
+    ```sh
+    install -m 0755 tarnd tarn-helper tarn-workload /usr/local/bin/
+    install -D -m 0644 dist/systemd/tarn.sysusers.conf /usr/lib/sysusers.d/tarn.conf
+    systemd-sysusers
+    install -m 0644 dist/systemd/*.service /etc/systemd/system/
+    install -D -m 0644 dist/systemd/resolved-workloads.conf /etc/systemd/resolved.conf.d/tarn-workloads.conf
+    systemctl restart systemd-resolved.service
+    ```
+  </Step>
+  <Step title="Install the keys">
+    ```sh
+    install -d -m 0700 /etc/tarn/pki
+    install -m 0600 pki/server.pem pki/server-key.pem pki/ca.pem /etc/tarn/pki/
+    ```
+  </Step>
+  <Step title="Start it">
+    ```sh
+    systemctl daemon-reload
+    systemctl enable --now tarnd.service
+    ```
+  </Step>
+</Steps>
+
+Workloads also need `crun`, `mkfs.erofs`, `ip`, `nft` and `systemd-veritysetup` on the host.
+
+CI installs these exact units on a runner, and imports a pool and creates a dataset through them. The helper uses no mount-namespace sandboxing, because datasets it mounts must be visible to the rest of the host.

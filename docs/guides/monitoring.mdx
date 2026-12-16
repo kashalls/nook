@@ -1,0 +1,83 @@
+---
+title: "Monitoring and logs"
+description: "Watch a host with the dashboard, events, Prometheus metrics and log shipping."
+---
+
+## Dashboard and events
+
+```sh
+tarnctl dashboard     # live view; l for the disk layout, q to quit
+tarnctl events -f     # what happens, as it happens
+```
+
+Both need only a `read` certificate. The host's console shows the same dashboard.
+
+Events report:
+
+- pools, devices and disks changing state, and scrubs and resilvers starting and finishing;
+- a disk that fails its health check, has new unreadable or reallocated sectors, raises an NVMe critical warning or has new media errors;
+- a disk reaching 55°C (70°C for NVMe), or cooling back down;
+- a workload that stops by itself, can't start or fails for good, and one that has been running for a minute again;
+- configs applied, upgrades and reboots.
+
+The last 1,000 are kept in memory until `tarnd` restarts. They also go to the journal, and from there to your log destinations.
+
+## Metrics
+
+Metrics are served on port 9273 over mutual TLS. Issue a certificate that can only scrape:
+
+```sh
+tarnctl pki client --ca-key pki/ca-key.pem --name prometheus --role metrics -o ./prom
+curl -s --cacert pki/ca.pem --cert prom/prometheus.pem --key prom/prometheus-key.pem \
+  https://nas.lan:9273/metrics | grep tarn_pool
+```
+
+<Note>
+Tarn's certificates are ML-DSA. Prometheus must be built with Go 1.27 or later, and curl needs OpenSSL 3.5 or later.
+</Note>
+
+```yaml prometheus.yml
+scrape_configs:
+  - job_name: tarn
+    scheme: https
+    tls_config:
+      ca_file: /etc/prometheus/tarn/ca.pem
+      cert_file: /etc/prometheus/tarn/prometheus.pem
+      key_file: /etc/prometheus/tarn/prometheus-key.pem
+    static_configs:
+      - targets: ["nas.lan:9273"]
+```
+
+Every metric is listed in the [reference](/reference/metrics).
+
+### Alert rules
+
+[`dist/prometheus/tarn-rules.yaml`](https://github.com/kashalls/tarn/blob/main/dist/prometheus/tarn-rules.yaml) has [alert rules](/reference/metrics#alert-rules) for pools, disks and workloads. They assume the job is named `tarn`.
+
+## Disk health
+
+Disks are read with `smartctl` every five minutes, without waking those that are asleep. `tarnctl disks` and the dashboard show each disk's health and temperature.
+
+## Log shipping
+
+The host has no shell, so shipping its journal elsewhere is how you read it.
+
+```yaml
+host:
+  logging:
+    destinations:
+      - endpoint: "tls://siem.lan:6514"   # or tcp://
+        format: rfc5424                   # or json_lines
+        ca: |
+          -----BEGIN CERTIFICATE-----
+          ...
+```
+
+Destinations get system logs, kernel messages, audit records, events and workload logs, either as RFC 5424 syslog framed by octet counting, or as one JSON object per line.
+
+- **Catching up.** Each destination keeps its own position, so one that was down gets what it missed. A new one gets everything since boot.
+- **Duplicates.** The position is saved every second, so after a crash the last second can be sent twice.
+- **TLS.** The server's certificate is checked against `ca`. Client certificates aren't supported yet.
+- **UDP** isn't supported: it drops messages silently and can't be encrypted.
+
+For a quick look, listen on your workstation with `nc -lk 5170` and use `tcp://<workstation>:5170` with `json_lines`.

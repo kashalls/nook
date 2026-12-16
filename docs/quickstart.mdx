@@ -1,0 +1,81 @@
+---
+title: "Try it without hardware"
+description: "Run Tarn's API on your workstation with four fake disks. Nothing real is touched."
+---
+
+You need a Rust toolchain and a checkout of [the repository](https://github.com/kashalls/tarn).
+
+<Steps>
+  <Step title="Build">
+    ```sh
+    cargo build --release
+    alias tarnctl=target/release/tarnctl
+    ```
+  </Step>
+  <Step title="Make the keys">
+    This creates a CA, a server certificate, an admin client certificate, and a `tarnctl` context that uses them.
+
+    ```sh
+    tarnctl pki init -o ./pki --san 127.0.0.1
+    ```
+  </Step>
+  <Step title="Start the daemon">
+    The fake backend has four blank 4 TiB disks.
+
+    ```sh
+    target/release/tarnd --backend fake --state-dir ./state \
+      --tls-cert pki/server.pem --tls-key pki/server-key.pem --client-ca pki/ca.pem &
+
+    tarnctl disks
+    ```
+  </Step>
+  <Step title="Write a config">
+    ```yaml tarn.yaml
+    version: v1alpha1
+    storage:
+      pools:
+        - name: tank
+          mode: create
+          layout: raidz1
+          disks: [ { serial: FAKE0000 }, { serial: FAKE0001 }, { serial: FAKE0002 } ]
+          spares: [ { serial: FAKE0003 } ]
+      datasets:
+        - { name: tank/media, properties: { recordsize: 1M, compression: zstd } }
+    ```
+  </Step>
+  <Step title="Plan">
+    A plan shows every step and changes nothing.
+
+    ```sh
+    tarnctl plan -f tarn.yaml
+    ```
+
+    ```text
+    Plan 0f5fd6e2578d99a5:
+     !  1. create pool tank (raidz1) on 3 disk(s) with 1 spare(s)
+        2. create dataset tank/media (compression=zstd, recordsize=1048576)
+
+    Steps marked ! destroy data.
+
+    To apply: tarnctl apply -f tarn.yaml --approve 0f5fd6e2578d99a5
+    ```
+  </Step>
+  <Step title="Apply">
+    Creating a pool destroys what is on its disks, so `apply` refuses until you pass the plan's hash.
+
+    ```sh
+    tarnctl apply -f tarn.yaml --approve <hash>
+    ```
+  </Step>
+  <Step title="Look around">
+    ```sh
+    tarnctl pools
+    tarnctl events -f     # what happens, as it happens
+    tarnctl dashboard     # live view; l for the disk layout, q to quit
+    ```
+  </Step>
+</Steps>
+
+## Next
+
+[Install a release](/install) in a VM or on a spare machine, or read the [metrics](/guides/monitoring#metrics) of the daemon you just started.

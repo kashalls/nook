@@ -1,0 +1,90 @@
+---
+title: "File sharing"
+description: "Share datasets over NFS from the host, or over SMB from a container."
+---
+
+## NFS
+
+The host's kernel serves NFS. List each dataset and who may mount it:
+
+```yaml
+shares:
+  nfs:
+    - dataset: tank/media
+      clients:
+        - { hosts: 10.0.10.0/24, access: rw }
+        - { hosts: "*", access: ro }
+```
+
+```sh
+sudo mount -t nfs4 nas.lan:/tank/media /mnt
+```
+
+- **Root is squashed** to `nobody` unless the client sets `squash: none`. `squash: all` does that to everyone.
+- **macOS clients**, and clients behind NAT, need `insecure: true`, because they connect from ports above 1024.
+- **An export needs its dataset mounted.** An unmounted dataset is never exported as the empty directory beneath it.
+- **Every export** is `sync` and `sec=sys`. There is no Kerberos yet.
+
+Set the dataset's [`owner`](/guides/storage#datasets) so that your users can write to it.
+
+## SMB
+
+SMB runs as a [workload](/guides/workloads). Its image isn't published yet: build it from [`stagex/workloads/samba`](https://github.com/kashalls/tarn/tree/main/stagex/workloads/samba) and push it to a registry the host can reach.
+
+<Steps>
+  <Step title="Declare the users, the server and its shares">
+    ```yaml
+    identity:
+      groups: [ { name: family, gid: 2000 } ]
+      users:
+        - { name: alice, uid: 2001, groups: [family] }
+        - { name: bob, uid: 2002, groups: [family] }
+    workloads:
+      - name: files
+        image: ghcr.io/example/samba:1
+        users: [alice, bob]
+        capabilities: [net_bind_service, smb_passwords]
+        bind:
+          - { dataset: tank/media, path: /shares/media, access: rw }
+          - { dataset: tank/archive, path: /shares/archive }
+        shares:
+          - { name: Media, path: /shares/media }
+          - { name: Archive, path: /shares/archive }
+        ports: [ { host: 445, container: 445 } ]
+    ```
+
+    A share is a folder in one of the workload's bindings, and can be written to only where the binding can.
+  </Step>
+  <Step title="Set passwords">
+    Passwords never go in the config.
+
+    ```sh
+    tarnctl user password alice     # --remove to take it away
+    tarnctl users                   # who the config names, and who has a password
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+Use a password for this alone. The host keeps its NT hash, which is as good as the password for logging in over SMB, and the host's disk isn't encrypted yet.
+</Warning>
+
+### Who can read and change what
+
+The owners and permission bits of the files decide. What each user writes is theirs on the host.
+
+A dataset that several people share needs one of them as its `owner`, not root: Linux refuses a workload's writes to files whose owner and group it doesn't have, whatever the permission bits say. When a dataset's top directory belongs to someone else, the workload's log says so.
+
+### How passwords are kept
+
+`tarnctl user password` sends only the NT hash, in a signed request. The host keeps the hashes in `/etc/tarn/passwords.json`, for root only, and no API call returns them. A workload with `smb_passwords` sees those of its own `users` only. A rebuilt host needs its passwords set again.
+
+### Using another SMB server
+
+Any image can be the server. It finds:
+
+| File | Contents |
+| --- | --- |
+| `/etc/passwd`, `/etc/group` | Its `users` and their groups, under their own names and IDs |
+| `/run/tarn/smbpasswd` | Their password hashes, in Samba's `smbpasswd` format; follows changes while it runs |
+| `/run/tarn/shares.conf` | Its `shares`, as sections of Samba's `smb.conf` |
