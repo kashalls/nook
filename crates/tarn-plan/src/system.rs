@@ -492,19 +492,6 @@ impl System for LocalSystem {
             &self.workload_dir().join(format!("{next}.image.json")),
             &wanted_json(to)?,
         )?;
-        // What both images have isn't downloaded again.
-        let fetched = self.root.join("var/lib").join(IMAGES[0]);
-        if let Ok(have) = fs::read_dir(fetched.join(name)) {
-            fs::create_dir_all(fetched.join(&next))?;
-            for file in have {
-                let file = file?;
-                let link = fetched.join(&next).join(file.file_name());
-                match fs::hard_link(file.path(), link) {
-                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                    _ => {}
-                }
-            }
-        }
         systemctl(&["start", &format!("tarn-pack@{next}.service")]).map_err(|_| {
             io::Error::other(format!(
                 "couldn't get the new image ready; `tarnctl workload logs {name}` says why"
