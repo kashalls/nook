@@ -2603,6 +2603,7 @@ dependencies = [
 name = "tarn-config"
 version = "0.3.0-rc.3"
 dependencies = [
+ "base64 0.23.1",
  "hex",
  "serde",
  "serde_yaml_ng",
@@ -2665,6 +2666,8 @@ dependencies = [
 name = "tarn-oci"
 version = "0.3.0-rc.3"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "flate2",
  "hex",
  "rustls",

@@ -383,6 +383,9 @@ impl fmt::Display for Step {
                         write!(f, "; snapshot {ds} first")?;
                     }
                 }
+                if let Some(key) = &w.signed_by {
+                    write!(f, "; must be signed by the key {}", key.fingerprint())?;
+                }
                 if !w.users.is_empty() {
                     write!(f, "; may act as {}", w.users.join(", "))?;
                 }

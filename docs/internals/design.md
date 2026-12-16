@@ -161,8 +161,8 @@ containerd and Podman do more than Tarn needs: building images, managing volumes
 
 ### Images
 
-1. **Fetch.** An unprivileged process with network access but no access to disks or ZFS downloads the image. Images are always run by digest: a tag in the config is resolved when planning, and the plan shows the digest it would run. First-party images must be signed with Tarn's key. Any other workload can name the public key its image must be signed with.
-2. **Pack.** A second unprivileged process, with no network, checks every layer against its digest and writes one read-only EROFS file plus its dm-verity hash tree. `mkfs.erofs` reads layers as tar files, so nothing downloaded is ever unpacked as root. The image's own `/dev`, `/proc` and `/sys` are replaced with empty directories.
+1. **Fetch.** An unprivileged process with network access but no access to disks or ZFS downloads the image. Images are always run by digest: a tag in the config is resolved when planning, and the plan shows the digest it would run. A workload can name the public key its image must be signed with, by `cosign`. First-party images will be signed with Tarn's.
+2. **Pack.** A second unprivileged process, with no network, checks the signature, so that the downloader isn't trusted with it, and every layer against its digest, and writes one read-only EROFS file plus its dm-verity hash tree. `mkfs.erofs` reads layers as tar files, so nothing downloaded is ever unpacked as root. The image's own `/dev`, `/proc` and `/sys` are replaced with empty directories.
 3. **Mount.** The host mounts that file through dm-verity, so the kernel checks every block it reads, and a damaged or changed image fails instead of running.
 
 Containers can't change their image. Scratch space is a size-limited tmpfs, and anything that has to last lives in a bound dataset. An image is one file, so deleting it frees all of its space, but two images never share layers on disk.

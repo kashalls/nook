@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::props::parse_size;
 use crate::validate::{Errs, valid_dataset_name, valid_label};
-use crate::{Access, Config, Digest, Group, Reference};
+use crate::{Access, Config, Digest, Group, PublicKey, Reference};
 
 /// A container that runs for as long as the host does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,10 @@ pub struct Workload {
     pub name: String,
     /// `REGISTRY/REPOSITORY` with a tag, a digest or both.
     pub image: String,
+    /// The key that must have signed the image with `cosign`, as in its
+    /// `cosign.pub`. An image without its signature doesn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_by: Option<PublicKey>,
     /// The user in `identity.users` that owns the workload's files in its
     /// datasets. The container sees them as its own user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +223,7 @@ impl Deployment {
         WantedImage {
             image: self.workload.image.clone(),
             digest: self.digest.clone(),
+            signed_by: self.workload.signed_by.clone(),
             mounts: self
                 .workload
                 .bind
@@ -251,6 +256,8 @@ pub const NEXT: &str = ".next";
 pub struct WantedImage {
     pub image: String,
     pub digest: Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_by: Option<PublicKey>,
     pub mounts: Vec<String>,
 }
 
@@ -591,6 +598,7 @@ workloads:
         assert_eq!(cfg.workloads[0].bind[1].access, Access::Ro);
         let plain = &cfg.workloads[1];
         assert_eq!(plain.network, WorkloadNetwork::Private);
+        assert_eq!(plain.signed_by, None);
         assert!(plain.capabilities.is_empty() && plain.ports.is_empty());
         assert_eq!(plain.owner(&cfg), None);
         let owner = cfg.workloads[0].owner(&cfg).unwrap();

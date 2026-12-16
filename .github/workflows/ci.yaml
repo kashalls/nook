@@ -125,7 +125,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build -p tarn-workload --locked
       - run: sudo tests/install-workloads.sh
-      - run: sudo tests/workloads.sh
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign images with cosign
+        run: |
+          mkdir "$RUNNER_TEMP/signed"
+          sudo "PATH=$PATH" tests/sign-images.sh "$RUNNER_TEMP/signed"
+      - run: sudo env $(cat "$RUNNER_TEMP/signed/env") tests/workloads.sh
 
   alert-rules:
     name: alert rules

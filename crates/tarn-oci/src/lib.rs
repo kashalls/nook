@@ -12,6 +12,7 @@ mod flatten;
 mod http;
 mod pack;
 mod registry;
+mod signature;
 mod spec;
 mod tree;
 mod user;
@@ -21,8 +22,9 @@ pub use flatten::{GATEWAY, Layer, Limits, flatten};
 pub use http::{Http, Https, Response};
 pub use pack::{Packed, pack};
 pub use registry::{Client, Config, Descriptor, Image, stored};
+pub use signature::{Signature, check_signed};
 pub use spec::{Capability, Container, Mount};
-pub use tarn_config::{Digest, ImageError, Reference};
+pub use tarn_config::{Digest, ImageError, PublicKey, Reference};
 pub use user::{Accounts, User};
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +36,12 @@ pub enum Error {
         what: String,
         want: String,
         got: String,
+    },
+    #[error("{digest} has no signature by the key {key}; the registry has {found} for it")]
+    Unsigned {
+        digest: Digest,
+        key: Digest,
+        found: usize,
     },
     #[error("{0}: {1}")]
     Http(String, String),
