@@ -281,25 +281,26 @@ impl tarn_api::Tarn for Service {
         let cfg = parse(&req.into_inner().config_yaml)?;
 
         let (mut c, w) = (cfg.clone(), who.clone());
+        let store = self.store.clone();
+        let yaml = cfg.to_yaml();
+        // Together, because a client that goes away while it waits drops what
+        // comes after the first.
         let result = self
             .blocking(move |h| {
                 pin_images(&mut c);
-                h.apply(&c, approval.as_ref(), &w)
+                let applied = h.apply(&c, approval.as_ref(), &w)?;
+                Ok((applied, store.save(&yaml)))
             })
             .await;
-        let applied = match result {
+        let (applied, saved) = match result {
             Ok(a) => a,
             Err(e) => {
                 tracing::warn!(caller = %who, error = %e.message(), "apply refused or failed");
                 return Err(e);
             }
         };
-        let store = self.store.clone();
-        let yaml = cfg.to_yaml();
-        let generation = tokio::task::spawn_blocking(move || store.save(&yaml))
-            .await
-            .map_err(internal)?
-            .map_err(|e| internal(format!("plan applied but saving config failed: {e}")))?;
+        let generation =
+            saved.map_err(|e| internal(format!("plan applied but saving config failed: {e}")))?;
         tracing::info!(
             caller = %who,
             plan = %applied.plan.hash,
