@@ -45,7 +45,7 @@ nookctl apply -f nook.yaml    # anything that destroys data needs the plan's has
 | | |
 | --- | --- |
 | **Start** | [Try it without hardware](docs/quickstart.mdx) · [Install a release](docs/install.mdx) |
-| **Guides** | [Storage](docs/guides/storage.mdx) · [Replication](docs/guides/replication.mdx) · [File sharing](docs/guides/sharing.mdx) · [Block storage](docs/guides/nvme.mdx) · [Kubernetes](docs/guides/kubernetes.mdx) · [Workloads](docs/guides/workloads.mdx) · [Monitoring and logs](docs/guides/monitoring.mdx) · [Updates and recovery](docs/guides/updates.mdx) · [Run on an existing Linux host](docs/guides/existing-host.mdx) |
+| **Guides** | [Storage](docs/guides/storage.mdx) · [Replication](docs/guides/replication.mdx) · [File sharing](docs/guides/sharing.mdx) · [Block storage](docs/guides/nvme.mdx) · [Kubernetes](docs/guides/kubernetes.mdx) · [Workloads](docs/guides/workloads.mdx) · [Monitoring and logs](docs/guides/monitoring.mdx) · [Web UI](docs/guides/web.mdx) · [Updates and recovery](docs/guides/updates.mdx) · [Run on an existing Linux host](docs/guides/existing-host.mdx) |
 | **Reference** | [Config](docs/reference/config.mdx) · [nookctl](docs/reference/nookctl.mdx) · [Metrics and alerts](docs/reference/metrics.mdx) · [Safety model](docs/reference/safety.mdx) |
 | **Internals** | [Design](docs/internals/design.md) · [Host image](docs/internals/image.md) · [Building on StageX](docs/internals/stagex.md) · [Development](docs/internals/development.mdx) · [CI and releases](docs/internals/ci.mdx) |
 

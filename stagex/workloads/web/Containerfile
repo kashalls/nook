@@ -1,0 +1,16 @@
+# Nook's web UI: one static binary.
+FROM stagex/pallet-rust AS fetch
+WORKDIR /src
+COPY --from=nook/source Cargo.toml Cargo.lock ./
+COPY --from=nook/source crates ./crates
+RUN cargo fetch --locked --target x86_64-unknown-linux-musl
+
+FROM fetch AS build
+ENV CARGO_INCREMENTAL=0 RUSTFLAGS="-C target-feature=+crt-static"
+RUN --network=none cargo build --frozen --release --target x86_64-unknown-linux-musl --bin nook-web
+
+FROM stagex/core-filesystem
+COPY --from=build /src/target/x86_64-unknown-linux-musl/release/nook-web /usr/bin/
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/nook-web"]

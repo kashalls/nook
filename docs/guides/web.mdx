@@ -1,0 +1,78 @@
+---
+title: "Web UI"
+description: "Look at a host in the browser, and see what a change to its config would do."
+---
+
+The web UI shows pools, disks, snapshots, shares, workloads with their logs, events and the config. It can also plan a config that you edit in it.
+
+It can't change the host. You apply a plan with `nookctl`, because that takes a signature from your own key.
+
+## Run it
+
+It's a container image, `ghcr.io/kashalls/nook-web`, for `amd64`. Run it on any machine that reaches the host's port 51000.
+
+<Steps>
+  <Step title="Make its certificate and password">
+    ```sh
+    nookctl pki client --ca-key pki/ca-key.pem --name web --role read -o web
+    mkdir -p nook-web/host
+    cp pki/ca.pem nook-web/host/ca.crt
+    cp web/web.pem nook-web/host/tls.crt
+    cp web/web-key.pem nook-web/host/tls.key
+    openssl rand -base64 18 > nook-web/password
+    ```
+  </Step>
+  <Step title="Start it">
+    With your version of Nook as the tag:
+
+    ```sh
+    docker run -d --name nook-web --restart unless-stopped \
+      -p 8080:8080 --user "$(id -u)" --read-only --cap-drop ALL \
+      -e NOOK_HOST=nas.lan -v "$PWD/nook-web:/etc/nook-web:ro" \
+      ghcr.io/kashalls/nook-web:0.3.0
+    ```
+  </Step>
+  <Step title="Open it">
+    Go to `http://<machine>:8080`. The browser asks for a name and a password: any name will do.
+  </Step>
+</Steps>
+
+<Warning>
+It speaks plain HTTP, so the password can be read on the way. Outside a network you trust, put a reverse proxy with HTTPS in front of it.
+</Warning>
+
+### On the host itself
+
+A [workload](/guides/workloads) reaches the host's API only on [the host's network](/guides/workloads#use-the-host-network). Copy the folder `nook-web` from the first step into a dataset, over NFS for example, and give its files to the workload's user:
+
+```yaml
+identity:
+  users: [ { name: web, uid: 2100 } ]
+storage:
+  datasets:
+    - { name: tank/apps/web, owner: { uid: 2100, gid: 2100, mode: "0700" } }
+workloads:
+  - name: web
+    image: ghcr.io/kashalls/nook-web:0.3.0
+    signedBy: { github: kashalls/nook, workflow: web.yaml }
+    user: web
+    network: host
+    env: { NOOK_HOST: nas.lan }
+    bind: [ { dataset: tank/apps/web, path: /etc/nook-web } ]
+```
+
+## Settings
+
+| Argument | Default | |
+| --- | --- | --- |
+| `--host`, or `NOOK_HOST` | | The host, by a name or address that its certificate has |
+| `--pki` | `/etc/nook-web/host` | The folder with `ca.crt`, `tls.crt` and `tls.key` |
+| `--password-file` | `/etc/nook-web/password` | At least 12 characters |
+| `--no-password` | | Ask for none. Only behind a proxy that asks who is there |
+| `--listen` | `0.0.0.0:8080` | Where it listens |
+
+`/healthz` answers without a password, for health checks.
+
+## If someone gets in
+
+They see what you see: the config, the disks' serial numbers and the workloads' logs. They can't change or destroy anything, or read your files. There is no way to revoke its certificate, which lasts 825 days unless you give `--days`, so look after `tls.key`.

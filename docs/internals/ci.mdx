@@ -11,6 +11,7 @@ description: "What each workflow checks, how a release is made, and how to verif
 | `stagex` | Changes to the image, its packages, the units or the code | Builds every package and the image, and runs it in VMs |
 | `samba` | Changes to the Samba image or to how workloads run | Builds the image and uses it from an SMB client. On `main`, publishes it |
 | `csi` | Changes to the driver for Kubernetes or its manifests, and a `v*` tag | Builds its image and uses it in a cluster. For a tag, publishes it |
+| `web` | Changes to the web UI or the API, and a `v*` tag | Builds its image and opens its pages. For a tag, publishes it |
 | `homebrew` | Changes to the formula | Checks the formula |
 | `release` | A `v*` tag | Builds, signs and publishes everything |
 
