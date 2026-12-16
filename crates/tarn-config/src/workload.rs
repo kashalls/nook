@@ -230,6 +230,16 @@ impl Deployment {
     }
 }
 
+/// What a workload ran before its last update, to go back to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Previous {
+    pub image: String,
+    pub digest: Digest,
+    /// Of its datasets, as `dataset@name`, taken just before the update.
+    pub snapshots: Vec<String>,
+}
+
 /// What follows a workload's name in the steps that get its next image while it
 /// still runs. No workload's name has a dot.
 pub const NEXT: &str = ".next";

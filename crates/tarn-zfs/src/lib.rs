@@ -192,6 +192,9 @@ pub trait Zfs: Send + Sync {
     fn snapshot(&self, name: &str) -> Result<()>;
     /// Destroy the one snapshot `dataset@name`; anything else is refused.
     fn destroy_snapshot(&self, name: &str) -> Result<()>;
+    /// Put a dataset back to the snapshot `dataset@name`, losing what was
+    /// written since. Fails if the dataset has a later snapshot.
+    fn rollback(&self, name: &str) -> Result<()>;
 }
 
 /// `name` if it names exactly one snapshot. `zfs destroy` would also take a

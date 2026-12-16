@@ -182,6 +182,14 @@ enum WorkloadCmd {
     Stop { name: String },
     /// Stop a workload and start it again, with the same image.
     Restart { name: String },
+    /// Undo a workload's last update: go back to the image it ran before, and
+    /// its datasets to their snapshots from then.
+    Rollback {
+        name: String,
+        /// Hash of the reviewed plan. What was written since the update is lost.
+        #[arg(long)]
+        approve: Option<String>,
+    },
     /// Show what a workload wrote, and how getting its image went.
     Logs {
         name: String,
@@ -290,11 +298,38 @@ async fn fetch_plan(c: &mut TarnClient<Channel>, yaml: String) -> anyhow::Result
         .await
         .map_err(status)?
         .into_inner();
-    let plan: Plan = serde_json::from_str(&r.plan_json)?;
+    read_plan(&r.plan_json)
+}
+
+fn read_plan(json: &str) -> anyhow::Result<Plan> {
+    let plan: Plan = serde_json::from_str(json)?;
     if !plan.digest().starts_with(&plan.hash) || plan.hash.len() != 16 {
         bail!("the host sent a plan whose hash does not match its steps");
     }
     Ok(plan)
+}
+
+/// Show a plan. Unless it can run now, returns what to exit with; `command`
+/// runs it once it is approved.
+fn review(plan: &Plan, approve: Option<String>, command: &str) -> anyhow::Result<Option<u8>> {
+    print!("{}", output::plan(plan));
+    if !plan.blockers.is_empty() {
+        return Ok(Some(EXIT_BLOCKED));
+    }
+    match approve {
+        None if plan.needs_approval() => {
+            println!(
+                "\nNot applied. Review the plan, then run:\n  {command} --approve {}",
+                plan.hash
+            );
+            Ok(Some(EXIT_NEEDS_APPROVAL))
+        }
+        Some(a) if a != plan.hash => bail!(
+            "approval {a} does not match the current plan {}; the host or config changed since it was planned",
+            plan.hash
+        ),
+        _ => Ok(None),
+    }
 }
 
 fn status(s: tonic::Status) -> anyhow::Error {
@@ -459,6 +494,13 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;
         }
         Cmd::Workloads => workload::list(&cli.conn).await?,
+        Cmd::Workload(WorkloadCmd::Rollback { name, approve }) => {
+            if let Some(code) =
+                workload::roll_back(&cli.conn, &resolve(&cli.conn)?, name, approve).await?
+            {
+                return Ok(code);
+            }
+        }
         Cmd::Workload(WorkloadCmd::Logs {
             name,
             lines,
@@ -469,7 +511,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 WorkloadCmd::Start { name } => (name, WorkloadAction::Start),
                 WorkloadCmd::Stop { name } => (name, WorkloadAction::Stop),
                 WorkloadCmd::Restart { name } => (name, WorkloadAction::Restart),
-                WorkloadCmd::Logs { .. } => unreachable!("handled above"),
+                WorkloadCmd::Logs { .. } | WorkloadCmd::Rollback { .. } => {
+                    unreachable!("handled above")
+                }
             };
             workload::act(&cli.conn, &resolve(&cli.conn)?, name, action).await?;
         }
@@ -484,24 +528,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .into_inner()
                 .hostname;
             let plan = fetch_plan(&mut c, yaml.clone()).await?;
-            print!("{}", output::plan(&plan));
-            if !plan.blockers.is_empty() {
-                return Ok(EXIT_BLOCKED);
-            }
-            match approve {
-                None if plan.needs_approval() => {
-                    println!(
-                        "\nNot applied. Review the plan, then run:\n  tarnctl apply -f {} --approve {}",
-                        file.display(),
-                        plan.hash
-                    );
-                    return Ok(EXIT_NEEDS_APPROVAL);
-                }
-                Some(a) if a != plan.hash => bail!(
-                    "approval {a} does not match the current plan {}; the host or config changed since it was planned",
-                    plan.hash
-                ),
-                _ => {}
+            let command = format!("tarnctl apply -f {}", file.display());
+            if let Some(code) = review(&plan, approve, &command)? {
+                return Ok(code);
             }
             // Sign the plan just shown, so that a different plan is never applied unseen.
             let approval = if plan.is_noop() {

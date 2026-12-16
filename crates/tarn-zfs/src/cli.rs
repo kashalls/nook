@@ -428,7 +428,7 @@ impl<R: Runner> Zfs for CliZfs<R> {
                 s("-o"),
                 s("name,creation"),
                 s("-s"),
-                s("creation"),
+                s("createtxg"),
                 s("-d"),
                 s("1"),
                 s(dataset),
@@ -462,6 +462,14 @@ impl<R: Runner> Zfs for CliZfs<R> {
         self.zfs(
             Kind::Change,
             vec![s("destroy"), s(crate::one_snapshot(name)?)],
+        )
+        .map(drop)
+    }
+
+    fn rollback(&self, name: &str) -> Result<()> {
+        self.zfs(
+            Kind::Change,
+            vec![s("rollback"), s(crate::one_snapshot(name)?)],
         )
         .map(drop)
     }
@@ -785,7 +793,7 @@ errors: No known data errors
         );
         assert_eq!(
             script.calls.lock().unwrap()[0],
-            "zfs list -H -p -t snapshot -o name,creation -s creation -d 1 tank/a"
+            "zfs list -H -p -t snapshot -o name,creation -s createtxg -d 1 tank/a"
         );
     }
 

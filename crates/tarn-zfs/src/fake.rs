@@ -433,6 +433,31 @@ impl Zfs for FakeZfs {
             .ok_or_else(|| Error::NotFound(format!("snapshot {name} does not exist")))
     }
 
+    fn rollback(&self, name: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("rollback {name}"))?;
+        let (dataset, _) = crate::one_snapshot(name)?
+            .split_once('@')
+            .unwrap_or_default();
+        let created = *st
+            .snapshots
+            .get(name)
+            .ok_or_else(|| Error::NotFound(format!("snapshot {name} does not exist")))?;
+        let prefix = format!("{dataset}@");
+        if st
+            .snapshots
+            .iter()
+            .any(|(n, c)| n.starts_with(&prefix) && *c > created)
+        {
+            return Err(Error::Command {
+                cmd: format!("rollback {name}"),
+                code: Some(1),
+                stderr: "more recent snapshots or bookmarks exist".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Finishes at once, with no errors.
     fn scrub(&self, pool: &str) -> Result<()> {
         let mut st = self.state.lock().unwrap();

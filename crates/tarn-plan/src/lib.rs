@@ -12,6 +12,7 @@
 mod apply;
 mod observe;
 mod planner;
+mod rollback;
 mod system;
 pub mod time;
 
@@ -27,6 +28,7 @@ use tarn_disks::Signature;
 pub use apply::{ApplyError, apply};
 pub use observe::{ObserveError, Observed, ObservedDisk, observe};
 pub use planner::plan;
+pub use rollback::plan_rollback;
 pub use system::{FakeSystem, LocalSystem, System};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +136,28 @@ pub enum Step {
         from: Option<Box<Deployment>>,
         to: Box<Deployment>,
     },
+    /// Go back to the image a workload ran before its last update, with the data
+    /// its datasets had then.
+    #[serde(rename_all = "camelCase")]
+    RollBackWorkload {
+        from: Box<Deployment>,
+        to: Box<Deployment>,
+        restore: Vec<Restore>,
+    },
     /// Stop a workload and forget its image. Its datasets stay.
     #[serde(rename_all = "camelCase")]
     RemoveWorkload {
         name: String,
     },
+}
+
+/// A dataset to put back to a snapshot of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restore {
+    pub snapshot: String,
+    /// The dataset's later snapshots. ZFS can't go back past one that exists.
+    pub destroys: Vec<String>,
 }
 
 impl Step {
@@ -149,20 +168,22 @@ impl Step {
             Step::DeployWorkload {
                 from: Some(from),
                 to,
-            } => from.wanted() != to.wanted(),
+            }
+            | Step::RollBackWorkload { from, to, .. } => from.wanted() != to.wanted(),
             _ => false,
         }
     }
 
-    /// Steps that write to disks which may hold data, and keeping fewer
-    /// snapshots, which destroys the oldest. Property changes are never
+    /// Steps that write to disks which may hold data, going back to older data,
+    /// and keeping fewer snapshots, which destroys the oldest. Property changes are never
     /// destructive because properties that can discard data are not accepted.
     pub fn destructive(&self) -> bool {
         match self {
             Step::WipeDisk { .. }
             | Step::CreatePool { .. }
             | Step::AddSpare { .. }
-            | Step::ReplaceDisk { .. } => true,
+            | Step::ReplaceDisk { .. }
+            | Step::RollBackWorkload { .. } => true,
             Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
                 from.get(ds).is_some_and(|old| {
                     old.kinds()
@@ -393,6 +414,25 @@ impl fmt::Display for Step {
                         tarn_config::Capability::SmbPasswords => {
                             write!(f, "; may read their SMB password hashes")?;
                         }
+                    }
+                }
+                Ok(())
+            }
+            Step::RollBackWorkload { from, to, restore } => {
+                write!(
+                    f,
+                    "put workload {} back to {} ({}, was {})",
+                    to.workload.name, to.workload.image, to.digest, from.digest
+                )?;
+                for r in restore {
+                    let dataset = r.snapshot.split('@').next().unwrap_or_default();
+                    write!(
+                        f,
+                        "; restore {}, destroying everything written to {dataset} since",
+                        r.snapshot
+                    )?;
+                    if !r.destroys.is_empty() {
+                        write!(f, " and the later {}", r.destroys.join(", "))?;
                     }
                 }
                 Ok(())

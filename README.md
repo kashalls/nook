@@ -220,7 +220,14 @@ A tag is looked up when planning, and the plan shows the digest it would run. Ap
 
 An update downloads and packs the new image first, reusing the layers both versions have, and the old one runs until that is done. If the image can't be had, the apply fails and nothing changed. The apply takes as long as the download does, and other changes to the host wait for it. A new workload isn't waited for: it downloads in the background, and tries again until it works.
 
-With `snapshotBeforeUpdate: true` on a binding, each update then stops the workload and snapshots that dataset, as `<dataset>@tarn-update-<workload>-<time>`, so there is a way back when a new version converts its data and then doesn't work. If the snapshot fails, the old version is started again. The newest three are kept. Use it for an app's own data rather than for a dataset others write to. Tarn can't roll back to one yet.
+With `snapshotBeforeUpdate: true` on a binding, each update then stops the workload and snapshots that dataset, as `<dataset>@tarn-update-<workload>-<time>`, so there is a way back when a new version converts its data and then doesn't work. If the snapshot fails, the old version is started again. The newest three are kept. Use it for an app's own data rather than for a dataset others write to. To undo the last update:
+
+```sh
+tarnctl workload rollback jellyfin                  # shows what it would do
+tarnctl workload rollback jellyfin --approve <hash>
+```
+
+That puts back the image that ran before and those datasets as they were in the snapshots. Everything written to them since is lost, whoever wrote it, and so are their later snapshots, which the plan names. The old image is downloaded first, so nothing changes if its registry no longer has it. The config still asks for the newer version, and the next apply would update again, so set `image` to the digest the command prints to stay on the old one. Only the last update can be undone.
 
 Each workload has a network of its own. From outside, only its `ports` lead to it, on every address of the host's, and it sees the real address of whoever connects. It can reach the LAN and the internet, and other workloads on their `ports`, but nothing on the host itself except its DNS resolver. Containers use addresses in 198.18.0.0/15, and only IPv4 so far. `network: host` blocks the plan: it doesn't work yet.
 

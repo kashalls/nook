@@ -191,7 +191,7 @@ pub fn plan(p: &Plan) -> String {
             let _ = writeln!(out, " {mark} {:>2}. {s}", i + 1);
         }
         if p.needs_approval() {
-            out.push_str("\nSteps marked ! write to disks and destroy whatever is on them.\n");
+            out.push_str("\nSteps marked ! destroy data.\n");
         }
     }
     if !p.warnings.is_empty() {

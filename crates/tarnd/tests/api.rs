@@ -6,8 +6,9 @@ use tarn_api::pki::approval::{self, Verifier};
 use tarn_api::pki::{self, Bundle};
 use tarn_api::v1alpha1::{
     ActOnWorkloadRequest, ApplyRequest, DiskUse, DisksRequest, EventsRequest, GetConfigRequest,
-    LocateRequest, PlanRequest, PoolsRequest, SetPasswordRequest, SystemRequest, User,
-    UsersRequest, VersionRequest, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
+    LocateRequest, PlanRequest, PlanRollbackRequest, PoolsRequest, RollBackRequest,
+    SetPasswordRequest, SystemRequest, User, UsersRequest, VersionRequest, WorkloadAction,
+    WorkloadLogsRequest, WorkloadsRequest,
 };
 use tarn_disks::fake::FakeInventory;
 use tarn_host::{Host, Local};
@@ -745,4 +746,63 @@ async fn passwords_are_set_for_users_in_the_config() {
         .map(|u: &User| (&u.name[..], u.uid, u.password_set > 0))
         .collect();
     assert_eq!(found, [("alice", 2001, true), ("bob", 2002, false)]);
+}
+
+#[tokio::test]
+async fn a_workloads_update_is_undone_only_with_approval() {
+    let s = start().await;
+    let mut c = client(&s).await;
+    for image in [1, 2] {
+        let yaml = format!(
+            "version: v1alpha1\nworkloads: [ {{ name: web, image: \"ghcr.io/a/b:{image}@sha256:{image:064}\" }} ]\n"
+        );
+        let plan = c
+            .plan(PlanRequest {
+                config_yaml: yaml.clone(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+        c.apply(ApplyRequest {
+            config_yaml: yaml,
+            approval: Some(approve(&s.pki.client.key, &plan.digest(), "test-host")),
+        })
+        .await
+        .unwrap();
+    }
+
+    let plan = c
+        .plan_rollback(PlanRollbackRequest { name: "web".into() })
+        .await
+        .unwrap()
+        .into_inner();
+    let plan: Plan = serde_json::from_str(&plan.plan_json).unwrap();
+    assert!(plan.needs_approval());
+    let mut undo = RollBackRequest {
+        name: "web".into(),
+        approval: None,
+    };
+    let err = c.roll_back(undo.clone()).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
+    let viewer = pki::issue_client(&s.pki.ca.key, "viewer", pki::Role::Read, 30).unwrap();
+    undo.approval = Some(approve(&s.pki.client.key, &plan.digest(), "test-host"));
+    let mut reader = tarn_api::connect(
+        &s.addr,
+        s.pki.ca.cert.as_bytes(),
+        viewer.cert.as_bytes(),
+        viewer.key.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let err = reader.roll_back(undo.clone()).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err}");
+    c.roll_back(undo).await.unwrap();
+    let w = c
+        .workloads(WorkloadsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .workloads;
+    assert_eq!(w[0].image, "ghcr.io/a/b:1");
 }

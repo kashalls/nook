@@ -4,7 +4,7 @@ use tarn_disks::fake::FakeInventory;
 use tarn_zfs::Zfs;
 use tarn_zfs::fake::FakeZfs;
 
-use crate::{ApplyError, FakeSystem, Plan, Step, System, apply, observe, plan};
+use crate::{ApplyError, FakeSystem, Plan, Step, System, apply, observe, plan, plan_rollback};
 
 const GIB: u64 = 1 << 30;
 
@@ -954,4 +954,73 @@ fn an_update_is_preceded_by_snapshots_of_a_stopped_workload() {
     assert!(e.to_string().contains("app runs as before"), "{e}");
     assert!(h.sys.runs("app"));
     assert_eq!(h.plan(&update).steps.len(), 0, "still the old image");
+}
+
+#[test]
+fn an_update_can_be_undone_with_its_data() {
+    let h = Host::new();
+    let with = |image: u8, memory: &str| {
+        format!(
+            "{CREATE}identity:\n  groups: [ {{ name: media, gid: 2000 }} ]\n  users: [ {{ name: media, uid: 2000, groups: [media] }} ]\nworkloads:\n  - name: app\n    image: ghcr.io/a/b:{image}@sha256:{image:064}\n    user: media\n    memory: {memory}\n    bind: [ {{ dataset: tank/media, path: /a, access: rw, snapshotBeforeUpdate: true }}, {{ dataset: tank/apps, path: /b, access: rw, snapshotBeforeUpdate: true }} ]\n"
+        )
+    };
+    let undo = || plan_rollback("app", &h.zfs, &h.sys).unwrap();
+    let run = |p: &Plan| apply(p, Some(&p.hash), &h.inv, &h.zfs, &h.sys);
+    let image = || h.sys.workloads().unwrap()[0].digest.to_string();
+    let taken = |ds: &str| -> Vec<String> {
+        let all = h.zfs.snapshots(ds).unwrap();
+        all.into_iter().map(|s| s.name).collect()
+    };
+    assert!(plan_rollback("other", &h.zfs, &h.sys).is_err());
+    h.apply_approved(&with(1, "1G"));
+    assert!(has(&undo().blockers, "has no update to go back from"));
+    h.apply_approved(&with(2, "1G"));
+    h.apply_approved(&with(2, "2G"));
+
+    let before = taken("tank/apps")[0].clone();
+    h.zfs.add_snapshot("tank/apps@tarn-hourly-x", u64::MAX);
+    let p = undo();
+    assert!(p.needs_approval());
+    let shown = p.steps[0].to_string();
+    for part in [
+        "put workload app back to ghcr.io/a/b:1",
+        &format!(
+            "restore {before}, destroying everything written to tank/apps since and the later tank/apps@tarn-hourly-x"
+        ),
+    ] {
+        assert!(shown.contains(part), "{shown}");
+    }
+
+    // One taken after the plan was approved isn't in it, so it is kept.
+    h.zfs.add_snapshot("tank/media@mine", u64::MAX);
+    let e = run(&p).unwrap_err().to_string();
+    assert!(e.contains("app runs as before"), "{e}");
+    assert!(h.sys.runs("app") && taken("tank/media").len() == 2);
+    h.zfs.destroy_snapshot("tank/media@mine").unwrap();
+
+    h.sys.miss_image(&format!("sha256:{:064}", 1));
+    let e = run(&undo()).unwrap_err().to_string();
+    assert!(e.contains("app is as it was"), "{e}");
+    assert_eq!(taken("tank/apps").len(), 2, "nothing is destroyed for it");
+    h.sys.find_image(&format!("sha256:{:064}", 1));
+
+    h.zfs.fail_next("rollback tank/apps");
+    let e = run(&undo()).unwrap_err().to_string();
+    assert!(e.contains("app is stopped"), "{e}");
+    assert!(!h.sys.runs("app"));
+
+    run(&undo()).unwrap();
+    assert!(h.sys.runs("app"));
+    assert_eq!(image(), format!("sha256:{:064}", 1));
+    assert_eq!(taken("tank/apps"), [before], "the snapshot itself stays");
+    let memory = h.sys.workloads().unwrap()[0].workload.memory.clone();
+    assert_eq!(memory.as_deref(), Some("2G"), "only the image goes back");
+    assert!(has(&undo().blockers, "has no update to go back from"));
+    let again = h.plan(&with(2, "2G"));
+    assert!(again.steps[0].downloads_first(), "the config still has it");
+
+    h.apply_approved(&with(3, "2G"));
+    let gone = taken("tank/media").pop().unwrap();
+    h.zfs.destroy_snapshot(&gone).unwrap();
+    assert!(has(&undo().blockers, "doesn't exist any more"));
 }
