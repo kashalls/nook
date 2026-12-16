@@ -19,7 +19,7 @@ disk "$(image_in "$1")"
 # at GitHub, as releases are, with a systemd credential.
 for t in sysupdate/*.transfer; do
     printf 'f~ /etc/sysupdate.d/%s 0644 - - - %s\n' "$(basename "$t")" \
-        "$(sed 's|@URL@|https://github.com/kashalls/nook/releases/latest/download|' "$t" | base64 -w 0)"
+        "$(sed 's|@URL@|https://github.com/kashalls/tarn/releases/latest/download|' "$t" | base64 -w 0)"
 done >"$work/tmpfiles.extra"
 vm -smbios "type=11,value=io.systemd.credential.binary:tmpfiles.extra=$(base64 -w 0 "$work/tmpfiles.extra")"
 up
