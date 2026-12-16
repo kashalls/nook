@@ -4,14 +4,15 @@
 
 use tarn_api::pki::approval;
 use tarn_api::v1alpha1::{
-    ActOnWorkloadRequest, VersionRequest, Workload, WorkloadAction, WorkloadLogsRequest,
-    WorkloadsRequest,
+    ActOnWorkloadRequest, PlanRollbackRequest, RollBackRequest, VersionRequest, Workload,
+    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest,
 };
+use tarn_plan::Step;
 
 use crate::context::Context;
 use crate::output::{dash, table};
 use crate::upgrade::signed;
-use crate::{Conn, client, status};
+use crate::{Conn, client, read_plan, review, status};
 
 pub fn render(workloads: &[Workload]) -> String {
     if workloads.is_empty() {
@@ -89,6 +90,52 @@ pub async fn act(
     .map_err(status)?;
     println!("{doing} {name} on {host}. tarnctl workloads shows how it goes.");
     Ok(())
+}
+
+/// Undo the last update of `name`, or return what to exit with.
+pub async fn roll_back(
+    conn: &Conn,
+    ctx: &Context,
+    name: String,
+    approve: Option<String>,
+) -> anyhow::Result<Option<u8>> {
+    let mut c = client(conn).await?;
+    let host = c
+        .version(VersionRequest {})
+        .await
+        .map_err(status)?
+        .into_inner()
+        .hostname;
+    let r = c
+        .plan_rollback(PlanRollbackRequest { name: name.clone() })
+        .await
+        .map_err(status)?
+        .into_inner();
+    let plan = read_plan(&r.plan_json)?;
+    let command = format!("tarnctl workload rollback {name}");
+    if let Some(code) = review(&plan, approve, &command)? {
+        return Ok(Some(code));
+    }
+    println!("\nDownloading the earlier image; {name} runs until it is ready.");
+    c.roll_back(RollBackRequest {
+        name: name.clone(),
+        approval: Some(signed(ctx, &host, plan.digest())?),
+    })
+    .await
+    .map_err(status)?;
+    println!("Starting {name} as it was before its last update.");
+    if let Some(Step::RollBackWorkload { to, .. }) = plan.steps.first() {
+        println!(
+            "The config still has the newer image, so applying it updates {name} again. To stay, set:\n  image: {}",
+            pinned(&to.workload.image, &to.digest.to_string())
+        );
+    }
+    Ok(None)
+}
+
+/// `image` with `digest` in the place of any it has.
+fn pinned(image: &str, digest: &str) -> String {
+    format!("{}@{digest}", image.split('@').next().unwrap_or(image))
 }
 
 pub async fn logs(conn: &Conn, name: String, lines: u32, follow: bool) -> anyhow::Result<()> {

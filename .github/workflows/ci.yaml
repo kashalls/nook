@@ -274,6 +274,8 @@ jobs:
           grep -qx 'tarn_workload_restarts{workload="pause"} 1' metrics
           grep -qE '^tarn_workload_memory_bytes\{workload="pause"\} [1-9]' metrics
           test -z "$(sudo zfs list -H -o name -t snapshot tarnci/media)"
+          if $tarnctl workload rollback pause; then exit 1; fi
+          echo old | sudo tee /tarnci/media/data
           sed -i 's/pause:3.10/pause:3.9/' workload.yaml
           $tarnctl plan -f workload.yaml | grep 'snapshot tarnci/media first'
           $tarnctl apply -f workload.yaml
@@ -293,6 +295,26 @@ jobs:
           $tarnctl plan -f workload.yaml | grep 'No changes'
           test "$(sudo zfs list -H -o name -t snapshot tarnci/media | wc -l)" = 1
           sudo zfs list -H -o name -t snapshot tarnci/media | grep '@tarn-update-pause-'
+          # Undo the update, with what was written and snapshotted since.
+          echo new | sudo tee /tarnci/media/data
+          sudo zfs snapshot tarnci/media@later
+          code=0; $tarnctl workload rollback pause > plan || code=$?
+          cat plan
+          test "$code" = 3
+          grep 'put workload pause back to registry.k8s.io/pause:3.10' plan
+          grep 'and the later tarnci/media@later' plan
+          test "$(pgrep -x pause)" = "$pid"
+          hash=$(sed -n 's/.*--approve //p' plan)
+          if $tarnctl workload rollback pause --approve 0000000000000000; then exit 1; fi
+          $tarnctl workload rollback pause --approve "$hash" > out
+          grep 'image: registry.k8s.io/pause:3.10@sha256:' out
+          state running
+          test "$(pgrep -x pause)" != "$pid"
+          $tarnctl workloads | grep 'pause:3.10'
+          test "$(sudo cat /tarnci/media/data)" = old
+          sudo zfs list -H -o name -t snapshot tarnci/media | grep -c . | grep -x 1
+          $tarnctl events | grep 'workload pause put back'
+          $tarnctl plan -f workload.yaml | grep 'restart workload pause with registry.k8s.io/pause:3.9'
           $tarnctl apply -f import.yaml
           $tarnctl workloads | grep 'no workloads'
           test -z "$(pgrep -x pause)"

@@ -1,11 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tarn_config::Deployment;
+use tarn_config::{Deployment, Previous};
 use tarn_disks::Inventory;
 use tarn_zfs::{CreatePool, Zfs};
 
 use crate::time::stamp;
-use crate::{Plan, Step, System};
+use crate::{Plan, Restore, Step, System};
 
 /// How many snapshots from before updates each workload keeps of a dataset.
 const KEEP: usize = 3;
@@ -167,19 +167,24 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
                 sys.stage_workload(to)
                     .map_err(|e| format!("{e}; {} is as it was", to.workload.name))?;
             }
-            let datasets = from
-                .as_ref()
-                .map(|from| to.snapshots_after(from))
-                .unwrap_or_default();
-            if !datasets.is_empty() {
-                snapshot_stopped(to, &datasets, zfs, sys)?;
+            let update = from.as_ref().filter(|from| from.digest != to.digest);
+            if let Some(from) = update {
+                before_update(from, to, zfs, sys)?;
             }
             s(sys.deploy_workload(to))?;
-            for ds in datasets {
+            for ds in update.map(|from| to.snapshots_after(from)).iter().flatten() {
                 // One that can't be destroyed now goes after the next update.
                 let _ = prune(&to.workload.name, ds, zfs);
             }
             Ok(())
+        }
+        Step::RollBackWorkload { to, restore, .. } => {
+            let name = &to.workload.name;
+            sys.stage_workload(to)
+                .map_err(|e| format!("{e}; {name} is as it was"))?;
+            put_back(name, restore, zfs, sys)?;
+            s(sys.deploy_workload(to))?;
+            s(sys.set_previous(name, None))
         }
         Step::RemoveWorkload { name } => s(sys.remove_workload(name)),
         Step::SetNfsExports { to, .. } => {
@@ -208,10 +213,11 @@ fn update_prefix(workload: &str, dataset: &str) -> String {
     format!("{dataset}@tarn-update-{workload}-")
 }
 
-/// Stop a workload and snapshot `datasets`. If that fails, it runs again as it was.
-fn snapshot_stopped(
+/// Record what a workload runs before `to` replaces it and, if it has datasets
+/// to snapshot, stop it and do that. If that fails, it runs again as it was.
+fn before_update(
+    from: &Deployment,
     to: &Deployment,
-    datasets: &[&str],
     zfs: &dyn Zfs,
     sys: &dyn System,
 ) -> Result<(), String> {
@@ -219,19 +225,65 @@ fn snapshot_stopped(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let taken = sys
-        .stop_workload(name)
+    let previous = Previous {
+        image: from.workload.image.clone(),
+        digest: from.digest.clone(),
+        snapshots: to
+            .snapshots_after(from)
+            .iter()
+            .map(|ds| format!("{}{}", update_prefix(name, ds), stamp(now)))
+            .collect(),
+    };
+    let record = || {
+        sys.set_previous(name, Some(&previous))
+            .map_err(|e| e.to_string())
+    };
+    if previous.snapshots.is_empty() {
+        return record();
+    }
+    sys.stop_workload(name)
         .map_err(|e| e.to_string())
         .and_then(|()| {
-            datasets.iter().try_for_each(|ds| {
-                zfs.snapshot(&format!("{}{}", update_prefix(name, ds), stamp(now)))
-                    .map_err(|e| e.to_string())
-            })
-        });
-    taken.map_err(|e| match sys.start_workload(name) {
-        Ok(()) => format!("{e}; {name} runs as before"),
-        Err(start) => format!("{e}; and {name} couldn't be started again: {start}"),
-    })
+            previous
+                .snapshots
+                .iter()
+                .try_for_each(|s| zfs.snapshot(s).map_err(|e| e.to_string()))
+        })
+        .and_then(|()| record())
+        .map_err(|e| start_again(name, &e, sys))
+}
+
+/// Run a workload as it was, because of `error`.
+fn start_again(name: &str, error: &str, sys: &dyn System) -> String {
+    match sys.start_workload(name) {
+        Ok(()) => format!("{error}; {name} runs as before"),
+        Err(start) => format!("{error}; and {name} couldn't be started again: {start}"),
+    }
+}
+
+/// Stop a workload and put its datasets back. It only runs again if that fails
+/// before any data changed.
+fn put_back(
+    name: &str,
+    restore: &[Restore],
+    zfs: &dyn Zfs,
+    sys: &dyn System,
+) -> Result<(), String> {
+    sys.stop_workload(name)
+        .map_err(|e| start_again(name, &e.to_string(), sys))?;
+    for (i, r) in restore.iter().enumerate() {
+        // One at a time, and a rollback that refuses to destroy more, so that
+        // a snapshot taken after the plan was approved isn't lost.
+        r.destroys
+            .iter()
+            .try_for_each(|s| zfs.destroy_snapshot(s))
+            .and_then(|()| zfs.rollback(&r.snapshot))
+            .map_err(|e| match i {
+                0 => start_again(name, &e.to_string(), sys),
+                _ => format!("{e}; {name} is stopped, because only part of its data is restored"),
+            })?;
+    }
+    Ok(())
 }
 
 /// Destroy all but the newest snapshots from before a workload's updates.

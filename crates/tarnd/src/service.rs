@@ -8,11 +8,12 @@ use tarn_api::pki::approval::Approval;
 use tarn_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse, DisksRequest,
     DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse, LocateRequest,
-    LocateResponse, LogLine, PlanRequest, PlanResponse, PoolsRequest, PoolsResponse, RebootRequest,
-    RebootResponse, SetPasswordRequest, SetPasswordResponse, Severity, SystemRequest,
-    SystemResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
-    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    LocateResponse, LogLine, PlanRequest, PlanResponse, PlanRollbackRequest, PoolsRequest,
+    PoolsResponse, RebootRequest, RebootResponse, RollBackRequest, RollBackResponse,
+    SetPasswordRequest, SetPasswordResponse, Severity, SystemRequest, SystemResponse,
+    UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User, UsersRequest,
+    UsersResponse, VersionRequest, VersionResponse, WorkloadAction, WorkloadLogsRequest,
+    WorkloadsRequest, WorkloadsResponse,
 };
 use tarn_config::Config;
 use tarn_host::workloads::MAX_LINES;
@@ -448,6 +449,38 @@ impl tarn_api::Tarn for Service {
             format!("{} of workload {name} asked for by {who}", action.verb()),
         ));
         Ok(Response::new(ActOnWorkloadResponse {}))
+    }
+
+    async fn plan_rollback(
+        &self,
+        req: Request<PlanRollbackRequest>,
+    ) -> Result<Response<PlanResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let name = req.into_inner().name;
+        let plan = self.blocking(move |h| h.plan_rollback(&name)).await?;
+        Ok(Response::new(PlanResponse {
+            plan_json: plan_json(&plan),
+        }))
+    }
+
+    async fn roll_back(
+        &self,
+        req: Request<RollBackRequest>,
+    ) -> Result<Response<RollBackResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let name = req.into_inner().name;
+        let (n, w) = (name.clone(), who.clone());
+        self.blocking(move |h| h.roll_back(&n, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Warning,
+            "workload.rolled-back",
+            &name,
+            format!("workload {name} put back to before its last update by {who}"),
+        ));
+        Ok(Response::new(RollBackResponse {}))
     }
 
     async fn users(&self, req: Request<UsersRequest>) -> Result<Response<UsersResponse>, Status> {

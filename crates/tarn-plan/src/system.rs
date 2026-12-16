@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use tarn_config::{
     Access, Deployment, Interface, Keep, LogDestination, NEXT, Network, NfsExport, Passwords,
-    Squash,
+    Previous, Squash,
 };
 
 /// Tarn's networkd files are named `10-tarn-NN.network`, ahead of the image's
@@ -54,6 +54,9 @@ pub trait System: Send + Sync {
     fn start_workload(&self, name: &str) -> io::Result<()>;
     /// Stop a workload for good and delete its image.
     fn remove_workload(&self, name: &str) -> io::Result<()>;
+    /// What a workload ran before its last update, unless it went back to that.
+    fn previous(&self, name: &str) -> io::Result<Option<Previous>>;
+    fn set_previous(&self, name: &str, to: Option<&Previous>) -> io::Result<()>;
     /// Users' passwords for SMB, which no config or plan shows.
     fn passwords(&self) -> io::Result<Passwords>;
     fn set_passwords(&self, to: &Passwords) -> io::Result<()>;
@@ -531,6 +534,27 @@ impl System for LocalSystem {
         systemctl(&["restart", "--no-block", &unit])
     }
 
+    fn previous(&self, name: &str) -> io::Result<Option<Previous>> {
+        match fs::read_to_string(self.workload_dir().join(format!("{name}.previous.json"))) {
+            Ok(json) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_previous(&self, name: &str, to: Option<&Previous>) -> io::Result<()> {
+        let file = self.workload_dir().join(format!("{name}.previous.json"));
+        match to {
+            Some(to) => {
+                let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+                write_atomic(&file, &format!("{json}\n"))
+            }
+            None => removed(fs::remove_file(file)),
+        }
+    }
+
     fn stop_workload(&self, name: &str) -> io::Result<()> {
         stop_steps(name)
     }
@@ -570,6 +594,7 @@ impl System for LocalSystem {
         self.limit_workload(name, None)?;
         // Last, so that a removal that fails is planned again.
         let dir = self.workload_dir();
+        self.set_previous(name, None)?;
         removed(fs::remove_file(dir.join(format!("{name}.image.json"))))?;
         removed(fs::remove_file(dir.join(format!("{name}.json"))))
     }
@@ -621,6 +646,7 @@ struct FakeState {
     passwords: Passwords,
     /// Names of workloads that aren't running.
     stopped: BTreeSet<String>,
+    previous: BTreeMap<String, Previous>,
     /// Digests of images that can't be downloaded.
     missing: BTreeSet<String>,
     /// Directories whose owner changed, by path; any other is root's, 0755.
@@ -640,6 +666,10 @@ impl FakeSystem {
     /// Have getting the image with `digest` fail.
     pub fn miss_image(&self, digest: &str) {
         self.lock().missing.insert(digest.into());
+    }
+
+    pub fn find_image(&self, digest: &str) {
+        self.lock().missing.remove(digest);
     }
 
     pub fn runs(&self, workload: &str) -> bool {
@@ -741,6 +771,19 @@ impl System for FakeSystem {
         Ok(())
     }
 
+    fn previous(&self, name: &str) -> io::Result<Option<Previous>> {
+        Ok(self.lock().previous.get(name).cloned())
+    }
+
+    fn set_previous(&self, name: &str, to: Option<&Previous>) -> io::Result<()> {
+        let mut st = self.lock();
+        match to {
+            Some(to) => st.previous.insert(name.into(), to.clone()),
+            None => st.previous.remove(name),
+        };
+        Ok(())
+    }
+
     fn stop_workload(&self, name: &str) -> io::Result<()> {
         self.lock().stopped.insert(name.into());
         Ok(())
@@ -752,7 +795,9 @@ impl System for FakeSystem {
     }
 
     fn remove_workload(&self, name: &str) -> io::Result<()> {
-        self.lock().workloads.retain(|d| d.workload.name != name);
+        let mut st = self.lock();
+        st.workloads.retain(|d| d.workload.name != name);
+        st.previous.remove(name);
         Ok(())
     }
 

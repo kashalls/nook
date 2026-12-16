@@ -59,6 +59,14 @@ enum Request {
         approval: Option<Approval>,
         caller: String,
     },
+    PlanRollback {
+        name: String,
+    },
+    RollBack {
+        name: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
     Passwords {},
     SetPassword {
         name: String,
@@ -121,6 +129,12 @@ fn dispatch(line: &str, host: &dyn Host) -> String {
             approval,
             caller,
         } => reply(host.act_on_workload(&name, action, approval.as_ref(), &caller)),
+        Request::PlanRollback { name } => reply(host.plan_rollback(&name)),
+        Request::RollBack {
+            name,
+            approval,
+            caller,
+        } => reply(host.roll_back(&name, approval.as_ref(), &caller)),
         Request::Passwords {} => reply(host.passwords()),
         Request::SetPassword {
             name,
@@ -280,6 +294,23 @@ impl Host for Remote {
         self.call(&Request::ActOnWorkload {
             name: name.into(),
             action,
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn plan_rollback(&self, name: &str) -> Result<Plan, HostError> {
+        self.call(&Request::PlanRollback { name: name.into() })
+    }
+
+    fn roll_back(
+        &self,
+        name: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        self.call(&Request::RollBack {
+            name: name.into(),
             approval: approval.cloned(),
             caller: caller.into(),
         })

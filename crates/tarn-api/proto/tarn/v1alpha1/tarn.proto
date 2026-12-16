@@ -34,6 +34,12 @@ service Tarn {
   // Start, stop or restart a workload. Needs an admin's approval of exactly
   // that for the current boot. Returns before it is done.
   rpc ActOnWorkload(ActOnWorkloadRequest) returns (ActOnWorkloadResponse);
+  // The plan to undo a workload's last update: its image, and the datasets that
+  // were snapshotted before it.
+  rpc PlanRollback(PlanRollbackRequest) returns (PlanResponse);
+  // Compute that plan again and run it. Needs an admin's approval of its steps.
+  // The config isn't changed, so applying it again updates the workload again.
+  rpc RollBack(RollBackRequest) returns (RollBackResponse);
   // The users the config names, and whose SMB passwords are set.
   rpc Users(UsersRequest) returns (UsersResponse);
   // Set or remove a user's SMB password. Needs an admin's approval of exactly
@@ -106,6 +112,17 @@ message ActOnWorkloadRequest {
 }
 
 message ActOnWorkloadResponse {}
+
+message PlanRollbackRequest {
+  string name = 1;
+}
+
+message RollBackRequest {
+  string name = 1;
+  Approval approval = 2;
+}
+
+message RollBackResponse {}
 
 message WorkloadLogsRequest {
   string name = 1;

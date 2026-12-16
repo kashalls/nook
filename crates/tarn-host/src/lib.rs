@@ -166,6 +166,15 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// The plan to undo a workload's last update.
+    fn plan_rollback(&self, name: &str) -> Result<Plan, HostError>;
+    /// Plan that again and run it, with an admin's signature over its steps.
+    fn roll_back(
+        &self,
+        name: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError>;
     /// Whose SMB passwords are set, but never the passwords.
     fn passwords(&self) -> Result<PasswordList, HostError>;
     /// Set the SMB password of the user `name` to the one with the NT hash
@@ -357,6 +366,66 @@ impl Local {
             .map_err(|e| HostError::new(ErrorKind::Unavailable, format!("observe host: {e}")))?;
         Ok(tarn_plan::plan(cfg, &obs))
     }
+
+    fn plan_rollback_locked(&self, name: &str) -> Result<Plan, HostError> {
+        self.applied_workload(name)?;
+        tarn_plan::plan_rollback(name, self.zfs.as_ref(), self.sys.as_ref()).map_err(unavailable)
+    }
+
+    /// Run a plan just made, if `approval` is an admin's signature over it.
+    fn run_plan(
+        &self,
+        plan: Plan,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        let mut signer = None;
+        if plan.blockers.is_empty() && !plan.is_noop() {
+            let refused = |e: Refused| {
+                tracing::warn!(%caller, plan = %plan.hash, error = %e, "approval refused");
+                let kind = match e {
+                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
+                    _ => ErrorKind::Denied,
+                };
+                HostError::new(kind, e)
+            };
+            let a = approval.ok_or_else(|| {
+                HostError::new(
+                    ErrorKind::Precondition,
+                    format!(
+                        "plan {} changes the host; applying it needs an admin's signed approval",
+                        plan.hash
+                    ),
+                )
+            })?;
+            signer = Some(
+                self.approvals
+                    .verify(a, &plan.digest(), SystemTime::now())
+                    .map_err(refused)?,
+            );
+        }
+        // The signature covers these exact steps, which includes the plan's own approval.
+        match tarn_plan::apply(
+            &plan,
+            Some(&plan.hash),
+            self.inv.as_ref(),
+            self.zfs.as_ref(),
+            self.sys.as_ref(),
+        ) {
+            Ok(steps_run) => {
+                tracing::info!(%caller, signer = signer.as_deref().unwrap_or("-"), plan = %plan.hash, steps = steps_run, "applied");
+                Ok(Applied { plan, steps_run })
+            }
+            Err(e) => {
+                tracing::warn!(%caller, plan = %plan.hash, error = %e, "apply refused or failed");
+                let kind = match e {
+                    ApplyError::StepFailed { .. } => ErrorKind::Aborted,
+                    _ => ErrorKind::Precondition,
+                };
+                Err(HostError::new(kind, e))
+            }
+        }
+    }
 }
 
 fn unavailable(e: impl std::fmt::Display) -> HostError {
@@ -449,53 +518,7 @@ impl Host for Local {
         caller: &str,
     ) -> Result<Applied, HostError> {
         let _guard = self.guard();
-        let plan = self.plan_locked(cfg)?;
-        let mut signer = None;
-        if plan.blockers.is_empty() && !plan.is_noop() {
-            let refused = |e: Refused| {
-                tracing::warn!(%caller, plan = %plan.hash, error = %e, "approval refused");
-                let kind = match e {
-                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
-                    _ => ErrorKind::Denied,
-                };
-                HostError::new(kind, e)
-            };
-            let a = approval.ok_or_else(|| {
-                HostError::new(
-                    ErrorKind::Precondition,
-                    format!(
-                        "plan {} changes the host; applying it needs an admin's signed approval",
-                        plan.hash
-                    ),
-                )
-            })?;
-            signer = Some(
-                self.approvals
-                    .verify(a, &plan.digest(), SystemTime::now())
-                    .map_err(refused)?,
-            );
-        }
-        // The signature covers these exact steps, which includes the plan's own approval.
-        match tarn_plan::apply(
-            &plan,
-            Some(&plan.hash),
-            self.inv.as_ref(),
-            self.zfs.as_ref(),
-            self.sys.as_ref(),
-        ) {
-            Ok(steps_run) => {
-                tracing::info!(%caller, signer = signer.as_deref().unwrap_or("-"), plan = %plan.hash, steps = steps_run, "applied");
-                Ok(Applied { plan, steps_run })
-            }
-            Err(e) => {
-                tracing::warn!(%caller, plan = %plan.hash, error = %e, "apply refused or failed");
-                let kind = match e {
-                    ApplyError::StepFailed { .. } => ErrorKind::Aborted,
-                    _ => ErrorKind::Precondition,
-                };
-                Err(HostError::new(kind, e))
-            }
-        }
+        self.run_plan(self.plan_locked(cfg)?, approval, caller)
     }
 
     fn metrics(&self) -> Result<String, HostError> {
@@ -633,6 +656,21 @@ impl Host for Local {
         self.workloads.act(name, action).map_err(unavailable)?;
         tracing::info!(%caller, %signer, workload = %name, "{verb}");
         Ok(())
+    }
+
+    fn plan_rollback(&self, name: &str) -> Result<Plan, HostError> {
+        let _guard = self.guard();
+        self.plan_rollback_locked(name)
+    }
+
+    fn roll_back(
+        &self,
+        name: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<Applied, HostError> {
+        let _guard = self.guard();
+        self.run_plan(self.plan_rollback_locked(name)?, approval, caller)
     }
 
     fn passwords(&self) -> Result<PasswordList, HostError> {
