@@ -10,7 +10,7 @@ description: "What each workflow checks, how a release is made, and how to verif
 | `ci` | Every pull request and push to `main` | Lints, tests on Linux, macOS and Windows, tests against real ZFS and systemd, and builds every binary. Only [what the change can affect](#what-runs-for-a-change) |
 | `stagex` | Changes to the image, its packages, the units or the code | Builds every package and the image, and runs it in VMs |
 | `samba` | Changes to the Samba image or to how workloads run | Builds the image and uses it from an SMB client. On `main`, publishes it |
-| `csi` | Changes to the driver for Kubernetes or its manifests, and a `v*` tag | Builds its image and uses it in a cluster. For a tag, publishes it |
+| `csi` | Changes to the driver for Kubernetes or its chart, and a `v*` tag | Builds its image and installs it in a cluster with the chart. For a tag, publishes both |
 | `web` | Changes to the web UI or the API, and a `v*` tag | Builds its image and opens its pages. For a tag, publishes it |
 | `homebrew` | Changes to the formula | Checks the formula |
 | `release` | A `v*` tag | Builds, signs and publishes everything |
@@ -64,7 +64,7 @@ One job builds three versions of the image with throwaway keys, the first a rele
 
 ## Make a release
 
-1. Open a pull request that sets the version in `Cargo.toml` and `dist/kubernetes/kustomization.yaml`, and merge it.
+1. Open a pull request that sets the version in `Cargo.toml`, and merge it.
 2. Push a tag `v<version>`. It has to match the version in `Cargo.toml`.
 3. Approve the `release` environment when GitHub asks.
 

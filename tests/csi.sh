@@ -1,11 +1,11 @@
 #!/bin/bash
 # Give pods volumes of the Nook host on this machine, with Kubernetes itself:
-# k3s runs the manifests of dist/kubernetes with the given image.
-# Usage: csi.sh IMAGE K3S    from a checkout after tests/install-host.sh, whose
+# k3s runs the given image with the given package of dist/charts/nook-csi.
+# Usage: csi.sh IMAGE CHART K3S    from a checkout after tests/install-host.sh, whose
 # addresses include this machine's, with a pool nookci to import.
-# Needs docker, kustomize or kubectl's, zfsutils-linux and sudo.
+# Needs docker, helm, zfsutils-linux and sudo.
 set -Eeuo pipefail
-image=$1 k3s=$(realpath "$2")
+image=$1 chart=$2 k3s=$(realpath "$3")
 : "${GUID:?of the pool nookci}"
 address=$(hostname -I | cut -d' ' -f1)
 node=$(hostname)
@@ -75,15 +75,14 @@ k wait --for=condition=Ready "node/$node" --timeout=180s
 docker save "$image" | sudo "$k3s" ctr -n k8s.io images import -
 
 k create namespace nook-csi
-k -n nook-csi create configmap nook-csi --from-literal=host="$address"
+k label namespace nook-csi pod-security.kubernetes.io/enforce=privileged
 k -n nook-csi create secret generic nook-csi-host --from-file=ca.crt=pki/ca.pem \
   --from-file=tls.crt="$work/pki/k8s.pem" --from-file=tls.key="$work/pki/k8s-key.pem"
 k -n nook-csi create secret generic nook-csi-nvme --from-file="$node=$work/key"
-cp -R dist/kubernetes "$work/manifests"
-# The image that was just built, under the name that the manifests have.
-grep -q "newTag: ${image##*:}\$" "$work/manifests/kustomization.yaml" ||
-  { echo "the manifests are for another version than $image" >&2; false; }
-k apply -k "$work/manifests"
+# It has to run the image that was just built without being told.
+grep -q "image: \"$image\"" <<<"$(helm template nook-csi "$chart" --set host="$address")" ||
+  { echo "the chart is for another image than $image" >&2; false; }
+helm install nook-csi "$chart" -n nook-csi --set host="$address"
 k -n nook-csi rollout status deploy/nook-csi-controller ds/nook-csi-node --timeout=240s
 
 # claim NAME CLASS MODE, and pod NAME CLAIM COMMAND
@@ -148,4 +147,5 @@ for _ in $(seq 60); do
 done
 test -z "$(k get pv -o name)"
 test "$(sudo zfs list -H -o name -r nookci/k8s)" = nookci/k8s
+helm uninstall nook-csi -n nook-csi
 echo "CSI test passed"

@@ -21,11 +21,11 @@ spec:
       dnsPolicy: Default
       containers:
         - name: driver
-          image: ghcr.io/kashalls/nook-csi
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           args: [node]
           env:
             - name: NOOK_HOST
-              valueFrom: { configMapKeyRef: { name: nook-csi, key: host } }
+              value: {{ required "host is required: the name or address of the Nook host" .Values.host | quote }}
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
           securityContext:
@@ -37,7 +37,7 @@ spec:
             - { name: kubelet, mountPath: /var/lib/kubelet, mountPropagation: Bidirectional }
             - { name: dev, mountPath: /dev }
         - name: registrar
-          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          image: "{{ .Values.registrar.image.repository }}:{{ .Values.registrar.image.tag }}"
           args:
             - --csi-address=/csi/csi.sock
             - --kubelet-registration-path=/var/lib/kubelet/plugins/csi.nook.kashalls.github.io/csi.sock
@@ -58,4 +58,5 @@ spec:
         - name: dev
           hostPath: { path: /dev, type: Directory }
         - name: keys
-          secret: { secretName: nook-csi-nvme, defaultMode: 0400, optional: true }
+          # In octal: 0400. Not every YAML parser takes that for octal.
+          secret: { secretName: {{ .Values.nvmeSecret | quote }}, defaultMode: 256, optional: true }

@@ -46,7 +46,7 @@ metadata:
 subjects:
   - kind: ServiceAccount
     name: nook-csi-controller
-    namespace: nook-csi
+    namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
   name: nook-csi-controller

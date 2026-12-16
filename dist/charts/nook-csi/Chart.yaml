@@ -1,0 +1,11 @@
+apiVersion: v2
+name: nook-csi
+description: Storage driver (CSI) that gives pods volumes on a Nook host
+type: application
+# The csi workflow packages the chart with the version of the driver.
+version: 0.0.0
+appVersion: 0.0.0
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/kashalls/nook
+sources:
+  - https://github.com/kashalls/nook
