@@ -253,8 +253,8 @@ jobs:
         run: |
           for i in 0 1; do sudo truncate -s 256M "/var/tmp/nook-vdevs/d$i"; done
           sudo zpool create nookci mirror /var/tmp/nook-vdevs/d0 /var/tmp/nook-vdevs/d1
+          echo "GUID=$(sudo zpool get -H -o value guid nookci)" >> "$GITHUB_ENV"
           sudo zpool export nookci
-          echo "GUID=$(sudo zpool import -d /var/tmp/nook-vdevs | awk '/id:/ {print $2}')" >> "$GITHUB_ENV"
       - name: Drive the host through the units
         run: |
           set -x
