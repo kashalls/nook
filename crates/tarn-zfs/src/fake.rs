@@ -152,6 +152,28 @@ impl FakeZfs {
         self.state.lock().unwrap().calls.clone()
     }
 
+    fn import_as(&self, call: &str, guid: u64, read_only: bool) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(&mut st, format!("{call} {guid} readonly={read_only}"))?;
+        let idx = st
+            .pools
+            .iter()
+            .position(|p| !p.imported && p.guid == guid)
+            .ok_or_else(|| Error::NotFound(format!("no importable pool with guid {guid}")))?;
+        let name = st.pools[idx].name.clone();
+        if st.pools.iter().any(|p| p.imported && p.name == name) {
+            return Err(Error::Command {
+                cmd: format!("import {guid}"),
+                code: Some(1),
+                stderr: format!("a pool with that name already exists: {name}"),
+            });
+        }
+        st.pools[idx].imported = true;
+        st.pools[idx].read_only = read_only;
+        st.datasets.entry(name).or_default();
+        Ok(())
+    }
+
     fn record(&self, st: &mut State, call: String) -> Result<()> {
         if st.fail.as_deref().is_some_and(|op| call.contains(op)) {
             st.fail = None;
@@ -245,25 +267,11 @@ impl Zfs for FakeZfs {
     }
 
     fn import(&self, guid: u64, read_only: bool) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
-        self.record(&mut st, format!("import {guid} readonly={read_only}"))?;
-        let idx = st
-            .pools
-            .iter()
-            .position(|p| !p.imported && p.guid == guid)
-            .ok_or_else(|| Error::NotFound(format!("no importable pool with guid {guid}")))?;
-        let name = st.pools[idx].name.clone();
-        if st.pools.iter().any(|p| p.imported && p.name == name) {
-            return Err(Error::Command {
-                cmd: format!("import {guid}"),
-                code: Some(1),
-                stderr: format!("a pool with that name already exists: {name}"),
-            });
-        }
-        st.pools[idx].imported = true;
-        st.pools[idx].read_only = read_only;
-        st.datasets.entry(name).or_default();
-        Ok(())
+        self.import_as("import", guid, read_only)
+    }
+
+    fn take_over(&self, guid: u64, read_only: bool) -> Result<()> {
+        self.import_as("take over", guid, read_only)
     }
 
     fn mount(&self, pool: &str) -> Result<()> {

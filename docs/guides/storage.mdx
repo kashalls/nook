@@ -35,7 +35,7 @@ Storage is declared under [`storage`](/reference/config#storage) in the config. 
           readOnly: false
     ```
 
-    Pools are imported by GUID, never by name, so a second pool called `tank` from another machine is never imported by accident. `tarnctl pools` lists the pools available to import. They are never forced and never upgraded.
+    Pools are imported by GUID, never by name, so a second pool called `tank` from another machine is never imported by accident. `tarnctl pools` lists the pools available to import. They are never upgraded, and one that another system may still use needs [your approval](#when-the-old-system-is-gone).
   </Tab>
 </Tabs>
 
@@ -73,7 +73,7 @@ Tarn can take over a pool from TrueNAS, Proxmox or any other system with OpenZFS
     zpool export tank
     ```
 
-    Tarn refuses a pool that was last used by another system and not exported there, because that system might still be writing to it.
+    If that system is gone, see [below](#when-the-old-system-is-gone).
   </Step>
   <Step title="Move the disks and find the pool">
     `tarnctl pools` lists it with its GUID.
@@ -95,6 +95,20 @@ Tarn mounts datasets only under `/<pool>`, also when it boots. The disks of a sy
 | `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Tarn release that has it too |
 
 Volumes, such as the disks of virtual machines, stay on the pool, but Tarn can't share them yet.
+
+### When the old system is gone
+
+A pool that was never exported, because the old system died, can be taken over. The plan shows a step of its own for that, which needs approval:
+
+```text
+ !  1. take over pool tank (guid 1234567890123456789): another system used it last and didn't export it; if that system can still reach its disks, switch it off first, or the pool is destroyed
+```
+
+<Warning>
+Tarn can't tell whether the other system is still running. If both write to the pool, it is lost. Approve this only if that system is off, or the disks are no longer connected to it.
+</Warning>
+
+What the old system wrote in its last seconds, without syncing it, can be missing. If the pool's `multihost` property is on, Tarn can't import it.
 
 ## Add disks to a pool
 

@@ -580,7 +580,7 @@ impl Drop for OtherHost {
 }
 
 #[test]
-fn a_pool_its_host_never_exported_is_refused() {
+fn takes_over_a_pool_its_host_never_exported() {
     if !enabled() {
         return;
     }
@@ -600,20 +600,29 @@ fn a_pool_its_host_never_exported_is_refused() {
 
     let importable = h.zfs.importable().unwrap();
     let found = importable.iter().find(|i| i.name == pool).unwrap();
-    let p = h.plan(&format!(
+    let refused = h.zfs.import(found.guid, false).unwrap_err().to_string();
+    assert!(
+        refused.contains("previously in use from another system"),
+        "{refused}"
+    );
+    let cfg = format!(
         "version: v1alpha1\nstorage:\n  pools: [ {{ name: {pool}, mode: import, guid: \"{}\" }} ]\n",
         found.guid
-    ));
-    assert!(
-        p.blockers
-            .iter()
-            .any(|b| b.contains("last used by another system")),
-        "{found:?}: {:?}",
-        p.blockers
     );
-    let forced = h.zfs.import(found.guid, false).unwrap_err().to_string();
+    let p = h.apply(&cfg);
     assert!(
-        forced.contains("previously in use from another system"),
-        "{forced}"
+        matches!(&p.steps[..], [Step::TakeOverPool { .. }]) && p.needs_approval(),
+        "{found:?}: {:?}",
+        p.steps
+    );
+    assert!(h.plan(&cfg).steps.is_empty());
+
+    // It belongs to this host now.
+    zpool(&["export", &pool]);
+    let p = h.apply(&cfg);
+    assert!(
+        matches!(&p.steps[..], [Step::ImportPool { .. }]),
+        "{:?}",
+        p.steps
     );
 }

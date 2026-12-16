@@ -64,6 +64,13 @@ pub fn apply(
     Ok(plan.steps.len())
 }
 
+/// An export removes empty mount points, and a read-only pool can't have them
+/// back, so its datasets mount as far as they can.
+fn mount_imported(zfs: &dyn Zfs, pool: &str, read_only: bool) -> Result<(), String> {
+    let mounted = zfs.mount(pool).map_err(|e| e.to_string());
+    if read_only { Ok(()) } else { mounted }
+}
+
 fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Result<(), String> {
     let z = |r: tarn_zfs::Result<()>| r.map_err(|e| e.to_string());
     let s = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
@@ -121,10 +128,15 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             read_only,
         } => {
             z(zfs.import(*guid, *read_only))?;
-            let mounted = z(zfs.mount(pool));
-            // An export removes empty mount points, and a read-only pool can't
-            // have them back, so its datasets mount as far as they can.
-            if *read_only { Ok(()) } else { mounted }
+            mount_imported(zfs, pool, *read_only)
+        }
+        Step::TakeOverPool {
+            pool,
+            guid,
+            read_only,
+        } => {
+            z(zfs.take_over(*guid, *read_only))?;
+            mount_imported(zfs, pool, *read_only)
         }
         Step::AddSpare { pool, device, disk } => {
             same_disk(inv, device, disk)?;

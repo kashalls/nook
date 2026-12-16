@@ -173,6 +173,20 @@ impl<R: Runner> CliZfs<R> {
             .collect()
     }
 
+    fn import_pool(&self, force: bool, guid: u64, read_only: bool) -> Result<()> {
+        // -N: datasets of a pool from elsewhere could mount over host paths.
+        let mut args = vec![s("import"), s("-N")];
+        if force {
+            args.push(s("-f"));
+        }
+        args.extend(self.search_args());
+        if read_only {
+            args.extend([s("-o"), s("readonly=on")]);
+        }
+        args.push(guid.to_string());
+        self.zpool(Kind::Change, args).map(drop)
+    }
+
     /// Without `-s`, zfs sorts snapshots by dataset and then by age.
     fn list_snapshots(&self, which: &[&str]) -> Result<Vec<Snapshot>> {
         let columns = "name,creation,used,referenced";
@@ -339,14 +353,11 @@ impl<R: Runner> Zfs for CliZfs<R> {
     }
 
     fn import(&self, guid: u64, read_only: bool) -> Result<()> {
-        // -N: datasets of a pool from elsewhere could mount over host paths.
-        let mut args = vec![s("import"), s("-N")];
-        args.extend(self.search_args());
-        if read_only {
-            args.extend([s("-o"), s("readonly=on")]);
-        }
-        args.push(guid.to_string());
-        self.zpool(Kind::Change, args).map(drop)
+        self.import_pool(false, guid, read_only)
+    }
+
+    fn take_over(&self, guid: u64, read_only: bool) -> Result<()> {
+        self.import_pool(true, guid, read_only)
     }
 
     fn mount(&self, pool: &str) -> Result<()> {
@@ -658,6 +669,13 @@ errors: No known data errors
         let call = script.calls.lock().unwrap()[0].clone();
         assert_eq!(call, "zpool import -N -d /tmp/vdevs -o readonly=on 42");
         assert!(!call.contains("-f"));
+    }
+
+    #[test]
+    fn taking_over_a_pool_forces_the_import() {
+        let script = Script::new(vec![(0, "", "")]);
+        CliZfs::new(&script).take_over(42, false).unwrap();
+        assert_eq!(script.calls.lock().unwrap()[0], "zpool import -N -f 42");
     }
 
     #[test]

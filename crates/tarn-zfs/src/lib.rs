@@ -184,6 +184,9 @@ pub trait Zfs: Send + Sync {
     fn importable(&self) -> Result<Vec<Importable>>;
     /// Import by GUID, never by name, never forced, and without mounting datasets.
     fn import(&self, guid: u64, read_only: bool) -> Result<()>;
+    /// Like [`Zfs::import`], for a pool that another system used last and didn't
+    /// export. ZFS can't tell whether that system still uses it.
+    fn take_over(&self, guid: u64, read_only: bool) -> Result<()>;
     /// Mount a pool's filesystems that mount under `/<pool>`. Ones that mount
     /// elsewhere, where they could cover host paths, or are locked stay
     /// unmounted. One that fails doesn't stop the others.
