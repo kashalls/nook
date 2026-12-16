@@ -1,6 +1,6 @@
 ---
-title: "Development and releases"
-description: "The crates, how to test them, and how releases are built and verified."
+title: "Development"
+description: "The crates, and how to test a change."
 ---
 
 ## Crates
@@ -49,7 +49,9 @@ bin=$(cargo test -p nookd --test real_zfs --no-run --message-format=json \
 sudo NOOK_REAL_ZFS=1 "$bin" --test-threads=1
 ```
 
-CI runs all of this, and checks the minimum supported Rust version from `Cargo.toml`.
+`tests/workloads.sh` runs containers on the machine it's started on: their isolation, network, updates and signatures. It needs root, ZFS, `crun` and the units that `tests/install-workloads.sh` installs, so use a VM.
+
+`image/test.sh` and `image/*-test.sh` boot a built image in QEMU. [CI](/internals/ci) runs all of this, and checks the minimum supported Rust version from `Cargo.toml`.
 
 ## Docs
 
@@ -62,39 +64,3 @@ mint dev
 mint validate
 mint broken-links --check-anchors
 ```
-
-## Releases
-
-Pushing a `v*` tag that matches the workspace version builds:
-
-- `nookctl` for Linux (x86_64 and aarch64, static musl), macOS (Apple silicon and Intel) and Windows (x86_64 and arm64);
-- the host's binaries for Linux (x86_64 and aarch64, static musl);
-- `SHA256SUMS.binaries` for all of the above;
-- the Nook OS image (`nook-os_<version>.raw.xz`), and the pieces `systemd-sysupdate` installs on running hosts: the `usr` partition, its verity hash and signature, and the UKI. Their `SHA256SUMS` is signed by the update key.
-
-The release workflow also writes the Homebrew formula to [kashalls/homebrew-tap](https://github.com/kashalls/homebrew-tap).
-
-**Pre-releases** are tagged `vX.Y.0-alpha.N`, `-beta.N` or `-rc.N`. Their [image version](/internals/image#ci) is spelled `X.Y.rc.N`.
-
-**Signing** runs on every push to `main` too, so it is exercised before a release. Pull request builds are not signed. The [image keys](/internals/image#keys-we-need-to-hold) are long-lived and sit in the `release` environment's secrets.
-
-## Verify a download
-
-Every file is signed keylessly with Sigstore (a `.sigstore.json` bundle next to it) and has a GitHub build provenance attestation.
-
-Pin the verification to the release tag. Pushes to `main` are signed by the same workflow, so checking only the workflow name would also accept builds of unreleased code.
-
-```sh
-cosign verify-blob \
-  --bundle nookctl-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
-  --certificate-identity https://github.com/kashalls/nook/.github/workflows/build.yaml@refs/tags/v0.3.0 \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  nookctl-x86_64-unknown-linux-musl.tar.gz
-
-gh attestation verify nookctl-x86_64-unknown-linux-musl.tar.gz \
-  --repo kashalls/nook \
-  --signer-workflow kashalls/nook/.github/workflows/build.yaml \
-  --source-ref refs/tags/v0.3.0
-```
-
-[Install a release](/install#prepare-the-image) shows how to check an image.

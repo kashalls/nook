@@ -190,7 +190,6 @@ The pool stays in use. A raidz vdev spreads its data over the disks in the backg
 - **A pool from an older system** may lack the ZFS feature `raidz_expansion`. ZFS then refuses the disk and changes nothing. Nook doesn't upgrade pools.
 - **Several vdevs.** While they differ in width, no vdev can be added to the pool. A config with `mode: create` wants them equal, so use `mode: import` while you widen them one by one.
 
-
 ## Replace a disk
 
 <Steps>

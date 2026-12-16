@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 570" width="960" height="570" role="img" aria-label="Nook architecture: clients reach containers and host NFS; storaged binds datasets into containers and owns the ZFS pool; healthd watches disks; nookctl drives the host API." color="#0b0b10" font-family="Inter, system-ui, sans-serif" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 570" width="960" height="570" role="img" aria-label="Nook architecture: clients reach containers and host NFS; nook-helper binds datasets into containers, owns the ZFS pool and watches disks; nookctl drives the host API." color="#0b0b10" font-family="Inter, system-ui, sans-serif" font-size="13">
   <style>@media (prefers-color-scheme: dark){svg{color:#e8f3ec}}</style>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
@@ -59,16 +59,16 @@
     <text x="690" y="41">Browsers</text>
     <text x="270" y="130" font-weight="600">samba</text>
     <text x="410" y="130" font-weight="600">garage (S3)</text>
-    <text x="550" y="130" font-weight="600">nvmeof target</text>
+    <text x="550" y="130" font-weight="600">NVMe-oF (planned)</text>
     <text x="690" y="130" font-weight="600">your app</text>
     <text x="270" y="276" font-weight="600">knfsd</text>
-    <text x="410" y="268" font-weight="600">supervisor</text>
+    <text x="410" y="268" font-weight="600">workloads</text>
     <text x="410" y="285" font-size="11">crun, via systemd</text>
-    <text x="550" y="268" font-weight="600">storaged</text>
+    <text x="550" y="268" font-weight="600">storage</text>
     <text x="550" y="285" font-size="11">pools, datasets</text>
-    <text x="690" y="268" font-weight="600">healthd</text>
+    <text x="690" y="268" font-weight="600">health</text>
     <text x="690" y="285" font-size="11">SMART, scrubs</text>
-    <text x="340" y="353" font-weight="600">apid (gRPC, mTLS)</text>
+    <text x="340" y="353" font-weight="600">nookd (gRPC, mTLS)</text>
     <text x="83" y="276">NFS clients</text>
     <text x="83" y="353">nookctl / GitOps</text>
     <text x="877" y="276">Prometheus</text>
@@ -81,7 +81,7 @@
     <text x="156" y="264">nfs</text>
     <text x="154" y="341">apply</text>
     <text x="754" y="264">metrics</text>
-    <text x="556" y="430">zfs ioctl</text>
+    <text x="556" y="430">zfs, zpool</text>
     <text x="696" y="430">smart, scrub</text>
     <text x="778" y="214" fill="#00a862" font-weight="600">dataset bindings</text>
   </g>

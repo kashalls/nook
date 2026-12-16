@@ -41,7 +41,9 @@
           "internals/design",
           "internals/image",
           "internals/stagex",
-          "internals/development"
+          "internals/development",
+          "internals/ci",
+          "internals/replication"
         ]
       }
     ]

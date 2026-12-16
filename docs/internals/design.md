@@ -3,15 +3,11 @@ title: "Design"
 description: "Why Nook exists, how it is put together, and where it is going."
 ---
 
-> This is the design, not a description of what ships: the [config reference](../reference/config.mdx) has the fields that exist today. The daemons were built under other names. `nookd` is `apid` plus the event and metrics side of `healthd`; the root `nook-helper` covers `configd`, `storaged`, `healthd`'s disk checks and `supervisor`, and drives ZFS through its command-line tools. The root filesystem is erofs.
+Nook is a NAS operating system built the way Talos builds a Kubernetes node. The host is an immutable image with no shell, managed only through an authenticated API and one config file. It owns exactly three things: **disks, ZFS and identity**. Everything else, SMB included, runs as containers.
 
-## Summary
+What makes that useful is the **dataset binding**. A workload declares which datasets it needs and with what access, and the host mounts and enforces exactly that. Snapshots per app, and undoing an update together with its data, follow from it instead of being scripts.
 
-Nook is a NAS operating system built the way Talos builds a Kubernetes node. The host is an immutable image with no shell, managed only through an authenticated API and a declarative config file. The host owns exactly three things: **disks, ZFS and identity**. Everything else, file sharing included, runs as containers: first-party images for SMB, S3, block targets and replication, or any image you bring.
-
-The new primitive is the **dataset binding**. A workload declares which datasets it needs, with what access, UID mapping and quota. The host creates them, mounts them and enforces them. That turns per-app snapshots, rollback of image and data together, and per-app replication into built-in features rather than scripts.
-
-**Recommendation:** build a single-node MVP (M0 to M2 below) on a minimal image built with an existing toolchain, and dogfood it on a real raidz2 pool before writing any UI. Decide on the base build system and the ZFS distribution question (see Open questions) first: they're the only decisions that are expensive to reverse.
+This page is about why things are the way they are. What exists is in the [guides](/guides/storage) and the [reference](/reference/config); what doesn't is under [Not built yet](#not-built-yet).
 
 ![Nook architecture](../architecture.svg)
 
@@ -28,12 +24,11 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 
 ## Goals
 
-- A host that can be rebuilt from its config file and its disks alone. No hidden state on the boot device that matters.
-- Pools, datasets, snapshots, replication, spares and scrubs as declarative API resources, with safe handling of destructive changes.
-- BYOC: any OCI image can run, with explicit, least-privilege access to datasets and devices.
-- First-party images for the common jobs (SMB, S3, NFS helpers, block targets, replication receiver, UI).
-- Health built in: SMART, scrub results, pool state and capacity exposed as metrics and events without extra installs.
-- GitOps-friendly: config is a file you can keep in git and apply, diff and roll back.
+- A host that can be rebuilt from its config file and its disks alone. Nothing on the boot disk matters.
+- Storage as declarative resources, with safe handling of changes that destroy data.
+- Any OCI image can run, with explicit, least-privilege access to datasets and devices.
+- Health built in: SMART, scrub results, pool state and capacity as metrics and events, with nothing to install.
+- Config as a file you can keep in git, plan and apply.
 
 ## Non-goals
 
@@ -47,111 +42,29 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 
 ### Host image
 
-- Read-only root (squashfs) with kernel, ZFS module and userspace, `crun` and the Nook daemons, built together and versioned as one unit. **The kernel and ZFS module always ship in lockstep**; there is no way to update one alone.
-- Boot device partitions: two system slots (A/B), a small `STATE` partition holding the config and host identity, and an `EPHEMERAL` partition for container images and logs. Losing `EPHEMERAL` costs a re-pull, never data.
-- Data pools never live on the boot device.
+The kernel, ZFS, systemd, `crun` and Nook's daemons are built together and versioned as one signed, read-only image, so the kernel and the ZFS module can't get out of step. [Host image](./image.md) covers it. Data pools never live on the boot disk.
 
-### Host daemons
+### Daemons
 
-| Daemon | Owns |
-| --- | --- |
-| `apid` | gRPC API over mTLS; the only way in. Every call is audit-logged. |
-| `configd` | Validates config, computes a plan, applies changes in order, records generations for rollback. |
-| `storaged` | Disk inventory and claiming, pool import/create, datasets, zvols, snapshots, send/receive, dataset bindings. Talks to ZFS through libzfs/ioctls, not by shelling out. |
-| `healthd` | SMART polling, scrub scheduling and results, pool and capacity state, disk temperatures. Emits events and Prometheus metrics. |
-| `supervisor` | Turns each workload into a systemd service that runs `crun`: fetches and packs images, applies the capability model, mounts bound datasets. See Containers. |
-| `identityd` | Users, groups and UID/GID allocation shared by every workload; optional directory join. |
+| Process | Runs as | Does |
+| --- | --- | --- |
+| `nookd` | `nook`, no capabilities | The gRPC API over mutual TLS, metrics and events. It is the only way in |
+| `nook-helper` | root, few capabilities | Plans and applies configs, drives ZFS, reads disks and SMART, starts scrubs and takes snapshots. It only listens on a Unix socket |
+| `nook-logship` | a user of its own | Sends the journal and events to log servers |
+| `nook-console` | `nook` | Draws the dashboard on the host's screen |
+| `nook-workload` | differs per step | Fetches, packs, mounts, connects and starts one container |
 
-`knfsd` (the kernel NFS server) runs on the host as a deliberate exception: see Shares.
+- **Config change.** `nookctl apply` sends the whole config. The helper compares it with the live state and makes a plan. It runs the plan only with an admin's signature over those steps, and destructive ones only if the plan was approved. See [Safety model](/reference/safety).
+- **Workload start.** The helper writes down what the workload may have: its image's digest, datasets, user IDs, ports and capabilities. systemd runs the steps from that, so a container starts at boot without Nook's daemons.
+- **Health.** nookd looks at pools, disks and workloads every 10 seconds and publishes what changed. It asks the helper what the snapshot policies did too.
 
-### Request paths
+ZFS is driven through `zpool` and `zfs`, not `libzfs`, whose interface isn't stable. Commands have time limits, and arguments are never put together into a shell command.
 
-- **Config change:** `nookctl apply` sends the full config; `configd` diffs it against the live state, produces a plan, and refuses destructive steps unless the plan was approved (see Safety).
-- **Workload start:** `supervisor` asks `storaged` to resolve each binding, then writes the container's OCI config with exactly those mounts, the mapped UID/GID and the granted capabilities, and systemd starts it. Nothing else from the host is visible.
-- **Health:** `healthd` reads SMART and ZFS events, exports metrics on one endpoint and streams events over `apid` for alerting.
-
-## Config model
-
-One document, applied whole. Illustrative, field names not final:
-
-```yaml
-version: v1alpha1
-host:
-  hostname: tank-01
-  network:
-    interfaces:
-      - name: enp1s0            # or mac:
-        addresses: [10.0.10.40/24]
-        gateways: [10.0.10.1]
-        dns: [10.0.10.1]
-identity:
-  groups: [{ name: media, gid: 2000 }]
-  users:  [{ name: media, uid: 2000, groups: [media] }]
-storage:
-  pools:
-    - name: tank
-      mode: import            # import | create; create needs an approved plan
-      guid: "1234567890123456789"
-      layout: raidz2
-      disks:
-        - wwn: "0x5000c500a1b2c3d4"
-        - wwn: "0x5000c500a1b2c3d5"
-      spares:
-        - wwn: "0x5000c500a1b2c3d9"
-      scrub: { schedule: "0 2 1 * *" }
-  datasets:
-    - name: tank/media
-      owner: { uid: 2000, gid: 2000, mode: "0775" }
-      properties: { recordsize: 1M, compression: zstd }
-      quota: 20T
-    - name: tank/apps
-  snapshotPolicies:
-    - name: hourly
-      datasets: [tank/apps]
-      keep: { hourly: 48, daily: 14 }   # also weekly, monthly
-  replication:
-    - name: offsite
-      datasets: [tank/apps]
-      target: { workload: zrepl-push }
-workloads:
-  - name: samba
-    image: ghcr.io/kashalls/nook-samba:latest
-    users: [media]
-    capabilities: [net_bind_service, smb_passwords]
-    bind:
-      - dataset: tank/media
-        path: /shares/media
-        access: rw
-    shares:
-      - { name: media, path: /shares/media }
-    ports: [{ host: 445, container: 445 }]
-  - name: jellyfin
-    image: docker.io/jellyfin/jellyfin:latest
-    user: media
-    bind:
-      - dataset: tank/apps/jellyfin     # created on demand under tank/apps
-        path: /config
-        access: rw
-        snapshotBeforeUpdate: true
-        properties: { recordsize: 16K }
-      - dataset: tank/media
-        path: /media
-        access: ro
-    devices: [gpu.render]
-    ports: [{ host: 8096, container: 8096 }]
-```
+NFS is the one file server on the host: see [Shares](#shares).
 
 ## Containers
 
 **Every service a user talks to is a container, unless the kernel itself provides it.** First-party services get no privileges that an image you bring can't have.
-
-| On the host | Why |
-| --- | --- |
-| `nookd`, `nook-helper` and the console | They manage the host, containers included |
-| NFS (`knfsd`) | It is part of the kernel; see Shares |
-| Loading the iSCSI and NVMe-oF target modules | Only the host can load modules; a container configures the target |
-
-SMB, S3, replication, the web UI, metrics exporters beyond the host's own, and everything you bring are containers.
 
 ### Running them
 
@@ -181,119 +94,74 @@ The runtimes `crun`, `runc` and `youki` have all had bugs where a malicious imag
 - A container with its own network can't reach the host's services, only its DNS resolver.
 - Containers have IPv6 the way they have IPv4: a private address, translated to the host's. One of the LAN's own addresses would need the router to delegate a prefix, which many don't, and would change with it.
 
-## Dataset bindings and the capability model
+## Dataset bindings
 
-A binding is the only way a workload sees host storage. It names:
+A binding is the only way a workload sees host storage. [Workloads](/guides/workloads) has the fields; the rules behind them are:
 
-- **dataset:** existing, or created on demand under a parent the workload is allowed to create in.
-- **access:** `ro` (the default) or `rw`. Read-only is enforced by a read-only bind mount, not trust.
-- **identity:** the workload runs as a named Nook user; there are no raw UIDs in workload specs. A service that acts as whoever logs in to it, such as Samba, names `users` instead: it sees them under their own IDs, may switch to any of them, and gets no right over anyone else's files.
-- **passwords:** set over the API with a signed approval and kept out of the config, which any admin can read back. Only a workload granted `smb_passwords` sees them, as hashes, and only those of its `users`.
-- **shares:** what an SMB server offers is in the config, not in the image, so the plan shows it and names and paths are checked. A share is a folder in a binding and can't be written to unless the binding can.
-- **properties and quota:** a workload may request properties (recordsize, compression) on datasets it owns, never on shared ones.
+- **Access.** Read-only is the default, and enforced by the mount, not by trust.
+- **Identity.** A workload runs as a named Nook user; there are no raw UIDs in its spec. A service that acts as whoever logs in to it, such as Samba, names `users` instead: it sees them under their own IDs, may switch to any of them, and gets no right over anyone else's files.
+- **Passwords** are set over the API with a signed approval and kept out of the config, which any admin can read back. Only a workload granted `smb_passwords` sees them, as hashes, and only those of its `users`.
+- **Shares.** What an SMB server offers is in the config, not in the image, so the plan shows it and names and paths are checked. A share is a folder in a binding and can't be written to unless the binding can.
+- **Snapshot before update** is set per binding, because rolling back a dataset others write to would undo their changes too. The rollback is a plan that names what it destroys, and needs approval like any other.
+- **Removal.** Deleting a workload never deletes its datasets.
 
-Capabilities are an allow-list per workload: `net_bind_service`, `host_network`, named devices (`gpu.render`, `disk.<wwn>` for block targets), `zfs.snapshot` on bound datasets. There is no `privileged: true`. A workload that needs raw block devices, such as an NVMe-oF target exporting zvols, gets **zvol device nodes only**, never whole disks.
-
-GPU drivers and their firmware aren't in the base image. `gpu.render` will need an optional, signed extension per vendor, chosen in the config. Each one is built with the kernel, because the kernel only loads modules signed by its own build's key, and an update installs and rolls back the OS and its extensions together.
-
-What bindings enable:
-
-- **Snapshot before update:** a binding with `snapshotBeforeUpdate` has its dataset snapshotted between the old image and the new one, which is downloaded and packed before the workload stops. It is set per binding because rolling back a dataset others write to would undo their changes too. `nookctl workload rollback jellyfin` then restores both the previous image digest and the snapshot, as a plan that names what it destroys and needs approval like any other.
-- **Per-app backup:** replicating a workload means its owned datasets plus its spec, so it can be restored as a unit on another Nook host.
-- **Teardown:** deleting a workload never deletes its datasets. They become orphaned and are reported until explicitly removed.
+Capabilities are an allow-list. There is no `privileged: true`.
 
 ## Shares
 
 | Protocol | Where | Why |
 | --- | --- | --- |
-| NFS | Host (`knfsd`), exports declared in config | The kernel server can't run in a container cleanly, and userspace NFS-Ganesha trades performance and maturity for isolation. NFS is common enough to justify a host feature. Ganesha remains an optional image. |
-| SMB | Container (Samba), host networking | Runs fine containerized. Needs `identityd` for consistent UIDs; directory join and idmap are the hard part. |
-| S3 | Container (Garage or similar) | Ordinary app on a bound dataset. |
-| iSCSI / NVMe-oF | Container with zvol device capabilities | Kernel target modules (LIO, nvmet) are loaded by the host; the container only configures them. Needs care: configfs is host-global, so only one target workload is allowed. |
+| NFS | Host, exports declared in the config | The kernel's server can't run in a container cleanly, and NFS-Ganesha trades performance and maturity for isolation |
+| SMB | Container (Samba) | Runs fine in one. It needs the host's users, so that files have the same owners as over NFS |
+| S3 | Container, such as Garage | An ordinary app on a bound dataset |
+| iSCSI, NVMe-oF | Not built | See [Not built yet](#not-built-yet) |
 
-### ACLs
+Access is by POSIX owner and mode. NFSv4 ACLs and joining a directory are out of scope for now: this is the area most likely to grow without bound.
 
-ZFS on Linux supports POSIX ACLs; NFSv4-style ACLs on Linux exist in TrueNAS's OpenZFS builds, and their upstream status needs checking. SMB clients expect NT-style semantics. **MVP uses POSIX ACLs plus `identityd` users**, which covers homelab use; NFSv4 ACLs and AD join come later. This is the area most likely to grow without bound, so it needs a fixed scope.
+## Updates and recovery
 
-## Safety
+- A new version is written to the inactive slot and booted on trial. If the host isn't healthy in time, it goes back by itself. [Host image](./image.md#boot-health-gate) has the details.
+- The ZFS in a new version has to support every feature enabled on every pool, or the update is refused.
+- Workload images are updated independently of the host.
+- A fresh install, the config file and the data disks have to bring back the same host. CI tests that.
 
-This is the part that decides whether anyone trusts it with their data.
+## Logs
 
-- **Disks are claimed by WWN or serial, never by `/dev/sdX`.** A disk that isn't in the config is never touched.
-- **Foreign data is never overwritten implicitly.** If a disk to be claimed has any partition table, filesystem or ZFS label, `configd` refuses unless the plan contains an explicit `wipe` entry naming that disk's serial.
-- **Plan, then apply.** `nookctl plan` prints every step. Destructive steps (create, destroy, wipe, detach, adding a vdev, dataset delete, property changes that rewrite data) need `nookctl apply --approve <plan-hash>`, so a stale plan can't be applied to a changed system. Every apply that changes anything carries the admin's signature over the plan's steps, checked by the privileged helper rather than the network daemon.
-- **A disk list never means two things.** A new disk among a vdev's disks replaces one; a vdev to add has its own entry in `extraVdevs`. Adding one is for good, so it must match the pool's other vdevs, and the config must name every disk the pool already has.
-- **Import by GUID, never by name,** so a second pool called `tank` from another box is never imported by accident.
-- **A pool's mountpoints aren't trusted.** One from another system can have datasets for `/var/lib` or `/etc`. Nook mounts only under `/<pool>`, and runs its own step at boot instead of `zfs mount -a`.
-- **No automatic `zpool upgrade`.** Feature flags are only enabled by an explicit API call, after warning that older Nook releases can no longer import the pool.
-- **Config generations.** Every applied config is kept; rolling back config never rolls back data.
+Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or `json_lines`, which suits collectors such as Vector and Fluent Bit. The shipper follows the journal from a position it saves every second, so a reboot or an unreachable endpoint loses nothing.
 
-## Updates
+- The host makes its own key for client certificates and only hands out a signing request, because a key in the config could be read back by any admin.
+- UDP syslog is left out: it drops messages silently and can't be encrypted.
+- The image has no syslog daemon.
 
-- A/B: the new image is written to the inactive slot and booted once on trial. If the API doesn't report healthy, with all configured pools imported, within a timeout, the bootloader returns to the old slot.
-- Before staging, `storaged` checks that the new image's ZFS can read every feature enabled on every pool. If not, the update is refused.
-- Workload images update independently of the host, with optional snapshots before an update.
+## Not built yet
 
-## Recovery
-
-No shell, but no dead ends either:
-
-- **Maintenance mode:** booting with pools not imported. The API stays up, pools can be imported read-only, and `zpool status`-equivalent data is available.
-- **Toolbox:** `nookctl toolbox` starts a first-party image containing the ZFS and disk utilities with full host access, only after an explicit API call, with a time limit, and audit-logged. This replaces the "privileged pod with host binaries mounted in" pattern people use on Talos today.
-- **Rebuild:** fresh install plus config file plus existing disks must reproduce the same system. Tested in CI.
-
-## Observability
-
-- One Prometheus endpoint from the host: pool state, vdev errors, scrub age and result, capacity, ARC stats, SMART attributes and temperature per disk (labelled by WWN, serial and bay if known), workload restarts.
-- An event stream over `apid` (disk faulted, resilver started and finished, scrub errors, spare activated) for alerting without polling. nookd looks at pools, disks and workloads every 10 seconds and publishes what changed, plus configs applied, upgrades and reboots. It asks the helper what the snapshot policies did too: each run that took or deleted any is one event, and a failure is repeated once a day while it lasts. It keeps the last 1,000 in memory, numbered from 1 each time nookd starts, and logs each one, so they also reach the journal.
-- Shipped alert rules for the obvious failures: degraded pool, no hot spare, scrub older than N days, SMART pending sectors, capacity above 80%, snapshot policies that fail, a workload that is down or keeps stopping.
-- Log shipping to syslog servers and SIEMs, set in the config under `host.logging.destinations`. Each destination is an endpoint over TCP, optionally TLS, in one of two formats: `rfc5424` (syslog) or `json_lines`, which suits collectors such as Vector and Fluent Bit. A small shipper in Nook follows the journal from a cursor it saves every second, so a reboot or an unreachable endpoint loses nothing; a crash can resend up to a second of entries. It sends the host's logs, kernel audit records and the event stream. TLS verifies the server against a CA in the config. Client certificates wait for a way to keep their keys out of the config, which any admin can read back. UDP syslog is left out: it drops messages silently and can't be encrypted. The image gets no syslog daemon.
-- `nookctl dashboard`: a live terminal view of one host from any workstation, in the spirit of `talosctl dashboard`. It shows:
-  - version, uptime, health, CPU, memory and load (the `System` RPC);
-  - gateways, DNS and each interface's addresses and traffic;
-  - how many workloads run, and the ones that don't;
-  - pool health and capacity;
-  - scrub and resilver progress;
-  - per-disk state and temperature;
-  - on `l`, how the disks are laid out: each pool's mirrors and other groups with a box per disk, then the disks nothing uses, the ones the host runs from and, where the enclosure reports them, empty bays;
-  - recent events.
-  It needs only a `read` certificate and is built from the same API calls and event stream as everything else. The host's console draws the same dashboard with the same code, with a one-line count of the disks by use instead of the disk and event lists, plus the endpoint and the server certificate's fingerprint.
-
-## Kubernetes integration
-
-Optional, outside the core. Existing ZFS CSI drivers assume either SSH access to the storage host or the TrueNAS API, neither of which Nook has. A small Nook CSI driver calls `apid` with a scoped client certificate to create datasets for NFS PVCs and zvols for NVMe-oF/iSCSI PVCs, and to take snapshots. The scoped certificate can only touch datasets under one parent, such as `tank/k8s`.
-
-## First-party images
-
-`samba`, `nfs-ganesha` (optional), `garage`, `nvmeof-target`, `iscsi-target`, `replication` (push and receive over ZFS send/receive), `ui`, `toolbox`. Each is versioned against the Nook API and published with signatures that `supervisor` can verify.
+| | What it would be |
+| --- | --- |
+| Replication | Pulling snapshots from another Nook. [Proposed](./replication.md) |
+| Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
+| Zvols | Volumes as a resource, for the block targets below. Existing ones stay on their pool, unused |
+| iSCSI and NVMe-oF | A container that configures the kernel's target. The host loads the module and gives it zvols, never whole disks. The kernel has one set of targets for the whole host, so only one such workload could run |
+| GPUs and other devices | Named devices per workload. GPU drivers and firmware would be an optional, signed extension per vendor, built with the kernel, because it only loads modules signed by its own build's key |
+| Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
+| Maintenance mode | Booting without importing pools, to look at a damaged one |
+| Web UI | A container that uses the API like any other client |
+| Kubernetes CSI driver | Datasets for NFS volumes and zvols for block ones, with a certificate that only reaches one parent dataset |
 
 ## Milestones
 
-| | Scope | Done when |
+| | Scope | State |
 | --- | --- | --- |
-| M0 | Image builds and boots; `apid`, `storaged` read-only; import an existing pool by GUID | Existing pool imports read-only and `nookctl pool status` matches `zpool status` |
-| M1 | Datasets, `identityd`, `supervisor`, bindings; NFS on host; Samba image | Media share served over SMB and NFS from a bound dataset; a test image full of hostile symlinks can't touch the host |
-| M2 | `healthd`, scrubs, SMART, metrics, events; snapshot policies; `nookctl dashboard`; alert rules; log shipping | A pulled disk raises an event within a minute and shows in `nookctl dashboard`; scrub results are visible as metrics; the host's logs and events reach a syslog endpoint over TLS |
-| M3 | A/B updates with trial boot and ZFS feature check; config generations | Bad update rolls back by itself; rebuild-from-config test passes |
-| M4 | Pool create/replace/spare with plan approval; drive bays: each disk's bay number, fault lights and `nookctl disks locate`; replication image | Disk replacement end to end through the API on real hardware, with the failed disk's bay lit |
-| M5 | CSI driver, NVMe-oF image, UI | A Kubernetes cluster runs its PVCs from Nook |
-
-## Open questions
-
-Questions 1 to 3 are answered in [Host image](./image.md): StageX with our own kernel, ZFS built from source and baked into the signed `/usr`, systemd as init.
-
-1. **Base build system.** Reuse Talos's open-source build tooling (fast start, familiar model, ties to an upstream whose direction is uncertain), mkosi (systemd-oriented, well suited to image builds), or Buildroot (smallest, most work). Needs a short spike.
-2. **Shipping ZFS.** ZFS is CDDL and Linux is GPL. Distributions disagree on whether shipping a prebuilt module is acceptable. Shipping it as a separately built, separately signed extension image is the conservative route. Needs a deliberate decision, not a default.
-3. **Init system.** Own PID 1 (Talos model, full control, more code) or systemd (more features for free, larger surface).
-4. **ACL scope** beyond POSIX for v1.
-5. **UI.** First-party image only, or part of the core? Leaning image.
-6. **Name.** "Nook" is a placeholder.
+| M0 | The image boots; pools can be imported by GUID | Done |
+| M1 | Datasets, users, workloads, NFS, and SMB from a container | Done |
+| M2 | Scrubs, SMART, metrics, alerts, events, snapshot policies, the dashboard and log shipping | Done |
+| M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
+| M4 | Creating, growing and repairing pools with approval; bay lights; replication | Replication is missing, and the bay lights haven't been tried on real hardware |
+| M5 | CSI driver, NVMe-oF, web UI | Not started |
 
 ## Risks
 
-- **Data-loss bugs** are fatal to trust. Mitigation: read-only first milestone, plan approval, never touching unclaimed disks, a fault-injection test rig (power loss during resilver, disks dropping mid-write) before M4 ships.
-- **Kernel/ZFS lockstep** means every kernel security fix waits on OpenZFS compatibility.
-- **Hardware variety** (HBAs, enclosure LEDs, bay mapping) is unbounded. Support a short, tested list.
-- **Our own image handling** parses untrusted input: registry answers, manifests and layers. It runs unprivileged and is fuzzed. `crun` fixes have to ship quickly, as an OS update.
-- **SMB and identity** can absorb unlimited effort. Keep it scoped.
-- **Solo maintenance.** The project is only viable if the core stays small; most features should be images, not host code.
+- **Data-loss bugs** are fatal to trust. Nook answers with plans and approvals, never touches disks it wasn't given, and in CI loses disks and power in the middle of writes.
+- **The kernel waits for ZFS.** Every new kernel series needs an OpenZFS release that supports it.
+- **Hardware variety** (disk controllers, enclosure lights, bay numbers) is unbounded. Support a short, tested list.
+- **Our own image handling** parses untrusted input: registry answers, manifests and layers. It runs unprivileged and apart from everything else, but isn't fuzzed yet. Fixes to `crun` have to ship quickly, as an OS update.
+- **One maintainer.** The project is only viable if the core stays small; most features should be images, not host code.
