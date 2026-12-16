@@ -156,6 +156,7 @@ pub fn pool(p: &nook_zfs::Pool) -> v1alpha1::Pool {
         free: p.free,
         read_only: p.read_only,
         scan: p.status.scan.clone().unwrap_or_default(),
+        expand: p.status.expand.clone().unwrap_or_default(),
         errors: p.status.errors.clone().unwrap_or_default(),
         vdevs: p.status.vdevs.iter().map(vdev).collect(),
         groups: p

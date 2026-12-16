@@ -993,6 +993,68 @@ fn vdevs_are_only_added_when_the_config_is_right_about_the_pool() {
 }
 
 #[test]
+fn one_more_disk_widens_the_vdev_it_is_listed_with() {
+    for layout in ["mirror", "raidz1"] {
+        let h = Host::new();
+        h.apply_approved(&pool(layout, "A B", &["C D"]));
+        let cfg = imported(&h, &pool(layout, "A B", &["C D E"]));
+        let p = h.plan(&cfg);
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+        assert_eq!(
+            p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [format!(
+                "add /dev/disk/by-id/wwn-0x500000000000000e (sde) to {layout}-1 of pool tank, \
+                 which then has 3 disks; this can't be undone"
+            )]
+        );
+        assert!(matches!(
+            h.apply(&cfg, None),
+            Err(ApplyError::NeedsApproval { .. })
+        ));
+        h.apply_approved(&cfg);
+        let widths: Vec<_> = h.zfs.pools().unwrap()[0]
+            .status
+            .vdevs
+            .iter()
+            .map(|v| v.children.len())
+            .collect();
+        assert_eq!(widths, [2, 3]);
+        let again = h.plan(&cfg);
+        assert!(again.is_noop() && again.warnings.is_empty(), "{again:?}");
+
+        // The other can follow, but no vdev is added until they match again.
+        let uneven = imported(&h, &pool(layout, "A B", &["C D E", "F G H"]));
+        assert!(has(&h.plan(&uneven).blockers, "differ in layout"));
+        h.apply_approved(&imported(&h, &pool(layout, "A B F", &["C D E"])));
+    }
+}
+
+#[test]
+fn a_disk_is_only_attached_where_it_clearly_belongs() {
+    let h = Host::new();
+    h.apply_approved(&pool("mirror", "A B", &["C D"]));
+    for (disks, extra) in [
+        ("A B E F", &["C D"][..]),
+        ("A B E", &["C D F"]),
+        ("A B C D E", &[]),
+        ("A C E", &["B D"]),
+        ("A B E", &[]),
+        ("A B GONE E", &["C D"]),
+    ] {
+        let p = h.plan(&imported(&h, &pool("mirror", disks, extra)));
+        assert!(
+            !p.steps.iter().any(|s| matches!(s, Step::AttachDisk { .. })),
+            "{disks} {extra:?}: {:?}",
+            p.steps
+        );
+    }
+    let cfg = imported(&h, &pool("mirror", "A B E", &["C D"]));
+    h.zfs.set_health("tank", "DEGRADED");
+    let p = h.plan(&cfg);
+    assert!(p.is_noop() && has(&p.blockers, "can't add a disk: it is DEGRADED"));
+}
+
+#[test]
 fn only_a_healthy_writable_pool_gets_a_vdev() {
     let h = Host::new();
     h.apply_approved(&pool("mirror", "A B", &[]));

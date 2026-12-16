@@ -85,6 +85,16 @@ pub enum Step {
         /// How many data vdevs the pool has afterwards.
         vdevs: usize,
     },
+    /// Make a mirror or raidz vdev one disk wider.
+    #[serde(rename_all = "camelCase")]
+    AttachDisk {
+        pool: String,
+        vdev: String,
+        device: PathBuf,
+        disk: String,
+        /// How many disks the vdev has afterwards.
+        width: usize,
+    },
     #[serde(rename_all = "camelCase")]
     ReplaceDisk {
         pool: String,
@@ -194,7 +204,7 @@ impl Step {
     }
 
     /// Steps that write to disks which may hold data, taking over a pool, which
-    /// another system may be writing to, adding a vdev, which can't be undone,
+    /// another system may be writing to, adding a vdev or a disk, which can't be undone,
     /// going back to older data, and keeping fewer snapshots, which destroys the
     /// oldest. Property changes are never destructive because properties that can
     /// discard data are not accepted.
@@ -205,6 +215,7 @@ impl Step {
             | Step::TakeOverPool { .. }
             | Step::AddSpare { .. }
             | Step::AddVdev { .. }
+            | Step::AttachDisk { .. }
             | Step::ReplaceDisk { .. }
             | Step::RollBackWorkload { .. } => true,
             Step::SetSnapshotRetention { from, to } => to.iter().any(|(ds, new)| {
@@ -299,6 +310,17 @@ impl fmt::Display for Step {
                 }
                 write!(f, "; this can't be undone")
             }
+            Step::AttachDisk {
+                pool,
+                vdev,
+                device,
+                disk,
+                width,
+            } => write!(
+                f,
+                "add {} ({disk}) to {vdev} of pool {pool}, which then has {width} disks; this can't be undone",
+                device.display()
+            ),
             Step::ReplaceDisk {
                 pool,
                 old,

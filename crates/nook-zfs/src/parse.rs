@@ -12,6 +12,7 @@ fn err(detail: impl Into<String>) -> String {
 pub fn parse_status(out: &str) -> Result<PoolStatus, String> {
     let mut state = None;
     let mut scan = None;
+    let mut expand = None;
     let mut errors = None;
     let mut lines = out.lines().peekable();
     let mut table = Vec::new();
@@ -20,8 +21,11 @@ pub fn parse_status(out: &str) -> Result<PoolStatus, String> {
         let t = line.trim_start();
         if let Some(v) = t.strip_prefix("state:") {
             state = Some(v.trim().to_string());
-        } else if let Some(v) = t.strip_prefix("scan:") {
-            // The scan line can wrap onto indented continuation lines.
+        } else if let Some((slot, v)) = [("scan:", &mut scan), ("expand:", &mut expand)]
+            .into_iter()
+            .find_map(|(k, slot)| t.strip_prefix(k).map(|v| (slot, v)))
+        {
+            // These can wrap onto indented continuation lines.
             let mut s = v.trim().to_string();
             while let Some(next) = lines.peek() {
                 if next.starts_with('\t') || next.starts_with("        ") {
@@ -32,7 +36,7 @@ pub fn parse_status(out: &str) -> Result<PoolStatus, String> {
                     break;
                 }
             }
-            scan = Some(s);
+            *slot = Some(s);
         } else if let Some(v) = t.strip_prefix("errors:") {
             errors = Some(v.trim().to_string());
         } else if t.starts_with("NAME") && t.contains("STATE") {
@@ -81,6 +85,7 @@ pub fn parse_status(out: &str) -> Result<PoolStatus, String> {
     Ok(PoolStatus {
         state,
         scan,
+        expand,
         errors,
         vdevs,
         groups,
@@ -461,5 +466,25 @@ action: The pool cannot be imported.
             "\"end_time\":\"Sat Dec 12 11:02:03 2026\"",
         );
         assert!(super::parse_scan(&strings, "tank").is_err());
+    }
+
+    #[test]
+    fn a_raidz_expansion_is_read_apart_from_the_scan() {
+        let with = |expand: &str| {
+            format!(
+                "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 00:00:01 with 0 errors on Sat Dec 12 10:00:00 2026\n\
+                 expand: {expand}\nconfig:\n\n\tNAME STATE READ WRITE CKSUM\n\ttank ONLINE 0 0 0\n\t  /d/a ONLINE 0 0 0\n\n\
+                 errors: No known data errors\n"
+            )
+        };
+        let now = with(
+            "expansion of raidz1-0 in progress since Sat Dec 12 10:00:00 2026\n\t1.2G / 3G copied at 100M/s, 40.00% done, 00:00:18 to go",
+        );
+        let now = parse_status(&now).unwrap();
+        assert!(now.expanding() && !now.resilvering());
+        assert!(now.expand.unwrap().ends_with("00:00:18 to go"));
+        assert!(now.scan.unwrap().ends_with("2026"));
+        let done = "expanded raidz1-0 copied 1.34G in 00:00:05, on Sat Dec 12 10:00:00 2026";
+        assert!(!parse_status(&with(done)).unwrap().expanding());
     }
 }

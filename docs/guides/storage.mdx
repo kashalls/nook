@@ -112,7 +112,7 @@ What the old system wrote in its last seconds, without syncing it, can be missin
 
 ## Add disks to a pool
 
-A pool grows by a whole vdev: another mirror, or another raidz with as many disks as the ones it has. A `stripe` grows by single disks.
+A pool grows by a whole vdev: another mirror, or another raidz with as many disks as the ones it has. A `stripe` grows by single disks. To make a vdev itself bigger, [add one disk to it](#add-one-disk-to-a-vdev).
 
 <Warning>
 This can't be undone. The disks stay in the pool for as long as it exists, and losing any one vdev loses the pool.
@@ -163,7 +163,18 @@ An exported pool is imported first. Apply again to add the vdev.
 
 ZFS itself refuses a vdev whose disks differ in size by more than 16 MiB, and Nook never forces it.
 
-Adding a single disk to an existing raidz vdev (RAIDZ expansion) or to a mirror isn't supported.
+## Add one disk to a vdev
+
+A raidz vdev can also get one disk more, for more space, and a mirror, for another copy. Add the disk to the list it belongs to, `disks` or the vdev's entry in `extraVdevs`, then plan and approve. The list has to name all the disks the vdev has, and one new one.
+
+The pool stays in use. A raidz vdev spreads its data over the disks in the background, which can take days and goes on after a reboot; `nookctl pools` shows how far it is. Add the next disk once it's done.
+
+- **It can't be undone.** A raidz vdev can't get narrower again.
+- **Parity stays the same.** A `raidz1` still survives the loss of one disk, however many it has.
+- **Less space than you'd expect at first.** What was written before keeps its old ratio of data to parity until it's written again.
+- **A pool from an older system** may lack the ZFS feature `raidz_expansion`. ZFS then refuses the disk and changes nothing. Nook doesn't upgrade pools.
+- **Several vdevs.** While they differ in width, no vdev can be added to the pool. A config with `mode: create` wants them equal, so use `mode: import` while you widen them one by one.
+
 
 ## Replace a disk
 

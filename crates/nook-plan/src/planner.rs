@@ -373,6 +373,7 @@ impl<'a> Planner<'a> {
     /// up in order. Anything else is ambiguous and only warned about.
     ///
     /// Extra vdevs the pool has none of are added. Their disks never replace others.
+    /// One disk more than a mirror or raidz has widens it.
     fn members(&mut self, pool: &PoolCfg, live: &Pool, obs: &Observed) {
         let named: BTreeSet<&str> = obs
             .disks
@@ -450,6 +451,25 @@ impl<'a> Planner<'a> {
         if new.is_empty() {
             return;
         }
+        if let [(r, _)] = new[..]
+            && old.is_empty()
+            && !missing
+            && let Some((vdev, width)) = widened(pool, live, r, obs)
+        {
+            if let Err(why) = fit(pool, live) {
+                self.blockers
+                    .push(format!("pool {}: can't add a disk: {why}", pool.name));
+            } else if let Some((device, disk)) = self.claim(&pool.name, r, obs) {
+                self.vdevs.push(Step::AttachDisk {
+                    pool: pool.name.clone(),
+                    vdev,
+                    device,
+                    disk,
+                    width,
+                });
+            }
+            return;
+        }
         if missing || old.len() != new.len() {
             for (r, name) in new {
                 self.warnings.push(format!(
@@ -465,7 +485,8 @@ impl<'a> Planner<'a> {
                 ));
             } else if !missing {
                 self.warnings.push(format!(
-                    "pool {}: to add a vdev, list its disks in extraVdevs, not among those of another",
+                    "pool {}: to add a vdev, list its disks in extraVdevs, not among those of another; \
+                     to widen a mirror or raidz, add one disk at a time",
                     pool.name
                 ));
             }
@@ -762,9 +783,31 @@ impl Planner<'_> {
     }
 }
 
-/// The type and width that all of a pool's data vdevs share, if it is fit to
-/// get another. ZFS skips its own check of this when a pool's vdevs differ.
-fn shape(pool: &PoolCfg, live: &Pool) -> Result<(Option<String>, usize), String> {
+/// The mirror or raidz vdev that `new` widens, and its width with it: the one
+/// that has all the other disks in `new`'s list in the config, and only those.
+fn widened(pool: &PoolCfg, live: &Pool, new: &DiskRef, obs: &Observed) -> Option<(String, usize)> {
+    let list = std::iter::once(&pool.disks)
+        .chain(pool.extra_vdevs.iter().map(|v| &v.disks))
+        .find(|l| l.contains(new))?;
+    let devices: BTreeSet<&str> = obs
+        .disks
+        .iter()
+        .filter(|d| list.iter().any(|r| r != new && matches(&d.disk, r)))
+        .flat_map(|d| &d.member_devices)
+        .map(String::as_str)
+        .collect();
+    let vdev = live.status.vdevs.iter().find(|v| {
+        v.children.len() + 1 == list.len()
+            && v.leaves().iter().all(|l| devices.contains(&l.name[..]))
+    })?;
+    let (kind, _) = vdev.name.rsplit_once('-')?;
+    (matches!(kind, "mirror" | "raidz1" | "raidz2" | "raidz3")
+        && pool.layout.is_none_or(|l| l.vdev_keyword() == Some(kind)))
+    .then(|| (vdev.name.clone(), list.len()))
+}
+
+/// Whether a pool can get more disks now, or why not.
+fn fit(pool: &PoolCfg, live: &Pool) -> Result<(), String> {
     if pool.read_only || live.read_only {
         return Err("it is read-only".into());
     }
@@ -774,6 +817,16 @@ fn shape(pool: &PoolCfg, live: &Pool) -> Result<(Option<String>, usize), String>
     if live.status.resilvering() {
         return Err("it is resilvering".into());
     }
+    if live.status.expanding() {
+        return Err("a raidz vdev of it is still being expanded".into());
+    }
+    Ok(())
+}
+
+/// The type and width that all of a pool's data vdevs share, if it is fit to
+/// get another. ZFS skips its own check of this when a pool's vdevs differ.
+fn shape(pool: &PoolCfg, live: &Pool) -> Result<(Option<String>, usize), String> {
+    fit(pool, live)?;
     let mut shapes = live.status.vdevs.iter().map(|v| match v.children.len() {
         0 => (None, 1),
         n => (v.name.rsplit_once('-').map(|(kind, _)| kind), n),

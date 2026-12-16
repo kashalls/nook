@@ -16,8 +16,8 @@ struct FakePool {
     read_only: bool,
     health: String,
     vdev_type: Option<String>,
-    /// Disks in each vdev of `vdev_type`.
-    width: usize,
+    /// How many disks each vdev of `vdev_type` has.
+    widths: Vec<usize>,
     /// All vdevs' devices, vdev by vdev.
     devices: Vec<PathBuf>,
     spares: Vec<PathBuf>,
@@ -86,7 +86,7 @@ impl FakeZfs {
             read_only: false,
             health: "ONLINE".into(),
             vdev_type: None,
-            width: 1,
+            widths: Vec::new(),
             devices,
             spares: Vec::new(),
             features: Vec::new(),
@@ -203,17 +203,18 @@ impl Zfs for FakeZfs {
             .iter()
             .filter(|p| p.imported)
             .map(|p| {
-                let leaves: Vec<Vdev> = p
+                let mut leaves: Vec<Vdev> = p
                     .devices
                     .iter()
                     .map(|d| leaf(d, st.device_states.get(d).map_or("ONLINE", |s| s)))
                     .collect();
                 let vdevs = match &p.vdev_type {
-                    Some(t) => leaves
-                        .chunks(p.width)
+                    Some(t) => p
+                        .widths
+                        .iter()
                         .enumerate()
-                        .map(|(i, children)| Vdev {
-                            children: children.to_vec(),
+                        .map(|(i, width)| Vdev {
+                            children: leaves.drain(..width).collect(),
                             ..leaf(Path::new(&format!("{t}-{i}")), &p.health)
                         })
                         .collect(),
@@ -241,6 +242,7 @@ impl Zfs for FakeZfs {
                             .as_ref()
                             .filter(|s| s.state == "SCANNING")
                             .map(|s| format!("{} in progress", s.function.to_lowercase())),
+                        expand: None,
                         errors: Some("No known data errors".into()),
                         vdevs,
                         groups,
@@ -315,7 +317,7 @@ impl Zfs for FakeZfs {
             read_only: false,
             health: "ONLINE".into(),
             vdev_type: req.vdev_type.clone(),
-            width: req.devices.len(),
+            widths: vec![req.devices.len()],
             devices: req.devices.clone(),
             spares: req.spares.clone(),
             features: vec!["async_destroy".into(), "lz4_compress".into()],
@@ -339,7 +341,27 @@ impl Zfs for FakeZfs {
             &mut st,
             format!("add_vdev {pool} {vdev_type:?} {}", devices.len()),
         )?;
-        imported(&mut st, pool)?.devices.extend_from_slice(devices);
+        let p = imported(&mut st, pool)?;
+        p.devices.extend_from_slice(devices);
+        p.widths.push(devices.len());
+        Ok(())
+    }
+
+    fn attach(&self, pool: &str, vdev: &str, device: &Path) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        self.record(
+            &mut st,
+            format!("attach {pool} {vdev} {}", device.display()),
+        )?;
+        let p = imported(&mut st, pool)?;
+        let i = vdev
+            .rsplit_once('-')
+            .and_then(|(_, i)| i.parse::<usize>().ok())
+            .filter(|i| *i < p.widths.len())
+            .ok_or_else(|| Error::NotFound(format!("{vdev} is not in pool {pool}")))?;
+        let end = p.widths[..=i].iter().sum();
+        p.devices.insert(end, device.to_path_buf());
+        p.widths[i] += 1;
         Ok(())
     }
 

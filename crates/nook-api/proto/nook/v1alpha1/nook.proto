@@ -350,6 +350,8 @@ message Pool {
   string errors = 9;
   repeated Vdev vdevs = 10;
   repeated VdevGroup groups = 11;
+  // The latest expansion of a raidz vdev by a disk.
+  string expand = 12;
 }
 
 message Importable {
