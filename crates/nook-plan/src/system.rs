@@ -7,10 +7,12 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nook_config::{
-    Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS, Network,
-    NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Replication, Squash,
+    Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS,
+    NVME_PROVISIONED, Network, NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Provisioner,
+    Replication, Squash,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -19,6 +21,13 @@ use nook_config::{
 const PASSWORDS: &str = "etc/nook/passwords.json";
 const PREFIX: &str = "10-nook-";
 const SUFFIX: &str = ".network";
+
+/// The longest wait for a flush of the NFS server's caches to count.
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
+
+fn unix_now() -> u64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |d| d.as_secs())
+}
 
 pub trait System: Send + Sync {
     /// The hostname set in /etc/hostname, or the kernel's when there is none.
@@ -35,6 +44,16 @@ pub trait System: Send + Sync {
     /// Who may fetch from this host, and what it fetches; empty when unset.
     fn replication(&self) -> io::Result<Replication>;
     fn set_replication(&self, to: &Replication) -> io::Result<()>;
+    /// Who may make volumes of their own; empty when unset.
+    fn provisioners(&self) -> io::Result<Vec<Provisioner>>;
+    /// Replace them. What no longer has a provisioner, or is used by a machine
+    /// that it may not be used by anymore, isn't offered any longer.
+    fn set_provisioners(&self, to: &[Provisioner]) -> io::Result<()>;
+    /// The volumes that they let a machine use.
+    fn nvme_published(&self) -> io::Result<Vec<NvmeDevice>>;
+    fn set_nvme_published(&self, to: &[NvmeDevice]) -> io::Result<()>;
+    /// Have the kernel's NFS server let go of the mounts that it has cached.
+    fn refresh_nfs(&self) -> io::Result<()>;
     /// Where the journal is sent; empty when unset.
     fn log_destinations(&self) -> io::Result<Vec<LogDestination>>;
     /// Replace the destinations and restart the shipper to use them.
@@ -107,6 +126,9 @@ pub fn exports_file(exports: &[(String, &NfsExport)]) -> String {
             if c.insecure {
                 opts.push("insecure");
             }
+            if x.children {
+                opts.push("crossmnt");
+            }
             opts.extend(["mp", "sec=sys"]);
             s += &format!(" {}({})", c.hosts, opts.join(","));
         }
@@ -141,10 +163,24 @@ fn read_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> io::Resul
     }
 }
 
-/// Drop the keys of hosts that nothing in `devices` is for.
-fn used_keys(mut keys: NvmeKeys, devices: &[NvmeDevice]) -> NvmeKeys {
-    keys.retain(|h, _| devices.iter().any(|d| d.target.hosts.contains(h)));
+/// Drop the keys of hosts that neither a share nor a provisioner is for.
+fn used_keys(mut keys: NvmeKeys, devices: &[NvmeDevice], all: &[Provisioner]) -> NvmeKeys {
+    keys.retain(|h, _| {
+        devices.iter().any(|d| d.target.hosts.contains(h))
+            || all.iter().any(|p| p.hosts.contains(h))
+    });
     keys
+}
+
+/// Those of `published` that the provisioners in `all` can still let be used.
+fn still_published(mut published: Vec<NvmeDevice>, all: &[Provisioner]) -> Vec<NvmeDevice> {
+    published.retain(|d| {
+        all.iter().any(|p| {
+            (d.target.volume.strip_prefix(&p.parent)).is_some_and(|r| r.starts_with('/'))
+                && d.target.hosts.iter().all(|h| p.hosts.contains(h))
+        })
+    });
+    published
 }
 
 /// Stop the units a workload needs, and the workload with them.
@@ -154,6 +190,7 @@ fn stop_steps(name: &str) -> io::Result<()> {
     systemctl(&["stop", &units[0], &units[1], &units[2], &units[3]])
 }
 
+const PROVISIONERS: &str = "etc/nook/provisioners.json";
 const NVME_UNIT: &str = "nook-nvme.service";
 /// What `nook-nvmet` links there is offered on the network.
 const NVME_OFFERED: &str = "sys/kernel/config/nvmet/ports/1/subsystems";
@@ -267,6 +304,30 @@ impl LocalSystem {
 
     fn nfs_file(&self) -> PathBuf {
         self.root.join("etc/nook/nfs.json")
+    }
+
+    fn write_json<T: serde::Serialize + ?Sized>(&self, file: &str, to: &T) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_atomic(&self.root.join(file), &format!("{json}\n"))
+    }
+
+    fn keep_used_keys(&self, devices: &[NvmeDevice], all: &[Provisioner]) -> io::Result<()> {
+        let keys = self.nvme_keys()?;
+        let used = used_keys(keys.clone(), devices, all);
+        if used == keys {
+            return Ok(());
+        }
+        self.set_nvme_keys(&used)
+    }
+
+    /// Run the NVMe target for as long as there is something to offer.
+    fn run_nvme(&self) -> io::Result<()> {
+        if self.nvme_devices()?.is_empty() && self.nvme_published()?.is_empty() {
+            systemctl(&["disable", "--now", NVME_UNIT])
+        } else {
+            systemctl(&["enable", NVME_UNIT])?;
+            systemctl(&["reload-or-restart", NVME_UNIT])
+        }
     }
 
     fn workload_dir(&self) -> PathBuf {
@@ -524,26 +585,60 @@ impl System for LocalSystem {
 
     fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()> {
         fs::create_dir_all(self.root.join("etc/nook"))?;
-        let keys = self.nvme_keys()?;
-        let used = used_keys(keys.clone(), to);
-        if used != keys {
-            self.set_nvme_keys(&used)?;
-        }
-        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
-        write_atomic(&self.root.join(NVME_DEVICES), &format!("{json}\n"))?;
-        if to.is_empty() {
-            systemctl(&["disable", "--now", NVME_UNIT])
-        } else {
-            systemctl(&["enable", NVME_UNIT])?;
-            systemctl(&["reload-or-restart", NVME_UNIT])
-        }
+        self.keep_used_keys(to, &self.provisioners()?)?;
+        self.write_json(NVME_DEVICES, to)?;
+        self.run_nvme()
     }
 
     fn refresh_nvme(&self) -> io::Result<()> {
-        if self.nvme_devices()?.is_empty() {
+        if self.nvme_devices()?.is_empty() && self.nvme_published()?.is_empty() {
             return Ok(());
         }
         systemctl(&["reload-or-restart", NVME_UNIT])
+    }
+
+    fn provisioners(&self) -> io::Result<Vec<Provisioner>> {
+        read_json(&self.root.join(PROVISIONERS))
+    }
+
+    fn set_provisioners(&self, to: &[Provisioner]) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/nook"))?;
+        self.write_json(PROVISIONERS, to)?;
+        let old = self.nvme_published()?;
+        let published = still_published(old.clone(), to);
+        if published != old {
+            self.set_nvme_published(&published)?;
+        }
+        self.keep_used_keys(&self.nvme_devices()?, to)
+    }
+
+    fn nvme_published(&self) -> io::Result<Vec<NvmeDevice>> {
+        read_json(&self.root.join(NVME_PROVISIONED))
+    }
+
+    fn set_nvme_published(&self, to: &[NvmeDevice]) -> io::Result<()> {
+        self.write_json(NVME_PROVISIONED, to)?;
+        self.run_nvme()
+    }
+
+    fn refresh_nfs(&self) -> io::Result<()> {
+        for cache in ["nfsd.export", "nfsd.fh"] {
+            let file = self.root.join("proc/net/rpc").join(cache).join("flush");
+            let flushed = match fs::read_to_string(&file) {
+                Ok(s) => s.trim().parse().unwrap_or(0),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            // The kernel dates every flush after the last one, and cleans
+            // nothing while that is in the future. Each change to ZFS flushes
+            // too, so it often is.
+            let start = Instant::now();
+            while unix_now() <= flushed && start.elapsed() < FLUSH_WAIT {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            fs::write(&file, format!("{}\n", unix_now()))?;
+        }
+        Ok(())
     }
 
     fn nvme_offered(&self) -> io::Result<BTreeSet<String>> {
@@ -735,6 +830,8 @@ struct FakeState {
     nfs: Vec<NfsExport>,
     nvme: Vec<NvmeDevice>,
     nvme_keys: NvmeKeys,
+    provisioners: Vec<Provisioner>,
+    published: Vec<NvmeDevice>,
     /// How often the target had to look again.
     nvme_refreshed: usize,
     workloads: Vec<Deployment>,
@@ -857,8 +954,33 @@ impl System for FakeSystem {
 
     fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()> {
         let mut st = self.lock();
-        st.nvme_keys = used_keys(std::mem::take(&mut st.nvme_keys), to);
+        st.nvme_keys = used_keys(std::mem::take(&mut st.nvme_keys), to, &st.provisioners);
         st.nvme = to.to_vec();
+        Ok(())
+    }
+
+    fn provisioners(&self) -> io::Result<Vec<Provisioner>> {
+        Ok(self.lock().provisioners.clone())
+    }
+
+    fn set_provisioners(&self, to: &[Provisioner]) -> io::Result<()> {
+        let mut st = self.lock();
+        st.published = still_published(std::mem::take(&mut st.published), to);
+        st.nvme_keys = used_keys(std::mem::take(&mut st.nvme_keys), &st.nvme, to);
+        st.provisioners = to.to_vec();
+        Ok(())
+    }
+
+    fn nvme_published(&self) -> io::Result<Vec<NvmeDevice>> {
+        Ok(self.lock().published.clone())
+    }
+
+    fn set_nvme_published(&self, to: &[NvmeDevice]) -> io::Result<()> {
+        self.lock().published = to.to_vec();
+        Ok(())
+    }
+
+    fn refresh_nfs(&self) -> io::Result<()> {
         Ok(())
     }
 
@@ -870,9 +992,7 @@ impl System for FakeSystem {
     /// As the real target does: what has a host with a key.
     fn nvme_offered(&self) -> io::Result<BTreeSet<String>> {
         let st = self.lock();
-        Ok(st
-            .nvme
-            .iter()
+        Ok((st.nvme.iter().chain(&st.published))
             .filter(|d| (d.target.hosts.iter()).any(|h| st.nvme_keys.contains_key(h)))
             .map(|d| d.target.nqn.clone())
             .collect())
@@ -966,6 +1086,28 @@ impl System for FakeSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flush_of_the_nfs_caches_waits_until_it_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = LocalSystem::new(dir.path());
+        // Without an NFS server there is nothing to flush.
+        sys.refresh_nfs().unwrap();
+        let caches = ["nfsd.export", "nfsd.fh"].map(|c| {
+            let cache = dir.path().join("proc/net/rpc").join(c);
+            fs::create_dir_all(&cache).unwrap();
+            cache.join("flush")
+        });
+        let ahead = unix_now() + 1;
+        for c in &caches {
+            fs::write(c, format!("{ahead}\n")).unwrap();
+        }
+        sys.refresh_nfs().unwrap();
+        for c in &caches {
+            let flushed: u64 = fs::read_to_string(c).unwrap().trim().parse().unwrap();
+            assert!(flushed > ahead, "{flushed} isn't after {ahead}");
+        }
+    }
 
     #[test]
     fn renders_networkd_files() {

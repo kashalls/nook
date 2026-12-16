@@ -73,6 +73,8 @@ pub struct NvmeKey {
 
 /// Where `nook-helper` leaves them for `nook-nvmet`, below `/`.
 pub const NVME_DEVICES: &str = "etc/nook/nvme.json";
+/// Those that provisioners let a machine use.
+pub const NVME_PROVISIONED: &str = "etc/nook/nvme-provisioned.json";
 pub const NVME_KEYS: &str = "etc/nook/nvme-keys.json";
 
 /// The key with these bytes as NVMe writes it: they and their CRC-32, in base64.
@@ -106,6 +108,11 @@ pub fn valid_host_nqn(name: &str) -> bool {
         && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
+/// The qualified name of `volume` on the host named `host`.
+pub fn nvme_name(host: &str, volume: &str) -> String {
+    format!("{PREFIX}:{host}:{}", volume.replace('/', ":"))
+}
+
 impl Config {
     /// What `shares.nvme` offers, by the names that this host gives it.
     pub fn nvme_targets(&self) -> Vec<NvmeTarget> {
@@ -114,7 +121,7 @@ impl Config {
             .nvme
             .iter()
             .map(|s| NvmeTarget {
-                nqn: format!("{PREFIX}:{host}:{}", s.volume.replace('/', ":")),
+                nqn: nvme_name(host, &s.volume),
                 volume: s.volume.clone(),
                 hosts: s.hosts.clone(),
             })
@@ -122,7 +129,33 @@ impl Config {
     }
 }
 
+/// Check the machines in `path`.
+fn validate_hosts(path: &str, hosts: &[String], e: &mut Errs) {
+    let mut seen = BTreeSet::new();
+    for h in hosts {
+        if !valid_host_nqn(h) {
+            e.push(
+                path,
+                format!("{h:?} is not the NQN of a machine, as in its /etc/nvme/hostnqn"),
+            );
+        } else if !seen.insert(h) {
+            e.push(path, format!("duplicate host {h:?}"));
+        }
+    }
+}
+
 pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
+    let provisioners = cfg.storage.provisioning.iter().enumerate();
+    for (i, p) in provisioners.filter(|(_, p)| !p.hosts.is_empty()) {
+        let path = format!("storage.provisioning[{i}].hosts");
+        if cfg.host.hostname.is_none() {
+            e.push(
+                &path,
+                "needs host.hostname, which is part of volumes' names",
+            );
+        }
+        validate_hosts(&path, &p.hosts, e);
+    }
     if !cfg.shares.nvme.is_empty() && cfg.host.hostname.is_none() {
         e.push(
             "shares.nvme",
@@ -158,17 +191,7 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
         if share.hosts.is_empty() {
             e.push(format!("{p}.hosts"), "no hosts");
         }
-        let mut hosts = BTreeSet::new();
-        for h in &share.hosts {
-            if !valid_host_nqn(h) {
-                e.push(
-                    format!("{p}.hosts"),
-                    format!("{h:?} is not the NQN of a machine, as in its /etc/nvme/hostnqn"),
-                );
-            } else if !hosts.insert(h) {
-                e.push(format!("{p}.hosts"), format!("duplicate host {h:?}"));
-            }
-        }
+        validate_hosts(&format!("{p}.hosts"), &share.hosts, e);
     }
 }
 

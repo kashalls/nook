@@ -270,6 +270,9 @@ pub trait Zfs: Send + Sync {
         props: &BTreeMap<String, String>,
     ) -> Result<()>;
     fn set_property(&self, dataset: &str, key: &str, value: &str) -> Result<()>;
+    /// Destroy a dataset or volume for good, if it has no snapshots and nothing
+    /// is below it.
+    fn destroy(&self, name: &str) -> Result<()>;
     fn scrub(&self, pool: &str) -> Result<()>;
     /// The pool's latest scrub or resilver; `None` if it has never had one.
     fn scan(&self, pool: &str) -> Result<Option<Scan>>;
@@ -322,6 +325,16 @@ fn one_token(token: &str) -> Result<&str> {
         && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     ok.then_some(token)
         .ok_or_else(|| invalid("not a token to resume with".into()))
+}
+
+/// `name` if it names exactly one dataset or volume below a pool.
+fn one_dataset(name: &str) -> Result<&str> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/_.:-".contains(&b);
+    if name.contains('/') && name.bytes().all(plain) && !name.starts_with('-') {
+        Ok(name)
+    } else {
+        Err(invalid(format!("{name:?} is not a dataset to destroy")))
+    }
 }
 
 /// `name` if it names exactly one bookmark.

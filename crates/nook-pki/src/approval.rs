@@ -53,6 +53,8 @@ pub enum Refused {
     Certificate(String),
     #[error("approvals need an admin certificate")]
     NotAdmin,
+    #[error("changes to provisioned volumes need a provision certificate")]
+    NotProvision,
     #[error("the approval's signature does not match its certificate")]
     Signature,
     #[error("the approval is for host {approved}, not {this}")]
@@ -105,6 +107,68 @@ pub fn nvme_key_digest(host: &str, key: &str, boot_id: &str) -> String {
     action_digest(&format!(
         "set nvme key of {host} to {key}\nboot {boot_id}\n"
     ))
+}
+
+/// What a provisioner asks for a volume of its own, named without its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Change {
+    /// A dataset that holds at most `size` bytes of files.
+    CreateFiles {
+        name: String,
+        size: u64,
+    },
+    /// A block device of `size` bytes.
+    CreateBlock {
+        name: String,
+        size: u64,
+        sparse: bool,
+    },
+    Grow {
+        name: String,
+        size: u64,
+    },
+    /// Let the machine `host` use a block device over NVMe.
+    Publish {
+        name: String,
+        host: String,
+    },
+    Unpublish {
+        name: String,
+        host: String,
+    },
+    Destroy {
+        name: String,
+    },
+}
+
+impl Change {
+    pub fn name(&self) -> &str {
+        match self {
+            Change::CreateFiles { name, .. }
+            | Change::CreateBlock { name, .. }
+            | Change::Grow { name, .. }
+            | Change::Publish { name, .. }
+            | Change::Unpublish { name, .. }
+            | Change::Destroy { name } => name,
+        }
+    }
+}
+
+/// What a provisioner signs to have `change` made during the boot `boot_id`.
+pub fn change_digest(change: &Change, boot_id: &str) -> String {
+    let what = match change {
+        Change::CreateFiles { name, size } => format!("create {name:?} of {size} for files"),
+        Change::CreateBlock { name, size, sparse } => {
+            let how = if *sparse { "sparse" } else { "reserved" };
+            format!("create {name:?} of {size} as a {how} block device")
+        }
+        Change::Grow { name, size } => format!("grow {name:?} to {size}"),
+        Change::Publish { name, host } => format!("publish {name:?} to {host:?}"),
+        Change::Unpublish { name, host } => format!("unpublish {name:?} from {host:?}"),
+        Change::Destroy { name } => format!("destroy {name:?}"),
+    };
+    action_digest(&format!("provisioned volume: {what}\nboot {boot_id}\n"))
 }
 
 fn action_digest(action: &str) -> String {
@@ -181,6 +245,30 @@ impl Verifier {
 
     /// Accept `a` as approval of the plan with `digest`, now. Returns the signer's name.
     pub fn verify(&self, a: &Approval, digest: &str, now: SystemTime) -> Result<String, Refused> {
+        self.verify_role(a, Role::Admin, Refused::NotAdmin, digest, now)?;
+        Ok(common_name(&a.cert).unwrap_or_default())
+    }
+
+    /// Accept `a` as a provisioner's own signature over the change with
+    /// `digest`, now. Returns the provisioner's name.
+    pub fn verify_provisioner(
+        &self,
+        a: &Approval,
+        digest: &str,
+        now: SystemTime,
+    ) -> Result<String, Refused> {
+        self.verify_role(a, Role::Provision, Refused::NotProvision, digest, now)?;
+        crate::name_of(&a.cert).ok_or(Refused::NotProvision)
+    }
+
+    fn verify_role(
+        &self,
+        a: &Approval,
+        role: Role,
+        refused: Refused,
+        digest: &str,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
         let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let ca = CertificateDer::from(self.ca.as_slice());
         let anchor = webpki::anchor_from_trusted_cert(&ca)
@@ -198,8 +286,8 @@ impl Verifier {
             None,
         )
         .map_err(|e| Refused::Certificate(e.to_string()))?;
-        if crate::role_of(&a.cert) != Some(Role::Admin) {
-            return Err(Refused::NotAdmin);
+        if crate::role_of(&a.cert) != Some(role) {
+            return Err(refused);
         }
         ee.verify_signature(
             webpki::aws_lc_rs::ML_DSA_65,
@@ -225,7 +313,7 @@ impl Verifier {
         if a.digest != digest {
             return Err(Refused::Stale);
         }
-        Ok(common_name(&a.cert).unwrap_or_default())
+        Ok(())
     }
 }
 
@@ -307,6 +395,59 @@ mod tests {
             v.verify(&elsewhere, DIGEST, now),
             Err(Refused::WrongHost { .. })
         ));
+    }
+
+    #[test]
+    fn a_provisioner_signs_its_changes_and_nothing_else() {
+        let b = generate(&["nas.lan".into()], "alice", 30, 30).unwrap();
+        let v = Verifier::new(b.ca.cert.as_bytes(), "nas").unwrap();
+        let now = SystemTime::now();
+        let soon = deadline(LIFETIME);
+        let k8s = issue_client(&b.ca.key, "k8s", Role::Provision, 30).unwrap();
+        let a = approve(&k8s.key, &k8s.cert, "nas", soon);
+        assert_eq!(v.verify_provisioner(&a, DIGEST, now), Ok("k8s".into()));
+        assert_eq!(v.verify(&a, DIGEST, now), Err(Refused::NotAdmin));
+        let admin = approve(&b.client.key, &b.client.cert, "nas", soon);
+        assert_eq!(
+            v.verify_provisioner(&admin, DIGEST, now),
+            Err(Refused::NotProvision)
+        );
+
+        let name = || "a".to_string();
+        let host = || "nqn.a".to_string();
+        let changes = [
+            Change::CreateFiles {
+                name: name(),
+                size: 1,
+            },
+            Change::CreateBlock {
+                name: name(),
+                size: 1,
+                sparse: false,
+            },
+            Change::CreateBlock {
+                name: name(),
+                size: 1,
+                sparse: true,
+            },
+            Change::Grow {
+                name: name(),
+                size: 1,
+            },
+            Change::Publish {
+                name: name(),
+                host: host(),
+            },
+            Change::Unpublish {
+                name: name(),
+                host: host(),
+            },
+            Change::Destroy { name: name() },
+        ];
+        let digests: std::collections::BTreeSet<_> =
+            changes.iter().map(|c| change_digest(c, "boot")).collect();
+        assert_eq!(digests.len(), changes.len());
+        assert!(!digests.contains(&change_digest(&changes[0], "next")));
     }
 
     #[test]

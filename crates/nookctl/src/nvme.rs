@@ -3,12 +3,21 @@
 
 use anyhow::ensure;
 use nook_api::pki::{self, approval};
-use nook_api::v1alpha1::{NvmeShare, NvmeSharesRequest, SetNvmeKeyRequest, VersionRequest};
+use nook_api::v1alpha1::{
+    NvmeHost, NvmeProvisioner, NvmeShare, NvmeSharesRequest, SetNvmeKeyRequest, VersionRequest,
+};
 
 use crate::context::Context;
 use crate::output::table;
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
+
+fn key_age(h: &NvmeHost) -> String {
+    match h.key_set {
+        0 => "none".into(),
+        t => format!("set {}", nook_api::events::utc(t)),
+    }
+}
 
 pub fn render(shares: &[NvmeShare]) -> String {
     if shares.is_empty() {
@@ -23,10 +32,7 @@ pub fn render(shares: &[NvmeShare]) -> String {
             } else {
                 [""; 3]
             };
-            let key = match h.key_set {
-                0 => "none".into(),
-                t => format!("set {}", nook_api::events::utc(t)),
-            };
+            let key = key_age(h);
             rows.push(
                 (share.map(String::from).into_iter())
                     .chain([h.name.clone(), key])
@@ -37,10 +43,22 @@ pub fn render(shares: &[NvmeShare]) -> String {
     table(&["VOLUME", "OFFERED", "NQN", "HOST", "KEY"], &rows)
 }
 
+fn render_provisioners(all: &[NvmeProvisioner]) -> String {
+    let rows: Vec<Vec<String>> = (all.iter())
+        .flat_map(|p| p.hosts.iter().map(move |h| (p, h)))
+        .map(|(p, h)| vec![p.name.clone(), h.name.clone(), key_age(h)])
+        .collect();
+    table(&["PROVISIONER", "HOST", "KEY"], &rows)
+}
+
 pub async fn list(conn: &Conn) -> anyhow::Result<()> {
     let mut c = client(conn).await?;
     let r = c.nvme_shares(NvmeSharesRequest {}).await;
-    print!("{}", render(&r.map_err(status)?.into_inner().shares));
+    let r = r.map_err(status)?.into_inner();
+    print!("{}", render(&r.shares));
+    if !r.provisioners.is_empty() {
+        print!("\n{}", render_provisioners(&r.provisioners));
+    }
     Ok(())
 }
 
@@ -57,6 +75,7 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
     } else {
         let found = (known.shares.iter())
             .flat_map(|s| &s.hosts)
+            .chain(known.provisioners.iter().flat_map(|p| &p.hosts))
             .any(|h| h.name == name);
         ensure!(found, "{host}'s config shares no volume with {name}");
         nook_config::nvme_key(&pki::random()?)

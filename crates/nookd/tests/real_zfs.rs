@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use nook_api::pki::approval::Verifier;
+use nook_api::pki::approval::{self, Approval, Change, Verifier};
 use nook_config::{Config, Keep, Pull, Reader, Replication};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Signature};
@@ -15,6 +15,8 @@ use nook_host::replicate::next;
 use nook_host::{Host as _, Local, Next, Part};
 use nook_plan::{FakeSystem, Plan, Step, System as _, apply, observe, plan};
 use nook_zfs::{CliZfs, Zfs};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 
 const VDEV_SIZE: u64 = 128 << 20;
 
@@ -954,4 +956,95 @@ fn replicates_an_encrypted_dataset_without_its_key() {
     let (_, _, got) = fetch(None);
     let e = got.unwrap_err();
     assert!(e.message.contains("modified"), "{e}");
+}
+
+#[test]
+fn a_provisioner_makes_and_destroys_only_its_own_volumes() {
+    if !enabled() {
+        return;
+    }
+    let h = host();
+    let pool = format!("nookciprov{}", std::process::id());
+    let _guard = PoolGuard(pool.clone());
+    zpool(&["create", &pool, h.vdev(0).to_str().unwrap()]);
+    let parent = format!("{pool}/k8s");
+    for ds in [parent.clone(), format!("{parent}/manual")] {
+        zfs(&["create", &ds]);
+    }
+
+    let pki = nook_api::pki::generate(&["nas.lan".into()], "admin", 30, 30).unwrap();
+    let cert = nook_api::pki::issue_client(&pki.ca.key, "k8s", nook_api::pki::Role::Provision, 30)
+        .unwrap();
+    let sys = Arc::new(FakeSystem::new("nook"));
+    sys.set_provisioners(&[nook_config::Provisioner {
+        name: "k8s".into(),
+        parent: parent.clone(),
+        hosts: vec![],
+    }])
+    .unwrap();
+    sys.set_owner(&format!("/{parent}"), 2000, 3000, Some(0o2775))
+        .unwrap();
+    let approvals = Verifier::new(pki.ca.cert.as_bytes(), "nook").unwrap();
+    let zfs_cli = CliZfs::system().with_search_dirs(vec![h.dir.path().to_path_buf()]);
+    let local = Local::new(
+        Arc::new(FakeInventory::new(vec![])),
+        Arc::new(zfs_cli),
+        approvals,
+    )
+    .with_system(sys.clone());
+    let boot = local.provisioned("k8s", None).unwrap().boot_id;
+    let change = |c: Change| {
+        let not_after = approval::deadline(approval::LIFETIME);
+        let digest = approval::change_digest(&c, &boot);
+        let a = Approval {
+            signature: approval::sign(&cert.key, &digest, "nook", not_after).unwrap(),
+            digest,
+            host: "nook".into(),
+            not_after,
+            cert: CertificateDer::from_pem_slice(cert.cert.as_bytes())
+                .unwrap()
+                .to_vec(),
+        };
+        local.change_provisioned(&c, Some(&a), "t")
+    };
+    let destroy = |name: &str| change(Change::Destroy { name: name.into() });
+    let list = || local.provisioned("k8s", None).unwrap().volumes;
+
+    let files = Change::CreateFiles {
+        name: "files".into(),
+        size: 16 << 20,
+    };
+    let block = Change::CreateBlock {
+        name: "block".into(),
+        size: 16 << 20,
+        sparse: true,
+    };
+    for c in [&files, &files, &block, &block] {
+        change(c.clone()).unwrap();
+    }
+    for name in ["files", "block"] {
+        let size = 32 << 20;
+        change(Change::Grow {
+            name: name.into(),
+            size,
+        })
+        .unwrap();
+    }
+    let made = list();
+    let sizes: Vec<_> = made.iter().map(|v| (v.name.as_str(), v.size)).collect();
+    assert_eq!(sizes, [("block", 32 << 20), ("files", 32 << 20)]);
+    let path = made[1].path.clone().unwrap();
+    assert_eq!(path, format!("/{parent}/files"));
+    assert_eq!(sys.owner(&path).unwrap(), (2000, 3000, 0o775));
+
+    assert!(destroy("manual").is_err());
+    let snapshot = format!("{parent}/files@kept");
+    zfs(&["snapshot", &snapshot]);
+    assert!(destroy("files").is_err());
+    zfs(&["destroy", &snapshot]);
+    for name in ["files", "block", "block"] {
+        destroy(name).unwrap();
+    }
+    assert!(list().is_empty());
+    assert!(Path::new(&format!("/{parent}/manual")).is_dir());
 }

@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, SignedBy};
 pub use nvme::{
-    NVME_DEVICES, NVME_KEYS, NVME_PORT, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare, NvmeTarget,
-    nvme_key, valid_host_nqn, valid_nvme_key,
+    NVME_DEVICES, NVME_KEYS, NVME_PORT, NVME_PROVISIONED, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare,
+    NvmeTarget, nvme_key, nvme_name, valid_host_nqn, valid_nvme_key,
 };
 pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,
@@ -57,6 +57,9 @@ pub struct Shares {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NfsExport {
     pub dataset: String,
+    /// Export the datasets below it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub children: bool,
     pub clients: Vec<NfsClient>,
 }
 
@@ -248,6 +251,22 @@ pub struct Storage {
     pub snapshot_policies: Vec<SnapshotPolicy>,
     #[serde(default, skip_serializing_if = "Replication::is_empty")]
     pub replication: Replication,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provisioning: Vec<Provisioner>,
+}
+
+/// Who may make and destroy volumes below one dataset, such as Kubernetes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Provisioner {
+    /// The name in its certificate, whose role is `provision`.
+    pub name: String,
+    /// The dataset. What is right below it is the provisioner's, so nothing
+    /// else in the config can be there.
+    pub parent: String,
+    /// The qualified names of the machines that may use its block devices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 /// Copies of datasets between hosts: the one that keeps them fetches them.

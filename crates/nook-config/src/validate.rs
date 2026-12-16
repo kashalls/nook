@@ -398,6 +398,7 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
         }
     }
     validate_replication(cfg, e);
+    validate_provisioning(cfg, e);
 }
 
 /// A volume has no files, and nothing can be below it.
@@ -433,6 +434,94 @@ fn validate_volume_uses(cfg: &Config, e: &mut Errs) {
     for (path, ds) in files {
         if volumes.contains(ds.as_str()) {
             e.push(path, format!("{ds} is a volume, which has no files"));
+        }
+    }
+}
+
+/// Where the config uses which dataset or volume, except for replication.
+fn uses(cfg: &Config) -> impl Iterator<Item = (String, &str)> {
+    let datasets = cfg.storage.datasets.iter().enumerate();
+    let policies = cfg.storage.snapshot_policies.iter().enumerate();
+    let exports = cfg.shares.nfs.iter().enumerate();
+    datasets
+        .map(|(i, d)| (format!("storage.datasets[{i}]"), d.name.as_str()))
+        .chain(policies.flat_map(|(i, p)| {
+            p.datasets
+                .iter()
+                .map(move |d| (format!("storage.snapshotPolicies[{i}]"), d.as_str()))
+        }))
+        .chain(exports.map(|(i, x)| (format!("shares.nfs[{i}]"), x.dataset.as_str())))
+        .chain(cfg.workloads.iter().enumerate().flat_map(|(i, w)| {
+            w.bind
+                .iter()
+                .map(move |b| (format!("workloads[{i}].bind"), b.dataset.as_str()))
+        }))
+        .chain(
+            (cfg.storage.volumes.iter().enumerate())
+                .map(|(i, v)| (format!("storage.volumes[{i}]"), v.name.as_str())),
+        )
+}
+
+/// Whether `name` is `parent` or below it.
+fn within(name: &str, parent: &str) -> bool {
+    name.strip_prefix(parent)
+        .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// What is below a provisioner's dataset is its own to destroy.
+fn validate_provisioning(cfg: &Config, e: &mut Errs) {
+    let mut names = BTreeSet::new();
+    let all = &cfg.storage.provisioning;
+    for (i, p) in all.iter().enumerate() {
+        let path = format!("storage.provisioning[{i}]");
+        if !valid_label(&p.name) {
+            e.push(
+                format!("{path}.name"),
+                format!("{:?} is not a valid name", p.name),
+            );
+        } else if !names.insert(&p.name) {
+            e.push(
+                format!("{path}.name"),
+                format!("duplicate name {:?}", p.name),
+            );
+        }
+        if !cfg.storage.datasets.iter().any(|d| d.name == p.parent) {
+            e.push(
+                format!("{path}.parent"),
+                format!("{:?} is not in storage.datasets", p.parent),
+            );
+        }
+        if !p.parent.contains('/') {
+            e.push(
+                format!("{path}.parent"),
+                "must be a dataset below the pool's own",
+            );
+        }
+        if let Some(other) = (all.iter().enumerate())
+            .find(|(j, o)| *j != i && within(&p.parent, &o.parent))
+            .map(|(_, o)| &o.name)
+        {
+            e.push(format!("{path}.parent"), format!("is already {other}'s"));
+        }
+    }
+    let replication = &cfg.storage.replication;
+    let copies = replication.pull.iter().enumerate();
+    let allowed = replication.allow.iter().enumerate();
+    let uses = uses(cfg)
+        .chain(copies.map(|(i, p)| (format!("storage.replication.pull[{i}].into"), &p.into[..])))
+        .chain(allowed.flat_map(|(i, a)| {
+            (a.datasets.iter())
+                .map(move |d| (format!("storage.replication.allow[{i}]"), d.as_str()))
+        }));
+    for (path, name) in uses {
+        if let Some(p) = (all.iter()).find(|p| name != p.parent && within(name, &p.parent)) {
+            e.push(
+                path,
+                format!(
+                    "{name} is below {}, where only the provisioner {} makes volumes",
+                    p.parent, p.name
+                ),
+            );
         }
     }
 }
@@ -543,32 +632,8 @@ fn validate_replication(cfg: &Config, e: &mut Errs) {
     }
 
     // Copies have to stay what was sent.
-    let below_copy = |ds: &str| {
-        copies
-            .keys()
-            .find(|c| ds == *c || ds.strip_prefix(*c).is_some_and(|r| r.starts_with('/')))
-    };
-    let datasets = cfg.storage.datasets.iter().enumerate();
-    let policies = cfg.storage.snapshot_policies.iter().enumerate();
-    let exports = cfg.shares.nfs.iter().enumerate();
-    let uses = datasets
-        .map(|(i, d)| (format!("storage.datasets[{i}]"), d.name.as_str()))
-        .chain(policies.flat_map(|(i, p)| {
-            p.datasets
-                .iter()
-                .map(move |d| (format!("storage.snapshotPolicies[{i}]"), d.as_str()))
-        }))
-        .chain(exports.map(|(i, x)| (format!("shares.nfs[{i}]"), x.dataset.as_str())))
-        .chain(cfg.workloads.iter().enumerate().flat_map(|(i, w)| {
-            w.bind
-                .iter()
-                .map(move |b| (format!("workloads[{i}].bind"), b.dataset.as_str()))
-        }))
-        .chain(
-            (cfg.storage.volumes.iter().enumerate())
-                .map(|(i, v)| (format!("storage.volumes[{i}]"), v.name.as_str())),
-        );
-    for (path, ds) in uses {
+    let below_copy = |ds: &str| copies.keys().find(|c| within(ds, c));
+    for (path, ds) in uses(cfg) {
         if let Some(copy) = below_copy(ds) {
             e.push(
                 path,
@@ -1120,6 +1185,63 @@ shares:
         ] {
             assert!(VOLUME.contains(from), "{from}");
             let e = errors(&VOLUME.replacen(from, to, 1));
+            assert!(has(&e, needle), "{to}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn provisioning_rules() {
+        const PROVISIONING: &str = r#"
+version: v1alpha1
+host: { hostname: nas }
+storage:
+  pools: [ { name: tank, mode: import, guid: "1" } ]
+  datasets: [ { name: tank/k8s }, { name: tank/other } ]
+  provisioning:
+    - { name: k8s, parent: tank/k8s, hosts: [nqn.one] }
+shares:
+  nfs: [ { dataset: tank/k8s, children: true, clients: [ { hosts: "*" } ] } ]
+"#;
+        assert!(
+            errors(PROVISIONING).is_empty(),
+            "{:?}",
+            errors(PROVISIONING)
+        );
+        let more = |p: &str| format!("hosts: [nqn.one] }}\n    - {{ {p} }}");
+        for (from, to, needle) in [
+            ("name: k8s,", "name: \"K 8\",", "not a valid name"),
+            (
+                "parent: tank/k8s",
+                "parent: tank/no",
+                "not in storage.datasets",
+            ),
+            ("parent: tank/k8s", "parent: tank", "below the pool's own"),
+            ("[nqn.one]", "[one]", "not the NQN"),
+            ("{ hostname: nas }", "{}", "needs host.hostname"),
+            (
+                "hosts: [nqn.one] }",
+                &more("name: k8s, parent: tank/other"),
+                "duplicate name",
+            ),
+            (
+                "hosts: [nqn.one] }",
+                &more("name: b, parent: tank/k8s"),
+                "already k8s's",
+            ),
+            ("tank/other }", "tank/k8s/pvc }", "only the provisioner k8s"),
+            (
+                "shares:",
+                "  volumes: [ { name: tank/k8s/v, size: 1G } ]\nshares:",
+                "only the provisioner k8s",
+            ),
+            (
+                "shares:",
+                "  snapshotPolicies: [ { name: a, datasets: [tank/k8s/v], keep: { daily: 1 } } ]\nshares:",
+                "only the provisioner k8s",
+            ),
+        ] {
+            assert!(PROVISIONING.contains(from), "{from}");
+            let e = errors(&PROVISIONING.replacen(from, to, 1));
             assert!(has(&e, needle), "{to}: {e:?}");
         }
     }

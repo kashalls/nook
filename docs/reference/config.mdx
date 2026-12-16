@@ -69,7 +69,7 @@ workloads:
 | `version` | Required. `v1alpha1` |
 | [`host`](#host) | Hostname, network and log shipping |
 | [`identity`](#identity) | Users and groups |
-| [`storage`](#storage) | Pools, datasets, volumes, snapshot policies, replication and disks that may be wiped |
+| [`storage`](#storage) | Pools, datasets, volumes, snapshot policies, replication, provisioning and disks that may be wiped |
 | [`shares`](#shares) | NFS exports and volumes over NVMe |
 | [`workloads`](#workloads) | Containers |
 
@@ -190,6 +190,16 @@ What this host fetches from others.
 | `into` | required | A dataset that exists or is in `storage.datasets`. The copy of `tank/a/b` is `<into>/a/b`. |
 | `keep` | required | Which kinds to fetch, and how many to keep, as in `storage.snapshotPolicies` |
 
+### storage.provisioning
+
+Who may make, change and destroy volumes of its own below one dataset, without an approval for each.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `name` | required | The name in its certificate, which has the [role](/reference/nookctl#roles) `provision` |
+| `parent` | required | One in `storage.datasets`, below the pool's own. Nothing else in the config can be below it. New datasets there get its owner and mode. |
+| `hosts` | `[]` | The NQNs of the machines that may use its block devices. Each needs a key from `nookctl nvme-key`. Needs `host.hostname`. |
+
 ### storage.wipe
 
 | Field | Default | Description |
@@ -203,6 +213,7 @@ What this host fetches from others.
 | Field | Default | Description |
 | --- | --- | --- |
 | `dataset` | required | Exported at its ZFS mountpoint |
+| `children` | `false` | Export the datasets below it too, such as those in `storage.provisioning` |
 | `clients[].hosts` | required | An address, a CIDR range, a host name or wildcard, or `"*"` |
 | `clients[].access` | `ro` | `ro` or `rw` |
 | `clients[].squash` | `root` | Who becomes the anonymous user: `root`, `none` or `all` |

@@ -142,6 +142,18 @@ The host that keeps the copies pulls, so a source that was taken over can't reac
 - Nothing is ever received with `-F`. A copy that was changed stays as it is, and replication of it stops.
 - It isn't a container, which the rest of the design prefers, because only the host can receive a dataset: a container that could would have to control the whole pool.
 
+## Provisioning
+
+Kubernetes makes and destroys volumes all the time, which neither a config file nor an admin's approval of every step fits. So the config gives a provisioner one dataset, and everything else follows from that:
+
+- It has a role of its own, `provision`, with two calls that no other role has.
+- It signs each change with its key, for this host, boot and change, and `nook-helper` checks that. So `nookd` can't change volumes by itself here either.
+- What it makes carries its name in the ZFS property `nook:provisioner`. The helper touches nothing without that mark, so a dataset that someone made by hand in the same place is safe.
+- It can't destroy a volume that has snapshots, or that a machine may still use, and nothing is ever destroyed recursively.
+- A block device is offered to one machine at a time.
+- Every change can be asked for again: what is already so is not an error.
+- Its volumes aren't in the config, so a plan neither shows them nor reports them as unmanaged. They are offered from a file of their own, `/etc/nook/nvme-provisioned.json`.
+
 ## Logs
 
 Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or `json_lines`, which suits collectors such as Vector and Fluent Bit. The shipper follows the journal from a position it saves every second, so a reboot or an unreachable endpoint loses nothing.

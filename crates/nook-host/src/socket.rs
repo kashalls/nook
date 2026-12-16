@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nook_config::{Config, Pull};
-use nook_pki::approval::Approval;
+use nook_pki::approval::{Approval, Change};
 use nook_plan::Plan;
 use nook_zfs::Snapshot;
 use serde::de::DeserializeOwned;
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::snapshots::Report;
 use crate::{
     Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, LogLine, NvmeShares,
-    Offer, Part, PasswordList, PoolsInfo, Updates, WorkloadList,
+    Offer, Part, PasswordList, PoolsInfo, Provisioning, Updates, WorkloadList,
 };
 
 /// Longest request the helper reads. Configs are small; this bounds what a
@@ -79,6 +79,15 @@ enum Request {
     SetPassword {
         name: String,
         nt_hash: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    Provisioned {
+        who: String,
+        name: Option<String>,
+    },
+    ChangeProvisioned {
+        change: Change,
         approval: Option<Approval>,
         caller: String,
     },
@@ -211,6 +220,12 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
             approval,
             caller,
         } => reply(host.set_password(&name, &nt_hash, approval.as_ref(), &caller)),
+        Request::Provisioned { who, name } => reply(host.provisioned(&who, name.as_deref())),
+        Request::ChangeProvisioned {
+            change,
+            approval,
+            caller,
+        } => reply(host.change_provisioned(&change, approval.as_ref(), &caller)),
         Request::NvmeShares {} => reply(host.nvme_shares()),
         Request::SetNvmeKey {
             name,
@@ -471,6 +486,26 @@ impl Host for Remote {
         })
     }
 
+    fn provisioned(&self, who: &str, name: Option<&str>) -> Result<Provisioning, HostError> {
+        self.call(&Request::Provisioned {
+            who: who.into(),
+            name: name.map(Into::into),
+        })
+    }
+
+    fn change_provisioned(
+        &self,
+        change: &Change,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::ChangeProvisioned {
+            change: change.clone(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
     fn nvme_shares(&self) -> Result<NvmeShares, HostError> {
         self.call(&Request::NvmeShares {})
     }
@@ -650,6 +685,8 @@ mod tests {
             roll_back(n: &str, a: Option<&Approval>, c: &str) -> Applied;
             passwords() -> PasswordList;
             set_password(n: &str, h: &str, a: Option<&Approval>, c: &str) -> ();
+            provisioned(w: &str, n: Option<&str>) -> Provisioning;
+            change_provisioned(x: &Change, a: Option<&Approval>, c: &str) -> ();
             nvme_shares() -> NvmeShares;
             set_nvme_key(n: &str, k: &str, a: Option<&Approval>, c: &str) -> ();
             unlock(d: &str, k: &[u8], a: Option<&Approval>, c: &str) -> ();

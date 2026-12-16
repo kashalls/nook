@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     use std::time::Duration;
 
     use clap::{Parser, Subcommand};
-    use nook_config::{NVME_DEVICES, NVME_KEYS};
+    use nook_config::{NVME_DEVICES, NVME_KEYS, NVME_PROVISIONED};
 
     #[derive(Parser)]
     #[command(version)]
@@ -36,7 +36,9 @@ fn main() -> anyhow::Result<()> {
     match Args::parse().cmd {
         Cmd::Apply { wait } => {
             let file = |p: &str| -> PathBuf { Path::new("/").join(p) };
-            let devices: Vec<nook_config::NvmeDevice> = target::read(&file(NVME_DEVICES))?;
+            let mut devices: Vec<nook_config::NvmeDevice> = target::read(&file(NVME_DEVICES))?;
+            let provisioned: Vec<_> = target::read(&file(NVME_PROVISIONED))?;
+            devices.extend(provisioned);
             let keys: nook_config::NvmeKeys = target::read(&file(NVME_KEYS))?;
             target.wait(&devices, Duration::from_secs(wait));
             target.apply(&devices, &keys)

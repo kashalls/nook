@@ -7,6 +7,7 @@ pub mod v1alpha1 {
 }
 
 pub mod events;
+mod provision;
 
 pub use nook_pki as pki;
 
@@ -58,6 +59,7 @@ pub fn authorize<T>(req: &tonic::Request<T>, needed: pki::Role) -> Result<(), to
             pki::Role::Read => "this call needs a read or admin client certificate",
             pki::Role::Metrics => "this call needs a client certificate with a role",
             pki::Role::Replicate => "this call needs a replicate client certificate",
+            pki::Role::Provision => "this call needs a provision client certificate",
         })),
     }
 }

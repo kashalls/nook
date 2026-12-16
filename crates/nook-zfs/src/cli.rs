@@ -760,6 +760,11 @@ impl<R: Runner> Zfs for CliZfs<R> {
         .map(drop)
     }
 
+    fn destroy(&self, name: &str) -> Result<()> {
+        let args = vec![s("destroy"), s(crate::one_dataset(name)?)];
+        self.zfs(Kind::Change, args).map(drop)
+    }
+
     fn destroy_snapshot(&self, name: &str) -> Result<()> {
         self.zfs(
             Kind::Change,
@@ -1410,6 +1415,25 @@ errors: No known data errors
         for d in ["sdz", "zdisk", "mirror-0", "ata-zd0", "/dev/sda1"] {
             assert!(!is_volume(d), "{d}");
         }
+    }
+
+    #[test]
+    fn destroys_one_dataset_and_nothing_that_depends_on_it() {
+        let script = Script::new(vec![(0, "", "")]);
+        let z = CliZfs::new(&script);
+        for bad in [
+            "tank",
+            "-r/x",
+            "tank/a@x",
+            "tank/a#x",
+            "tank/a -r",
+            "tank/a%b",
+        ] {
+            assert!(z.destroy(bad).is_err(), "{bad}");
+        }
+        z.destroy("tank/k8s/pvc-1").unwrap();
+        let calls = script.calls.lock().unwrap();
+        assert_eq!(calls.as_slice(), ["zfs destroy tank/k8s/pvc-1"]);
     }
 
     #[test]

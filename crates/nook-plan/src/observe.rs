@@ -46,6 +46,9 @@ pub struct Observed {
     /// Who may fetch from this host, and what it fetches.
     #[serde(default)]
     pub replication: nook_config::Replication,
+    /// Who may make volumes of their own.
+    #[serde(default)]
+    pub provisioners: Vec<nook_config::Provisioner>,
     /// Where the journal is sent.
     #[serde(default)]
     pub log_destinations: Vec<nook_config::LogDestination>,
@@ -80,6 +83,8 @@ pub enum ObserveError {
     Nfs(std::io::Error),
     #[error("read the NVMe shares: {0}")]
     Nvme(std::io::Error),
+    #[error("read the provisioners: {0}")]
+    Provisioning(std::io::Error),
     #[error("read the workloads: {0}")]
     Workloads(std::io::Error),
     #[error("read the owner of {0}: {1}")]
@@ -212,6 +217,7 @@ pub fn observe(
         network_files: sys.network_files().map_err(ObserveError::Network)?,
         snapshot_retention: sys.snapshot_retention().map_err(ObserveError::Snapshots)?,
         replication: sys.replication().map_err(ObserveError::Replication)?,
+        provisioners: sys.provisioners().map_err(ObserveError::Provisioning)?,
         log_destinations: sys.log_destinations().map_err(ObserveError::Logging)?,
         nfs_exports: sys.nfs_exports().map_err(ObserveError::Nfs)?,
         nvme: (sys.nvme_devices().map_err(ObserveError::Nvme)?.into_iter())
@@ -223,7 +229,7 @@ pub fn observe(
 }
 
 /// Where `dataset` is mounted, if it is.
-pub(crate) fn mounted_at(zfs: &dyn Zfs, dataset: &str) -> Result<Option<String>, nook_zfs::Error> {
+pub fn mounted_at(zfs: &dyn Zfs, dataset: &str) -> Result<Option<String>, nook_zfs::Error> {
     let p = zfs.properties(dataset, &["mounted".into(), "mountpoint".into()])?;
     let get = |k: &str| p.get(k).map(|v| v.value.as_str()).unwrap_or_default();
     Ok(

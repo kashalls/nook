@@ -10,6 +10,7 @@
 pub mod lights;
 pub mod metrics;
 pub mod os;
+mod provision;
 pub mod replicate;
 pub mod scrub;
 pub mod smart;
@@ -24,18 +25,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use nook_config::{Config, NvmeKey, Password, Pull, Replication};
+use nook_config::{Config, NvmeKey, Password, Provisioner, Pull, Replication};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
-    Approval, Refused, Verifier, nvme_key_digest, password_digest, reboot_digest, unlock_digest,
-    upgrade_digest, workload_digest,
+    Approval, Change, Refused, Verifier, change_digest, nvme_key_digest, password_digest,
+    reboot_digest, unlock_digest, upgrade_digest, workload_digest,
 };
 use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use nook_zfs::fake::FakeZfs;
 use nook_zfs::{Importable, Pool, Snapshot, Zfs};
 use serde::{Deserialize, Serialize};
 
+pub use provision::{Provisioned, Provisioning};
 #[cfg(unix)]
 pub use socket::{MAX_REQUEST, Remote, serve};
 
@@ -215,6 +217,15 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// The volumes that the provisioner `who` made, or only `name`.
+    fn provisioned(&self, who: &str, name: Option<&str>) -> Result<Provisioning, HostError>;
+    /// Change a volume of the provisioner that signed `change`, for this boot.
+    fn change_provisioned(
+        &self,
+        change: &Change,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// A workload's last `lines` log lines, or the first that many after the
     /// line with the cursor `after`.
     fn workload_logs(
@@ -259,6 +270,7 @@ pub struct NvmeShares {
     /// The running boot, which approvals to set a key name.
     pub boot_id: String,
     pub shares: Vec<NvmeShareInfo>,
+    pub provisioners: Vec<NvmeProvisioner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +282,13 @@ pub struct NvmeShareInfo {
     pub offered: bool,
     /// Who may connect, and when their key was set, in Unix seconds; 0 if they
     /// have none.
+    pub hosts: Vec<(String, u64)>,
+}
+
+/// The machines that a provisioner may offer its volumes to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NvmeProvisioner {
+    pub name: String,
     pub hosts: Vec<(String, u64)>,
 }
 
@@ -433,14 +452,15 @@ impl Local {
         })?;
         self.approvals
             .verify(a, digest, SystemTime::now())
-            .map_err(|e| {
-                tracing::warn!(%caller, action = what, error = %e, "approval refused");
-                let kind = match e {
-                    Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
-                    _ => ErrorKind::Denied,
-                };
-                HostError::new(kind, e)
-            })
+            .map_err(|e| refused_approval(e, what, caller))
+    }
+
+    fn volumes_of<'a>(&'a self, who: &'a Provisioner) -> provision::Volumes<'a> {
+        provision::Volumes {
+            zfs: self.zfs.as_ref(),
+            sys: self.sys.as_ref(),
+            who,
+        }
     }
 
     /// Only names that were applied reach systemd or the journal.
@@ -527,6 +547,15 @@ impl Local {
             }
         }
     }
+}
+
+fn refused_approval(e: Refused, what: &str, caller: &str) -> HostError {
+    tracing::warn!(%caller, action = what, error = %e, "approval refused");
+    let kind = match e {
+        Refused::Expired | Refused::TooLong | Refused::Stale => ErrorKind::Precondition,
+        _ => ErrorKind::Denied,
+    };
+    HostError::new(kind, e)
 }
 
 fn unavailable(e: impl std::fmt::Display) -> HostError {
@@ -908,7 +937,19 @@ impl Host for Local {
         let set_at = |h: &String| keys.get(h).map_or(0, |k| k.set_at);
         Ok(NvmeShares {
             boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            provisioners: (self.sys.provisioners().map_err(unavailable)?.into_iter())
+                .filter(|p| !p.hosts.is_empty())
+                .map(|p| NvmeProvisioner {
+                    hosts: p
+                        .hosts
+                        .into_iter()
+                        .map(|h| (h.clone(), set_at(&h)))
+                        .collect(),
+                    name: p.name,
+                })
+                .collect(),
             shares: (self.sys.nvme_devices().map_err(unavailable)?.into_iter())
+                .chain(self.sys.nvme_published().map_err(unavailable)?)
                 .map(|d| NvmeShareInfo {
                     offered: offered.contains(&d.target.nqn),
                     hosts: (d.target.hosts.iter())
@@ -919,6 +960,43 @@ impl Host for Local {
                 })
                 .collect(),
         })
+    }
+
+    fn provisioned(&self, who: &str, name: Option<&str>) -> Result<Provisioning, HostError> {
+        let _guard = self.guard();
+        let who = provision::provisioner(self.sys.as_ref(), who)?;
+        let (volumes, available) = self.volumes_of(&who).list(name)?;
+        Ok(Provisioning {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            hostname: self.approvals.host(),
+            parent: who.parent,
+            available,
+            volumes,
+        })
+    }
+
+    fn change_provisioned(
+        &self,
+        change: &Change,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        const WHAT: &str = "changing a provisioned volume";
+        let _guard = self.guard();
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let a = approval.ok_or_else(|| {
+            HostError::new(
+                ErrorKind::Precondition,
+                format!("{WHAT} needs the provisioner's signature"),
+            )
+        })?;
+        let who = (self.approvals)
+            .verify_provisioner(a, &change_digest(change, &boot_id), SystemTime::now())
+            .map_err(|e| refused_approval(e, WHAT, caller))?;
+        let who = provision::provisioner(self.sys.as_ref(), &who)?;
+        self.volumes_of(&who).change(change)?;
+        tracing::info!(%caller, provisioner = %who.name, ?change, "provisioned volume changed");
+        Ok(())
     }
 
     fn set_nvme_key(
@@ -944,14 +1022,14 @@ impl Host for Local {
             caller,
         )?;
         let shares = self.sys.nvme_devices().map_err(unavailable)?;
-        if !key.is_empty()
-            && !shares
-                .iter()
-                .any(|d| d.target.hosts.iter().any(|h| h == name))
-        {
+        let provisioners = self.sys.provisioners().map_err(unavailable)?;
+        let known = (shares.iter().flat_map(|d| &d.target.hosts))
+            .chain(provisioners.iter().flat_map(|p| &p.hosts))
+            .any(|h| h == name);
+        if !key.is_empty() && !known {
             return Err(HostError::new(
                 ErrorKind::Invalid,
-                format!("no share in the config is for {name}"),
+                format!("the config shares no volume with {name}"),
             ));
         }
         let mut keys = self.sys.nvme_keys().map_err(unavailable)?;
@@ -1037,6 +1115,17 @@ pub(crate) mod tests {
 
     pub(crate) fn fake(pki: &Bundle) -> Local {
         Local::fake(Verifier::new(pki.ca.cert.as_bytes(), "nas").unwrap())
+    }
+
+    pub(crate) fn tank() -> nook_zfs::CreatePool {
+        nook_zfs::CreatePool {
+            name: "tank".into(),
+            vdev_type: None,
+            devices: vec!["/dev/sda".into()],
+            spares: vec![],
+            properties: Default::default(),
+            root_properties: Default::default(),
+        }
     }
 
     pub(crate) fn approve(pki: &Bundle, plan: &Plan) -> Approval {
@@ -1144,6 +1233,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_provisioner_signs_for_its_volumes() {
+        let pki = pki();
+        let host = fake(&pki);
+        let sign_as = |name: &str, role, c: &Change, boot: &str| {
+            let cert = nook_pki::issue_client(&pki.ca.key, name, role, 30).unwrap();
+            let signer = Bundle {
+                client: cert,
+                ..pki.clone()
+            };
+            approve_digest(&signer, &change_digest(c, boot))
+        };
+        assert_eq!(
+            host.provisioned("k8s", None).unwrap_err().kind,
+            ErrorKind::Denied
+        );
+        let who = |name: &str| Provisioner {
+            name: name.into(),
+            parent: format!("tank/{name}"),
+            hosts: vec![],
+        };
+        host.sys
+            .set_provisioners(&[who("k8s"), who("lab")])
+            .unwrap();
+        host.zfs.create_pool(&tank()).unwrap();
+        for ds in ["tank/k8s", "tank/lab"] {
+            host.zfs.create_dataset(ds, &Default::default()).unwrap();
+        }
+        let boot = host.provisioned("k8s", None).unwrap().boot_id;
+        let c = Change::CreateBlock {
+            name: "pvc-1".into(),
+            size: 1 << 30,
+            sparse: false,
+        };
+        let change = |a: Option<&Approval>| host.change_provisioned(&c, a, "t").map_err(|e| e.kind);
+        use nook_pki::Role;
+        assert_eq!(change(None), Err(ErrorKind::Precondition));
+        for (name, role, boot, refused) in [
+            ("k8s", Role::Admin, &boot[..], ErrorKind::Denied),
+            ("nobody", Role::Provision, &boot, ErrorKind::Denied),
+            ("k8s", Role::Provision, "another", ErrorKind::Precondition),
+        ] {
+            let a = sign_as(name, role, &c, boot);
+            assert_eq!(change(Some(&a)), Err(refused), "{name}");
+        }
+        change(Some(&sign_as("k8s", Role::Provision, &c, &boot))).unwrap();
+        assert_eq!(host.provisioned("k8s", None).unwrap().volumes.len(), 1);
+        assert!(host.provisioned("lab", None).unwrap().volumes.is_empty());
+    }
+
+    #[test]
     fn nvme_keys_are_set_with_approval_for_hosts_in_the_config() {
         let pki = pki();
         let host = fake(&pki);
@@ -1219,15 +1358,7 @@ pub(crate) mod tests {
             unmounted.to_string().contains("is unlocked, but"),
             "{unmounted}"
         );
-        let tank = nook_zfs::CreatePool {
-            name: "tank".into(),
-            vdev_type: None,
-            devices: vec!["/dev/sda".into()],
-            spares: vec![],
-            properties: Default::default(),
-            root_properties: Default::default(),
-        };
-        host.zfs.create_pool(&tank).unwrap();
+        host.zfs.create_pool(&tank()).unwrap();
         unlock("tank/a", b"right", Some(&ok)).unwrap();
     }
 

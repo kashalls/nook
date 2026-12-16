@@ -61,6 +61,7 @@ A client certificate carries a role, set with `pki client --role`:
 | `read` | Everything that changes nothing, plans included |
 | `metrics` | Scrape metrics, and nothing else |
 | `replicate` | [Fetch the snapshots](/guides/replication) that the config allows its name, and nothing else |
+| `provision` | Make, change and destroy volumes of its own in the dataset that [the config](/reference/config#storage-provisioning) gives its name, and nothing else |
 
 ## Exit codes of `apply`
 

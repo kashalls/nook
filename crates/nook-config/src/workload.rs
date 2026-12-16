@@ -319,7 +319,8 @@ fn host_ports(cfg: &Config) -> BTreeMap<(Protocol, u16), String> {
             }
         }
     }
-    if !cfg.shares.nvme.is_empty() {
+    let provisioned = cfg.storage.provisioning.iter().any(|p| !p.hosts.is_empty());
+    if !cfg.shares.nvme.is_empty() || provisioned {
         ports.insert((Protocol::Tcp, NVME_PORT), "NVMe".into());
     }
     ports

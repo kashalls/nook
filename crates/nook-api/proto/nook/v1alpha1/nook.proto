@@ -54,6 +54,12 @@ service Nook {
   // Set or remove the key a host uses volumes with. Needs an admin's approval of
   // exactly that for the current boot.
   rpc SetNvmeKey(SetNvmeKeyRequest) returns (SetNvmeKeyResponse);
+  // The volumes that the calling provisioner made. Needs the provision role,
+  // which allows this call and the next and no other.
+  rpc Provisioned(ProvisionedRequest) returns (ProvisionedResponse);
+  // Make, change or destroy one of them. Needs the provisioner's own signature
+  // of exactly that for the current boot. Asking for what is already so is fine.
+  rpc ChangeProvisioned(ChangeProvisionedRequest) returns (ChangeProvisionedResponse);
   // Load the key of an encrypted dataset until the next reboot, and mount it.
   // Needs an admin's approval of exactly that for the current boot.
   rpc Unlock(UnlockRequest) returns (UnlockResponse);
@@ -204,10 +210,92 @@ message NvmeSharesResponse {
   repeated NvmeShare shares = 1;
   // Changes with every boot. Approvals to set a key name it.
   string boot_id = 2;
+  // Who else can offer volumes to which machines.
+  repeated NvmeProvisioner provisioners = 3;
 }
 
+message NvmeProvisioner {
+  string name = 1;
+  repeated NvmeHost hosts = 2;
+}
+
+message ProvisionedRequest {
+  // Only this volume, if set.
+  optional string name = 1;
+}
+
+message ProvisionedVolume {
+  // Without the parent.
+  string name = 1;
+  uint64 size = 2;
+  // Where its files are; unset for a block device.
+  optional string path = 3;
+  // What to connect to for a block device; unset for files.
+  optional string nqn = 4;
+  // The machine that may use the block device now, if any.
+  optional string host = 5;
+}
+
+message ProvisionedResponse {
+  // Changes with every boot. Signatures name it and the hostname.
+  string boot_id = 1;
+  string hostname = 2;
+  // The dataset that the volumes are in.
+  string parent = 3;
+  // How much room is left there, in bytes.
+  uint64 available = 4;
+  repeated ProvisionedVolume volumes = 5;
+}
+
+// A change to one volume, named without its parent. Sizes are in bytes.
+message VolumeChange {
+  // A dataset that holds at most `size` of files.
+  message CreateFiles {
+    string name = 1;
+    uint64 size = 2;
+  }
+  message CreateBlock {
+    string name = 1;
+    uint64 size = 2;
+    // Take room only for what is written.
+    bool sparse = 3;
+  }
+  message Grow {
+    string name = 1;
+    uint64 size = 2;
+  }
+  // Let the machine with the NQN `host`, and no other, use a block device.
+  message Publish {
+    string name = 1;
+    string host = 2;
+  }
+  message Unpublish {
+    string name = 1;
+    string host = 2;
+  }
+  // For good. Refused while a machine may still use it.
+  message Destroy {
+    string name = 1;
+  }
+  oneof change {
+    CreateFiles create_files = 1;
+    CreateBlock create_block = 2;
+    Grow grow = 3;
+    Publish publish = 4;
+    Unpublish unpublish = 5;
+    Destroy destroy = 6;
+  }
+}
+
+message ChangeProvisionedRequest {
+  VolumeChange change = 1;
+  Approval approval = 2;
+}
+
+message ChangeProvisionedResponse {}
+
 message SetNvmeKeyRequest {
-  // The NQN of a machine in shares.nvme.
+  // The NQN of a machine in shares.nvme or storage.provisioning.
   string host = 1;
   // As in `nvme connect --dhchap-secret`, with 32 bytes; empty to remove it.
   string key = 2;

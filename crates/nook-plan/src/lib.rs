@@ -21,13 +21,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use nook_config::{Deployment, Keep, LogDestination, NfsExport, NvmeTarget, Owner, Replication};
+use nook_config::{
+    Deployment, Keep, LogDestination, NfsExport, NvmeTarget, Owner, Provisioner, Replication,
+};
 use nook_disks::Signature;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use apply::{ApplyError, apply};
-pub use observe::{ObserveError, Observed, ObservedDisk, observe};
+pub use observe::{ObserveError, Observed, ObservedDisk, mounted_at, observe};
 pub use planner::plan;
 pub use rollback::plan_rollback;
 pub use system::{FakeSystem, LocalSystem, System};
@@ -167,6 +169,11 @@ pub enum Step {
     SetReplication {
         from: Replication,
         to: Replication,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetProvisioning {
+        from: Vec<Provisioner>,
+        to: Vec<Provisioner>,
     },
     #[serde(rename_all = "camelCase")]
     SetLogDestinations {
@@ -459,6 +466,31 @@ impl fmt::Display for Step {
                 }
                 write!(f, "snapshots: {}", changes.join("; "))
             }
+            Step::SetProvisioning { from, to } => {
+                let mut changes: Vec<String> = to
+                    .iter()
+                    .filter(|p| !from.contains(p))
+                    .map(|p| {
+                        let mut s = format!(
+                            "{} may make, change and destroy volumes of its own in {}",
+                            p.name, p.parent
+                        );
+                        if !p.hosts.is_empty() {
+                            s += &format!(", and offer them to {}", p.hosts.join(", "));
+                        }
+                        s
+                    })
+                    .collect();
+                changes.extend(
+                    from.iter()
+                        .filter(|p| !to.iter().any(|t| t.name == p.name))
+                        .map(|p| format!("{} may not anymore; its volumes stay", p.name)),
+                );
+                if changes.is_empty() {
+                    changes.push("list them in another order".into());
+                }
+                write!(f, "provisioning: {}", changes.join("; "))
+            }
             Step::SetReplication { from, to } => {
                 let mut changes = Vec::new();
                 for r in to.allow.iter().filter(|r| !from.allow.contains(r)) {
@@ -517,7 +549,17 @@ impl fmt::Display for Step {
                             format!("{} {access}", c.hosts)
                         })
                         .collect();
-                    changes.push(format!("export {} to {}", x.dataset, clients.join(", ")));
+                    let below = if x.children {
+                        " and what is below it"
+                    } else {
+                        ""
+                    };
+                    changes.push(format!(
+                        "export {}{} to {}",
+                        x.dataset,
+                        below,
+                        clients.join(", ")
+                    ));
                 }
                 for x in from
                     .iter()
