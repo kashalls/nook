@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Config, DiskRef, PoolMode, VERSION, props};
+use crate::{Config, DiskRef, Layout, PoolMode, VERSION, props};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
@@ -191,7 +191,23 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
                             pool.disks.len()
                         ),
                     ),
-                    Some(_) => {}
+                    Some(l) => {
+                        let width = match l {
+                            Layout::Stripe => 1,
+                            _ => pool.disks.len(),
+                        };
+                        for (j, v) in pool.extra_vdevs.iter().enumerate() {
+                            if v.disks.len() != width {
+                                e.push(
+                                    format!("{p}.extraVdevs[{j}].disks"),
+                                    format!(
+                                        "needs {width} disk(s) like the pool's first vdev, got {}",
+                                        v.disks.len()
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 }
                 if pool.read_only {
                     e.push(
@@ -209,18 +225,24 @@ fn validate_storage(cfg: &Config, e: &mut Errs) {
                 }
             }
         }
-        let refs = pool
-            .disks
-            .iter()
-            .map(|d| ("disks", d))
-            .chain(pool.spares.iter().map(|d| ("spares", d)));
-        for (j, (field, d)) in refs.enumerate() {
-            let dp = format!("{p}.{field}[{j}]");
-            validate_disk_ref(d, &dp, e);
-            if let Some(k) = disk_key(d)
-                && let Some(prev) = claimed.insert(k, dp.clone())
-            {
-                e.push(&dp, format!("{d} is already claimed at {prev}"));
+        let mut lists = vec![(format!("{p}.disks"), &pool.disks)];
+        for (j, v) in pool.extra_vdevs.iter().enumerate() {
+            let path = format!("{p}.extraVdevs[{j}].disks");
+            if pool.mode == PoolMode::Import && v.disks.is_empty() {
+                e.push(&path, "no disks");
+            }
+            lists.push((path, &v.disks));
+        }
+        lists.push((format!("{p}.spares"), &pool.spares));
+        for (list, disks) in lists {
+            for (j, d) in disks.iter().enumerate() {
+                let dp = format!("{list}[{j}]");
+                validate_disk_ref(d, &dp, e);
+                if let Some(k) = disk_key(d)
+                    && let Some(prev) = claimed.insert(k, dp.clone())
+                {
+                    e.push(&dp, format!("{d} is already claimed at {prev}"));
+                }
             }
         }
     }
@@ -557,6 +579,37 @@ storage:
         assert!(has(&e, "no guid yet"), "{e:?}");
         assert!(has(&e, "at least 3 disks"), "{e:?}");
         assert!(has(&e, "cannot be created read-only"), "{e:?}");
+    }
+
+    #[test]
+    fn extra_vdevs_match_the_first() {
+        let with = |layout: &str, extra: &str| {
+            errors(&format!(
+                "version: v1alpha1\nstorage: {{ pools: [ {{ name: tank, mode: create, layout: {layout}, disks: [ {{ serial: A }}, {{ serial: B }}, {{ serial: C }} ], extraVdevs: {extra} }} ] }}"
+            ))
+        };
+        let three = "[ { disks: [ { serial: D }, { serial: E }, { serial: F } ] } ]";
+        let one = "[ { disks: [ { serial: D } ] }, { disks: [ { serial: E } ] } ]";
+        assert!(with("raidz1", three).is_empty());
+        assert!(with("stripe", one).is_empty());
+        assert!(has(
+            &with("raidz1", one),
+            "extraVdevs[1].disks: needs 3 disk(s) like the pool's first vdev, got 1"
+        ));
+        assert!(has(&with("stripe", three), "needs 1 disk(s)"));
+        assert!(has(&with("raidz1", "[ { disks: [] } ]"), "got 0"));
+        assert!(has(
+            &with(
+                "raidz1",
+                "[ { disks: [ { serial: D }, { serial: D }, { serial: B } ] } ]"
+            ),
+            "extraVdevs[0].disks[2]: serial B is already claimed at storage.pools[0].disks[1]"
+        ));
+
+        let e = errors(
+            "version: v1alpha1\nstorage: { pools: [ { name: tank, mode: import, guid: \"1\", extraVdevs: [ { disks: [] } ] } ] }",
+        );
+        assert!(has(&e, "extraVdevs[0].disks: no disks"), "{e:?}");
     }
 
     #[test]

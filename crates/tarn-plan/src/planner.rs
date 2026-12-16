@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use tarn_config::{
-    Config, Deployment, DiskRef, ID_BASE, Pool as PoolCfg, PoolMode, Reference, Workload, props,
+    Config, Deployment, DiskRef, ExtraVdev, ID_BASE, Layout, Pool as PoolCfg, PoolMode, Reference,
+    Workload, props,
 };
 use tarn_zfs::{Pool, Vdev};
 
@@ -17,6 +18,7 @@ struct Planner<'a> {
     creates: Vec<Step>,
     imports: Vec<Step>,
     replaces: Vec<Step>,
+    vdevs: Vec<Step>,
     spares: Vec<Step>,
     datasets: Vec<Step>,
     blockers: Vec<String>,
@@ -81,6 +83,7 @@ pub fn plan(cfg: &Config, obs: &Observed) -> Plan {
         p.creates,
         p.imports,
         p.replaces,
+        p.vdevs,
         p.spares,
         p.datasets,
         system_steps(cfg, obs),
@@ -272,9 +275,12 @@ impl<'a> Planner<'a> {
                 guid,
                 read_only: pool.read_only,
             });
-            if !pool.spares.is_empty() || self.with_datasets.contains(pool.name.as_str()) {
+            if !pool.spares.is_empty()
+                || !pool.extra_vdevs.is_empty()
+                || self.with_datasets.contains(pool.name.as_str())
+            {
                 self.warnings.push(format!(
-                    "spares and datasets of pool {} are reconciled once it is imported; apply again afterwards",
+                    "extra vdevs, spares and datasets of pool {} are reconciled once it is imported; apply again afterwards",
                     pool.name
                 ));
             }
@@ -323,13 +329,18 @@ impl<'a> Planner<'a> {
         if self.blockers.len() > before {
             return;
         }
+        let layout = pool.layout.expect("validated: create has a layout");
+        let vdev_type = layout.vdev_keyword().map(String::from);
+        let first = match layout {
+            Layout::Stripe => disks.len(),
+            _ => 1,
+        };
+        for (i, v) in pool.extra_vdevs.iter().enumerate() {
+            self.add_vdev(pool, &vdev_type, v, first + i + 1, obs);
+        }
         self.creates.push(Step::CreatePool {
             pool: pool.name.clone(),
-            vdev_type: pool
-                .layout
-                .expect("validated: create has a layout")
-                .vdev_keyword()
-                .map(String::from),
+            vdev_type,
             disks,
             spare_disks,
             root_properties: root_properties
@@ -346,31 +357,14 @@ impl<'a> Planner<'a> {
     /// Replace the pool's devices the config no longer names with configured
     /// disks that aren't in the pool, when there are as many of each. They pair
     /// up in order. Anything else is ambiguous and only warned about.
+    ///
+    /// Extra vdevs the pool has none of are added. Their disks never replace others.
     fn members(&mut self, pool: &PoolCfg, live: &Pool, obs: &Observed) {
-        let mut new = Vec::new();
-        let mut missing = false;
-        for r in &pool.disks {
-            match obs.disks.iter().find(|d| matches(&d.disk, r)) {
-                Some(d) if d.member_of.as_deref() == Some(pool.name.as_str()) => {}
-                Some(d) => new.push((r, d.disk.name.as_str())),
-                None => {
-                    missing = true;
-                    self.warnings.push(format!(
-                        "pool {}: configured disk {r} is not attached",
-                        pool.name
-                    ));
-                }
-            }
-        }
-        if new.is_empty() {
-            return;
-        }
         let named: BTreeSet<&str> = obs
             .disks
             .iter()
             .filter(|d| {
-                pool.disks
-                    .iter()
+                pool.data_disks()
                     .chain(&pool.spares)
                     .any(|r| matches(&d.disk, r))
             })
@@ -384,6 +378,64 @@ impl<'a> Planner<'a> {
             .flat_map(settled_leaves)
             .filter(|name| !named.contains(name))
             .collect();
+
+        let data: BTreeSet<&str> = live
+            .status
+            .vdevs
+            .iter()
+            .flat_map(Vdev::leaves)
+            .map(|v| v.name.as_str())
+            .collect();
+        let (added, present): (Vec<&ExtraVdev>, Vec<&ExtraVdev>) =
+            pool.extra_vdevs.iter().partition(|v| {
+                let mut attached = obs
+                    .disks
+                    .iter()
+                    .filter(|d| v.disks.iter().any(|r| matches(&d.disk, r)))
+                    .peekable();
+                // One whose disks are all gone may be what the pool is missing.
+                (old.is_empty() || attached.peek().is_some())
+                    && !attached
+                        .flat_map(|d| &d.member_devices)
+                        .any(|m| data.contains(m.as_str()))
+            });
+
+        let mut new = Vec::new();
+        let mut missing = false;
+        for r in pool
+            .disks
+            .iter()
+            .chain(present.into_iter().flat_map(|v| &v.disks))
+        {
+            match obs.disks.iter().find(|d| matches(&d.disk, r)) {
+                Some(d) if d.member_of.as_deref() == Some(pool.name.as_str()) => {}
+                Some(d) => new.push((r, d.disk.name.as_str())),
+                None => {
+                    missing = true;
+                    self.warnings.push(format!(
+                        "pool {}: configured disk {r} is not attached",
+                        pool.name
+                    ));
+                }
+            }
+        }
+        if !added.is_empty() {
+            let mismatch = if !old.is_empty() {
+                Some(format!(
+                    "the config must name every disk the pool has, and doesn't name {}; \
+                     to replace all disks of an extra vdev instead, list the new ones in disks",
+                    old.join(", ")
+                ))
+            } else if missing || !new.is_empty() {
+                Some("the config names other disks that aren't in the pool".into())
+            } else {
+                None
+            };
+            self.expand(pool, live, &added, mismatch, obs);
+        }
+        if new.is_empty() {
+            return;
+        }
         if missing || old.len() != new.len() {
             for (r, name) in new {
                 self.warnings.push(format!(
@@ -396,6 +448,11 @@ impl<'a> Planner<'a> {
                     "pool {}: to replace a disk, put the new one in its place in the config; not named there now: {}",
                     pool.name,
                     old.join(", ")
+                ));
+            } else if !missing {
+                self.warnings.push(format!(
+                    "pool {}: to add a vdev, list its disks in extraVdevs, not among those of another",
+                    pool.name
                 ));
             }
             return;
@@ -414,6 +471,65 @@ impl<'a> Planner<'a> {
                     disk,
                 });
             }
+        }
+    }
+
+    /// Add vdevs to an existing pool, if it is fit for that, they are like the
+    /// ones it has, and the config is right about the rest: `mismatch` says why not.
+    fn expand(
+        &mut self,
+        pool: &PoolCfg,
+        live: &Pool,
+        added: &[&ExtraVdev],
+        mismatch: Option<String>,
+        obs: &Observed,
+    ) {
+        let shape = shape(pool, live).and_then(|s| mismatch.map_or(Ok(s), Err));
+        let (vdev_type, width) = match shape {
+            Ok(s) => s,
+            Err(why) => {
+                self.blockers
+                    .push(format!("pool {}: can't add a vdev: {why}", pool.name));
+                return;
+            }
+        };
+        for (i, v) in added.iter().enumerate() {
+            if v.disks.len() == width {
+                let vdevs = live.status.vdevs.len() + i + 1;
+                self.add_vdev(pool, &vdev_type, v, vdevs, obs);
+            } else {
+                self.blockers.push(format!(
+                    "pool {}: can't add a vdev: its {} vdevs have {width} disk(s) each, and the new one has {}",
+                    pool.name,
+                    vdev_type.as_deref().unwrap_or("single-disk"),
+                    v.disks.len()
+                ));
+            }
+        }
+    }
+
+    fn add_vdev(
+        &mut self,
+        pool: &PoolCfg,
+        vdev_type: &Option<String>,
+        vdev: &ExtraVdev,
+        vdevs: usize,
+        obs: &Observed,
+    ) {
+        let before = self.blockers.len();
+        let (devices, disks) = vdev
+            .disks
+            .iter()
+            .filter_map(|r| self.claim(&pool.name, r, obs))
+            .unzip();
+        if self.blockers.len() == before {
+            self.vdevs.push(Step::AddVdev {
+                pool: pool.name.clone(),
+                vdev_type: vdev_type.clone(),
+                devices,
+                disks,
+                vdevs,
+            });
         }
     }
 
@@ -611,6 +727,34 @@ impl Planner<'_> {
             }
         }
         steps
+    }
+}
+
+/// The type and width that all of a pool's data vdevs share, if it is fit to
+/// get another. ZFS skips its own check of this when a pool's vdevs differ.
+fn shape(pool: &PoolCfg, live: &Pool) -> Result<(Option<String>, usize), String> {
+    if pool.read_only || live.read_only {
+        return Err("it is read-only".into());
+    }
+    if live.health != "ONLINE" {
+        return Err(format!("it is {}", live.health));
+    }
+    if live.status.resilvering() {
+        return Err("it is resilvering".into());
+    }
+    let mut shapes = live.status.vdevs.iter().map(|v| match v.children.len() {
+        0 => (None, 1),
+        n => (v.name.rsplit_once('-').map(|(kind, _)| kind), n),
+    });
+    let first = shapes.next().ok_or("it has no data vdevs")?;
+    if shapes.any(|s| s != first) {
+        return Err("the vdevs it has differ in layout or number of disks".into());
+    }
+    match first {
+        (None | Some("mirror" | "raidz1" | "raidz2" | "raidz3"), width) => {
+            Ok((first.0.map(String::from), width))
+        }
+        (Some(kind), _) => Err(format!("Tarn doesn't manage {kind} vdevs")),
     }
 }
 

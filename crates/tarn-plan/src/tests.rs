@@ -15,9 +15,9 @@ struct Host {
 }
 
 impl Host {
-    /// Four blank disks sda..sdd with serials A..D and WWNs 0x...a..0x...d.
+    /// Six blank disks sda..sdf with serials A..F and WWNs 0x...a..0x...f.
     fn new() -> Self {
-        let disks = ["a", "b", "c", "d"]
+        let disks = ["a", "b", "c", "d", "e", "f"]
             .iter()
             .map(|n| {
                 (
@@ -774,12 +774,279 @@ fn unclear_replacements_are_only_warned_about() {
         let p = h.plan(&CREATE.replace(from, to).replace("raidz1", "stripe"));
         assert!(p.is_noop(), "{:?}", p.steps);
         assert!(has(&p.warnings, "serial D (sdd) is not part of the pool"));
+        assert_eq!(
+            has(&p.warnings, "list its disks in extraVdevs"),
+            from == "{ serial: B }"
+        );
     }
     // The failed disk is still in the config beside the new one.
     h.inv.remove("sdb");
     let p = h.plan(&CREATE.replace("{ serial: B }", "{ serial: B }, { serial: D }"));
     assert!(p.is_noop(), "{:?}", p.steps);
     assert!(has(&p.warnings, "not named there now"), "{:?}", p.warnings);
+}
+
+/// `layout` pool tank on `disks`, with `extra` as its extraVdevs.
+fn pool(layout: &str, disks: &str, extra: &[&str]) -> String {
+    let list = |names: &str| -> String {
+        let refs: Vec<String> = names
+            .split(' ')
+            .map(|n| format!("{{ serial: {n} }}"))
+            .collect();
+        format!("disks: [ {} ]", refs.join(", "))
+    };
+    let extra: Vec<String> = extra.iter().map(|v| format!("{{ {} }}", list(v))).collect();
+    format!(
+        "version: v1alpha1\nstorage:\n  pools:\n    - {{ name: tank, mode: create, layout: {layout}, {}, extraVdevs: [ {} ] }}\n",
+        list(disks),
+        extra.join(", ")
+    )
+}
+
+/// The same pool once it exists.
+fn imported(h: &Host, yaml: &str) -> String {
+    let guid = h.zfs.pools().unwrap()[0].guid;
+    let layout = yaml.split("layout: ").nth(1).unwrap();
+    let layout = layout.split(',').next().unwrap();
+    yaml.replace(
+        &format!("mode: create, layout: {layout}"),
+        &format!("mode: import, guid: \"{guid}\""),
+    )
+}
+
+#[test]
+fn an_extra_vdev_is_added_once_with_approval() {
+    let h = Host::new();
+    h.apply_approved(&pool("raidz1", "A B C", &[]));
+    let cfg = imported(&h, &pool("raidz1", "A B C", &["D E F"]));
+    let p = h.plan(&cfg);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    assert_eq!(
+        p.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "add a raidz1 vdev to pool tank on /dev/disk/by-id/wwn-0x500000000000000d (sdd), \
+          /dev/disk/by-id/wwn-0x500000000000000e (sde), /dev/disk/by-id/wwn-0x500000000000000f (sdf); \
+          the pool then has 2 raidz1 vdevs of 3 disks each; this can't be undone"
+        ]
+    );
+    assert!(matches!(
+        h.apply(&cfg, None),
+        Err(ApplyError::NeedsApproval { .. })
+    ));
+    h.apply_approved(&cfg);
+    let vdevs = h.zfs.pools().unwrap()[0].status.vdevs.clone();
+    assert_eq!(vdevs.len(), 2);
+    assert_eq!(vdevs[1].children.len(), 3);
+
+    let again = h.plan(&cfg);
+    assert!(again.is_noop() && again.blockers.is_empty(), "{again:?}");
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    let flat = h.plan(&imported(&h, &pool("raidz1", "A B C D E F", &[])));
+    assert!(flat.is_noop() && flat.warnings.is_empty(), "{flat:?}");
+}
+
+#[test]
+fn a_pool_can_be_created_with_extra_vdevs() {
+    for (layout, disks, extra, vdevs) in [
+        ("mirror", "A B", &["C D", "E F"][..], 3),
+        ("stripe", "A B", &["C"], 3),
+    ] {
+        let h = Host::new();
+        let cfg = pool(layout, disks, extra);
+        let p = h.plan(&cfg);
+        assert!(matches!(p.steps[0], Step::CreatePool { .. }));
+        assert_eq!(p.steps.len(), 1 + extra.len());
+        assert!(
+            matches!(p.steps.last(), Some(Step::AddVdev { vdevs: n, .. }) if *n == vdevs),
+            "{:?}",
+            p.steps
+        );
+        h.apply_approved(&cfg);
+        assert_eq!(h.zfs.pools().unwrap()[0].status.vdevs.len(), vdevs);
+        assert!(h.plan(&cfg).is_noop());
+    }
+
+    let h = Host::new();
+    let cfg = pool("mirror", "A B", &["C D"]);
+    h.zfs.fail_next("add_vdev");
+    let p = h.plan(&cfg);
+    apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
+    assert!(matches!(h.plan(&cfg).steps[..], [Step::AddVdev { .. }]));
+}
+
+#[test]
+fn a_changed_disk_list_never_adds_a_vdev() {
+    let h = Host::new();
+    h.apply_approved(&pool("mirror", "A B", &["C D"]));
+    let plan = |disks, extra: &[&str]| h.plan(&imported(&h, &pool("mirror", disks, extra)));
+
+    let p = plan("A B", &["C E"]);
+    assert!(
+        matches!(&p.steps[..], [Step::ReplaceDisk { old_disk: Some(old), disk, .. }] if old == "sdd" && disk == "sde"),
+        "{:?}",
+        p.steps
+    );
+    let p = plan("E F", &["C D"]);
+    assert!(matches!(
+        p.steps[..],
+        [Step::ReplaceDisk { .. }, Step::ReplaceDisk { .. }]
+    ));
+    for extra in [&[][..], &["C D"]] {
+        let p = plan("A B E F", extra);
+        assert!(
+            !p.steps.iter().any(|s| matches!(s, Step::AddVdev { .. })),
+            "{:?}",
+            p.steps
+        );
+    }
+    // Either a swap of both, or one to add beside a vdev the config forgot.
+    let p = plan("A B", &["E F"]);
+    assert!(p.is_noop(), "{:?}", p.steps);
+    assert!(
+        has(
+            &p.blockers,
+            "doesn't name /dev/disk/by-id/wwn-0x500000000000000c"
+        ),
+        "{:?}",
+        p.blockers
+    );
+}
+
+#[test]
+fn vdevs_are_only_added_when_the_config_is_right_about_the_pool() {
+    let h = Host::new();
+    h.apply_approved(&pool("mirror", "A B", &[]));
+    for (disks, extra, why) in [
+        (
+            "A C",
+            &["D E"][..],
+            "doesn't name /dev/disk/by-id/wwn-0x500000000000000b",
+        ),
+        (
+            "A B",
+            &["D"],
+            "its mirror vdevs have 2 disk(s) each, and the new one has 1",
+        ),
+        ("A B", &["D E F"], "and the new one has 3"),
+        ("A B", &["D GONE"], "no disk with serial GONE is attached"),
+        (
+            "A B C",
+            &["D E"],
+            "names other disks that aren't in the pool",
+        ),
+        (
+            "A B GONE",
+            &["D E"],
+            "names other disks that aren't in the pool",
+        ),
+    ] {
+        let cfg = imported(&h, &pool("mirror", disks, extra));
+        let p = h.plan(&cfg);
+        assert!(has(&p.blockers, why), "{why}: {:?}", p.blockers);
+        assert!(!p.steps.iter().any(|s| matches!(s, Step::AddVdev { .. })));
+    }
+
+    // ZFS itself would accept any vdev next to ones that already differ.
+    h.zfs.add_vdev("tank", None, &["/dev/sdc".into()]).unwrap();
+    let cfg = imported(&h, &pool("mirror", "A B C", &["D E"]));
+    assert!(has(&h.plan(&cfg).blockers, "differ in layout"));
+}
+
+#[test]
+fn only_a_healthy_writable_pool_gets_a_vdev() {
+    let h = Host::new();
+    h.apply_approved(&pool("mirror", "A B", &[]));
+    let cfg = imported(&h, &pool("mirror", "A B", &["C D"]));
+    h.zfs.set_health("tank", "DEGRADED");
+    assert_eq!(
+        h.plan(&cfg).blockers,
+        ["pool tank: can't add a vdev: it is DEGRADED"]
+    );
+    h.zfs.set_health("tank", "ONLINE");
+    let scan = |function: &str| tarn_zfs::Scan {
+        function: function.into(),
+        state: "SCANNING".into(),
+        start_time: 1,
+        end_time: 0,
+        to_examine: 2,
+        issued: 1,
+        errors: 0,
+    };
+    h.zfs.set_scan("tank", Some(scan("RESILVER")));
+    assert!(has(&h.plan(&cfg).blockers, "it is resilvering"));
+    h.zfs.set_scan("tank", Some(scan("SCRUB")));
+    assert!(h.plan(&cfg).blockers.is_empty());
+    let read_only = cfg.replace("mode: import", "readOnly: true, mode: import");
+    assert!(has(&h.plan(&read_only).blockers, "it is read-only"));
+
+    // Once the vdev is there, the pool's state is no reason to block a plan.
+    h.apply_approved(&cfg);
+    h.zfs.set_health("tank", "DEGRADED");
+    assert!(h.plan(&cfg).blockers.is_empty());
+    h.inv.remove("sdc");
+    h.inv.remove("sdd");
+    let p = h.plan(&cfg);
+    assert!(p.is_noop() && p.blockers.is_empty(), "{p:?}");
+    assert!(has(&p.warnings, "serial D is not attached"));
+}
+
+#[test]
+fn an_exported_pool_is_imported_before_it_is_expanded() {
+    let h = Host::new();
+    h.zfs
+        .add_exported_pool("tank", 77, vec!["/dev/sda1".into(), "/dev/sdb1".into()]);
+    let cfg = pool("stripe", "A B", &["C"])
+        .replace("mode: create, layout: stripe", "mode: import, guid: \"77\"");
+    let p = h.plan(&cfg);
+    assert!(matches!(p.steps[..], [Step::ImportPool { .. }]));
+    assert!(has(&p.warnings, "extra vdevs, spares and datasets"));
+    h.apply_approved(&cfg);
+    let p = h.plan(&cfg);
+    assert_eq!(
+        p.steps[0].to_string(),
+        "add a single-disk vdev to pool tank on /dev/disk/by-id/wwn-0x500000000000000c (sdc); \
+         the pool then has 3 single-disk vdevs; this can't be undone"
+    );
+    h.apply_approved(&cfg);
+    assert!(h.plan(&cfg).is_noop());
+
+    let swapped = cfg.replace("serial: C", "serial: D");
+    assert!(has(
+        &h.plan(&swapped).blockers,
+        "list the new ones in disks"
+    ));
+    let swapped = cfg
+        .replace("{ serial: B }", "{ serial: B }, { serial: D }")
+        .replace("{ disks: [ { serial: C } ] }", "");
+    assert!(
+        matches!(h.plan(&swapped).steps[..], [Step::ReplaceDisk { .. }]),
+        "{swapped}"
+    );
+}
+
+#[test]
+fn disks_of_an_extra_vdev_are_claimed_like_any_other() {
+    let h = Host::new();
+    h.apply_approved(&pool("mirror", "A B", &[]));
+    let cfg = imported(&h, &pool("mirror", "A B", &["C D"]));
+    h.inv.set_signatures("sdd", vec![Signature::Zfs]);
+    assert!(has(&h.plan(&cfg).blockers, "to storage.wipe"));
+    let wiped = format!("{cfg}  wipe: [ {{ serial: D }} ]\n");
+    let p = h.plan(&wiped);
+    assert!(
+        matches!(p.steps[..], [Step::WipeDisk { .. }, Step::AddVdev { .. }]),
+        "{:?}",
+        p.steps
+    );
+
+    h.inv.remove("sdc");
+    let e = apply(&p, Some(&p.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
+    assert!(e.to_string().contains("no longer resolves"), "{e}");
+    assert_eq!(h.zfs.pools().unwrap()[0].status.vdevs.len(), 1);
+
+    h.zfs.add_spare("tank", "/dev/sde".as_ref()).unwrap();
+    let cfg = imported(&h, &pool("mirror", "A B", &["E F"]));
+    assert!(has(&h.plan(&cfg).blockers, "already part of pool tank"));
 }
 
 #[test]

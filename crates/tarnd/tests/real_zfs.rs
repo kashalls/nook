@@ -85,7 +85,7 @@ fn host() -> Host {
         .prefix("tarn-zfs")
         .tempdir_in("/var/tmp")
         .unwrap();
-    let disks = (0..3).map(|i| (file_disk(dir.path(), i), vec![])).collect();
+    let disks = (0..6).map(|i| (file_disk(dir.path(), i), vec![])).collect();
     Host {
         inv: FakeInventory::new(disks),
         zfs: CliZfs::system().with_search_dirs(vec![dir.path().to_path_buf()]),
@@ -341,4 +341,90 @@ fn replaces_a_failed_disk() {
         [h.vdev(0).to_str().unwrap(), h.vdev(2).to_str().unwrap()]
     );
     assert!(h.plan(&swapped).steps.is_empty());
+}
+
+#[test]
+fn expands_a_mirror_and_a_raidz_pool() {
+    if !enabled() {
+        return;
+    }
+    for (layout, first, second) in [
+        ("mirror", &[0, 1][..], &[2, 3][..]),
+        ("raidz1", &[0, 1, 2], &[3, 4, 5]),
+    ] {
+        let h = host();
+        let pool = format!("tarnadd{layout}{}", std::process::id());
+        let _guard = PoolGuard(pool.clone());
+        let disks = |ids: &[usize]| {
+            let refs: Vec<String> = ids
+                .iter()
+                .map(|i| format!("{{ serial: FILE{i} }}"))
+                .collect();
+            format!("disks: [ {} ]", refs.join(", "))
+        };
+        let head = "version: v1alpha1\nstorage:\n  pools:\n";
+        h.apply(&format!(
+            "{head}    - {{ name: {pool}, mode: create, layout: {layout}, {}, properties: {{ ashift: \"12\" }} }}\n",
+            disks(first)
+        ));
+        let live = || {
+            let pools = h.zfs.pools().unwrap();
+            pools.into_iter().find(|x| x.name == pool).unwrap()
+        };
+        let import = |extra: &[usize]| {
+            format!(
+                "{head}    - {{ name: {pool}, mode: import, guid: \"{}\", {}, extraVdevs: [ {{ {} }} ] }}\n",
+                live().guid,
+                disks(first),
+                disks(extra)
+            )
+        };
+
+        let narrow = h.plan(&import(&second[1..]));
+        assert!(
+            narrow
+                .blockers
+                .iter()
+                .any(|b| b.contains("the new one has")),
+            "{:?}",
+            narrow.blockers
+        );
+        let single = h.zfs.add_vdev(&pool, None, &[h.vdev(second[0])]);
+        let refused = single.unwrap_err().to_string();
+        assert!(
+            refused.contains("mismatched replication level"),
+            "{refused}"
+        );
+
+        let before = live().size;
+        let cfg = import(second);
+        let p = h.apply(&cfg);
+        assert!(
+            matches!(&p.steps[..], [Step::AddVdev { vdevs: 2, .. }]),
+            "{:?}",
+            p.steps
+        );
+        let after = live();
+        assert_eq!(after.health, "ONLINE");
+        assert!(after.size > before);
+        let vdevs = &after.status.vdevs;
+        assert_eq!(vdevs.len(), 2, "{vdevs:?}");
+        for (vdev, disks) in vdevs.iter().zip([first, second]) {
+            assert!(vdev.name.starts_with(&format!("{layout}-")), "{vdev:?}");
+            let paths: Vec<&Path> = vdev.children.iter().map(|c| Path::new(&c.name)).collect();
+            let want: Vec<PathBuf> = disks.iter().map(|i| h.vdev(*i)).collect();
+            assert_eq!(paths, want);
+        }
+        let again = h.plan(&cfg);
+        assert!(
+            again.steps.is_empty() && again.blockers.is_empty(),
+            "{again:?}"
+        );
+
+        zpool(&["export", &pool]);
+        let p = h.apply(&cfg);
+        assert!(matches!(&p.steps[..], [Step::ImportPool { .. }]));
+        let again = h.plan(&cfg);
+        assert!(again.steps.is_empty(), "{:?}", again.steps);
+    }
 }

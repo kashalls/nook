@@ -320,6 +320,13 @@ impl<R: Runner> Zfs for CliZfs<R> {
         .map(drop)
     }
 
+    fn add_vdev(&self, pool: &str, vdev_type: Option<&str>, devices: &[PathBuf]) -> Result<()> {
+        let mut args = vec![s("add"), s(pool)];
+        args.extend(vdev_type.map(s));
+        args.extend(devices.iter().map(|d| d.display().to_string()));
+        self.zpool(Kind::Change, args).map(drop)
+    }
+
     fn replace(&self, pool: &str, old: &str, device: &Path) -> Result<()> {
         // `zpool replace` doesn't accept the partition paths `status -P` prints
         // for whole disks, so look up the device's GUID: the same tree, named by GUID.
@@ -672,6 +679,19 @@ errors: No known data errors
         assert_eq!(
             script.calls.lock().unwrap()[0],
             "zpool create -o ashift=12 -O compression=zstd tank raidz2 /d/a /d/b /d/c spare /d/s"
+        );
+    }
+
+    #[test]
+    fn adds_vdevs_without_force() {
+        let script = Script::new(vec![(0, "", ""), (0, "", "")]);
+        let z = CliZfs::new(&script);
+        z.add_vdev("tank", Some("raidz1"), &["/d/a".into(), "/d/b".into()])
+            .unwrap();
+        z.add_vdev("tank", None, &["/d/c".into()]).unwrap();
+        assert_eq!(
+            *script.calls.lock().unwrap(),
+            ["zpool add tank raidz1 /d/a /d/b", "zpool add tank /d/c"]
         );
     }
 

@@ -87,6 +87,19 @@ impl PoolStatus {
             .collect()
     }
 
+    /// Whether a disk is being rebuilt or replaced, or waits to be.
+    pub fn resilvering(&self) -> bool {
+        fn rebuilding(v: &Vdev) -> bool {
+            v.name.starts_with("replacing-")
+                || v.note.as_deref().is_some_and(|n| n.contains("resilver"))
+                || v.children.iter().any(rebuilding)
+        }
+        self.scan
+            .as_deref()
+            .is_some_and(|s| s.starts_with("resilver") && s.contains("in progress"))
+            || self.vdevs.iter().any(rebuilding)
+    }
+
     pub fn spares(&self) -> &[Vdev] {
         self.groups.get("spares").map(Vec::as_slice).unwrap_or(&[])
     }
@@ -170,6 +183,9 @@ pub trait Zfs: Send + Sync {
     fn mount(&self, pool: &str) -> Result<()>;
     fn create_pool(&self, req: &CreatePool) -> Result<()>;
     fn add_spare(&self, pool: &str, device: &std::path::Path) -> Result<()>;
+    /// Add a data vdev of `vdev_type`, or a single disk if `None`. Never
+    /// forced, so ZFS refuses one that doesn't match the pool's others.
+    fn add_vdev(&self, pool: &str, vdev_type: Option<&str>, devices: &[PathBuf]) -> Result<()>;
     /// Start replacing the device `status` calls `old` with `device`. The old
     /// one leaves the pool once the resilver is done.
     fn replace(&self, pool: &str, old: &str, device: &std::path::Path) -> Result<()>;

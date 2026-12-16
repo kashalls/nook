@@ -28,7 +28,7 @@ You describe a host in one YAML file and apply it with `tarnctl`. There is no sh
 
 | Area | What you get |
 | --- | --- |
-| [Storage](/guides/storage) | Create or import ZFS pools, manage datasets, replace disks, scrub, and snapshot on a schedule |
+| [Storage](/guides/storage) | Create, import or expand ZFS pools, manage datasets, replace disks, scrub, and snapshot on a schedule |
 | [File sharing](/guides/sharing) | NFS from the host; SMB from a container |
 | [Workloads](/guides/workloads) | Containers with their own network and user IDs, and access only to the datasets you bind |
 | [Monitoring](/guides/monitoring) | Prometheus metrics, alert rules, an event stream, a live dashboard and log shipping |
@@ -42,7 +42,7 @@ Workloads, and SMB with them, need version 0.3 or newer.
 
 - Replication.
 - A published image of the SMB server. You can [build it yourself](/guides/sharing#smb).
-- Adding data disks to an existing pool. Spares can be added, and disks replaced.
+- Adding single disks to an existing raidz or mirror vdev. Pools [grow by whole vdevs](/guides/storage#add-disks-to-a-pool).
 - Listing snapshots, and events for them.
 - Kerberos for NFS.
 - Client certificates for log shipping.

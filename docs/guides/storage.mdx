@@ -1,6 +1,6 @@
 ---
 title: "Storage"
-description: "Create and import pools, manage datasets, replace disks and keep snapshots."
+description: "Create, import and expand pools, manage datasets, replace disks and keep snapshots."
 ---
 
 Storage is declared under [`storage`](/reference/config#storage) in the config. Tarn only touches disks that the config names, by WWN or serial. `tarnctl disks` shows both.
@@ -63,6 +63,61 @@ storage:
 - **Removal.** Datasets are never destroyed. One you take out of the config is reported and left alone.
 - **Properties.** Encryption and volume properties aren't supported yet.
 
+## Add disks to a pool
+
+A pool grows by a whole vdev: another mirror, or another raidz with as many disks as the ones it has. A `stripe` grows by single disks.
+
+<Warning>
+This can't be undone. The disks stay in the pool for as long as it exists, and losing any one vdev loses the pool.
+</Warning>
+
+<Steps>
+  <Step title="Name the disks the pool has">
+    All of them have to be in the config, in `disks` or `extraVdevs`. If the pool was imported without its disks, add them to `disks`. `tarnctl disks` shows which those are.
+  </Step>
+  <Step title="Add the new vdev">
+    List its disks in `extraVdevs`, not in `disks`:
+
+    ```yaml
+    storage:
+      pools:
+        - name: tank
+          mode: import
+          guid: "1234567890123456789"
+          disks:
+            - { serial: ZCH0AAA1 }
+            - { serial: ZCH0AAA2 }
+            - { serial: ZCH0AAA3 }
+            - { serial: ZCH0AAA4 }
+          extraVdevs:
+            - disks:
+                - { serial: ZCH0BBB1 }
+                - { serial: ZCH0BBB2 }
+                - { serial: ZCH0BBB3 }
+                - { serial: ZCH0BBB4 }
+    ```
+
+    Disks that already hold data need an entry in [`storage.wipe`](#disks-that-already-hold-data).
+  </Step>
+  <Step title="Plan and approve">
+    `tarnctl plan` names every disk and what the pool looks like afterwards. Check both, then apply with the plan's hash.
+  </Step>
+</Steps>
+
+Keep the entry afterwards: it now describes the pool, and applying it again does nothing. To replace a disk of that vdev, [swap it](#replace-a-disk) in its list.
+
+The plan is blocked if:
+
+- the pool isn't `ONLINE`, is resilvering or is read-only;
+- the new vdev's layout or number of disks would differ from the others, or they already differ from each other;
+- the pool has a disk that the config doesn't name, or the config names one for an existing vdev that isn't in the pool.
+
+An exported pool is imported first. Apply again to add the vdev.
+
+ZFS itself refuses a vdev whose disks differ in size by more than 16 MiB, and Tarn never forces it.
+
+Adding a single disk to an existing raidz vdev (RAIDZ expansion) or to a mirror isn't supported.
+
 ## Replace a disk
 
 <Steps>
@@ -70,7 +125,7 @@ storage:
     Find its serial with `tarnctl disks`.
   </Step>
   <Step title="Swap it in the config">
-    Put the new disk in the old one's place in the pool's `disks` list. If it already holds data, name it in `storage.wipe` too. Several disks swapped at once pair up in order.
+    Put the new disk in the old one's place in the pool's `disks` or `extraVdevs` list. If it already holds data, name it in `storage.wipe` too. Several disks swapped at once pair up in order. An `extraVdevs` entry of only new disks is a vdev to add, so to replace all the disks of one, or the only one, list the new ones in `disks` instead.
   </Step>
   <Step title="Plan and approve">
     `tarnctl plan` shows which device it replaces. Apply with the plan's hash.
