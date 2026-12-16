@@ -278,18 +278,26 @@ fn import_guid_mismatches_block() {
 }
 
 #[test]
-fn a_pool_another_system_may_still_use_is_not_imported() {
+fn a_pool_another_system_may_still_use_is_taken_over_only_with_approval() {
     let h = Host::new();
     h.zfs.add_exported_pool("tank", 77, vec![]);
     h.zfs
         .set_import_status("The pool was last accessed by another system.");
     let p = h.plan(IMPORT);
-    assert!(p.steps.is_empty(), "{:?}", p.steps);
     assert!(
-        has(&p.blockers, "export it there first"),
+        matches!(p.steps[..], [Step::TakeOverPool { guid: 77, .. }]),
         "{:?}",
-        p.blockers
+        p.steps
     );
+    assert!(p.steps[0].to_string().contains("switch it off first"));
+    assert!(p.needs_approval() && has(&p.warnings, "exporting it"));
+    assert!(matches!(
+        h.apply(IMPORT, None),
+        Err(ApplyError::NeedsApproval { .. })
+    ));
+    assert!(h.zfs.calls().is_empty(), "{:?}", h.zfs.calls());
+    h.apply(IMPORT, Some(&p.hash)).unwrap();
+    assert_eq!(h.zfs.calls(), ["take over 77 readonly=false", "mount tank"]);
 }
 
 #[test]

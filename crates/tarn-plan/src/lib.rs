@@ -4,7 +4,7 @@
 //! Safety rules enforced here:
 //! - only disks named in the config are ever touched, matched by WWN or serial;
 //! - a disk with any existing signature is wiped only if `storage.wipe` names its serial;
-//! - pools are imported by GUID, never forced, never upgraded;
+//! - pools are imported by GUID, never upgraded, and by force only as an approved takeover;
 //! - datasets are never destroyed; unmanaged ones are reported;
 //! - a pool only grows by whole vdevs like those it has, listed in `extraVdevs`;
 //! - destructive steps need the plan's hash as approval, so a stale plan can't be applied;
@@ -57,6 +57,13 @@ pub enum Step {
     },
     #[serde(rename_all = "camelCase")]
     ImportPool {
+        pool: String,
+        guid: u64,
+        read_only: bool,
+    },
+    /// Import a pool that another system used last and didn't export.
+    #[serde(rename_all = "camelCase")]
+    TakeOverPool {
         pool: String,
         guid: u64,
         read_only: bool,
@@ -186,14 +193,16 @@ impl Step {
         }
     }
 
-    /// Steps that write to disks which may hold data, adding a vdev, which can't
-    /// be undone, going back to older data, and keeping fewer snapshots, which
-    /// destroys the oldest. Property changes are never destructive because
-    /// properties that can discard data are not accepted.
+    /// Steps that write to disks which may hold data, taking over a pool, which
+    /// another system may be writing to, adding a vdev, which can't be undone,
+    /// going back to older data, and keeping fewer snapshots, which destroys the
+    /// oldest. Property changes are never destructive because properties that can
+    /// discard data are not accepted.
     pub fn destructive(&self) -> bool {
         match self {
             Step::WipeDisk { .. }
             | Step::CreatePool { .. }
+            | Step::TakeOverPool { .. }
             | Step::AddSpare { .. }
             | Step::AddVdev { .. }
             | Step::ReplaceDisk { .. }
@@ -252,6 +261,16 @@ impl fmt::Display for Step {
             } => write!(
                 f,
                 "import pool {pool} (guid {guid}){}",
+                if *read_only { " read-only" } else { "" }
+            ),
+            Step::TakeOverPool {
+                pool,
+                guid,
+                read_only,
+            } => write!(
+                f,
+                "take over pool {pool} (guid {guid}){}: another system used it last and didn't export it; \
+                 if that system can still reach its disks, switch it off first, or the pool is destroyed",
                 if *read_only { " read-only" } else { "" }
             ),
             Step::AddSpare { pool, device, .. } => {

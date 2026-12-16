@@ -271,19 +271,24 @@ impl<'a> Planner<'a> {
                 ));
                 return;
             }
-            if status.contains("last accessed by another system") {
-                self.blockers.push(format!(
-                    "pool {} (guid {guid}) was last used by another system, which didn't export it; \
-                     export it there first, so that two systems never write to it at once",
-                    pool.name
-                ));
-                return;
-            }
-            self.imports.push(Step::ImportPool {
-                pool: pool.name.clone(),
-                guid,
-                read_only: pool.read_only,
-            });
+            let (name, read_only) = (pool.name.clone(), pool.read_only);
+            self.imports
+                .push(if status.contains("last accessed by another system") {
+                    self.warnings.push(format!(
+                        "pool {name}: exporting it on the system that used it last is safer than taking it over"
+                    ));
+                    Step::TakeOverPool {
+                        pool: name,
+                        guid,
+                        read_only,
+                    }
+                } else {
+                    Step::ImportPool {
+                        pool: name,
+                        guid,
+                        read_only,
+                    }
+                });
             if !pool.spares.is_empty()
                 || !pool.extra_vdevs.is_empty()
                 || self.with_datasets.contains(pool.name.as_str())
