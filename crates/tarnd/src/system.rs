@@ -112,7 +112,8 @@ fn dns(root: &Path) -> Vec<String> {
 }
 
 /// The kernel creates bond0, sit0 and the like whether or not anything uses them,
-/// so an interface without hardware counts only when it isn't down.
+/// so an interface without hardware counts only when it isn't down. The links that
+/// `tarn-workload` gives containers never do: nobody can connect to the host there.
 fn interfaces(root: &Path) -> Vec<Interface> {
     let Ok(dir) = std::fs::read_dir(root.join("sys/class/net")) else {
         return Vec::new();
@@ -127,7 +128,7 @@ fn interfaces(root: &Path) -> Vec<Interface> {
                     .is_ok_and(|s| s.trim() != "down")
         })
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "lo")
+        .filter(|n| n != "lo" && !n.starts_with("tarn-w"))
         .map(|name| {
             let attr = |a: &str| {
                 read(root, &format!("sys/class/net/{name}/{a}"))
@@ -262,6 +263,7 @@ mod tests {
         w("sys/class/net/enp2s0/device/vendor", "0x8086\n");
         w("sys/class/net/enp2s0/operstate", "down\n");
         w("sys/class/net/bond0/operstate", "down\n");
+        w("sys/class/net/tarn-w0/operstate", "up\n");
         w("sys/class/net/bonding_masters", "bond0\n");
         w("etc/resolv.conf", "nameserver 127.0.0.53\n");
         w("run/systemd/resolve/resolv.conf", "nameserver 10.0.2.3\n");
