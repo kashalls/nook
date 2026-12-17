@@ -13,6 +13,7 @@ description: "What each workflow checks, how a release is made, and how to verif
 | `csi` | Changes to the driver for Kubernetes or its chart, and a `v*` tag | Builds its image and installs it in a cluster with the chart. For a tag, publishes both |
 | `web` | Changes to the web UI or the API, and a `v*` tag | Builds its image and opens its pages. For a tag, publishes it |
 | `homebrew` | Changes to the formula | Checks the formula |
+| `install` | Changes to the install scripts | Installs `nookctl` with them on Linux, macOS and Windows |
 | `release` | A `v*` tag | Builds, signs and publishes everything |
 
 `ci` and `release` share `build.yaml`, which doesn't run by itself.

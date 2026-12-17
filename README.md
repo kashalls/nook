@@ -40,7 +40,15 @@ nookctl plan -f nook.yaml     # shows every step; changes nothing
 nookctl apply -f nook.yaml    # anything that destroys data needs the plan's hash
 ```
 
+Install `nookctl` on Linux or macOS, or [on Windows](docs/install.mdx):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kashalls/nook/main/docs/install.sh | sh
+```
+
 ## Documentation
+
+Read them at [nook.ok8.sh](https://nook.ok8.sh/), or here:
 
 | | |
 | --- | --- |
