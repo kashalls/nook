@@ -27,6 +27,10 @@ variable "SAMBA_TAGS" {
   default = "nook/samba"
 }
 
+variable "TOOLBOX_TAGS" {
+  default = "nook/toolbox"
+}
+
 variable "CSI_TAGS" {
   default = "ghcr.io/kashalls/nook-csi:dev"
 }
@@ -166,6 +170,13 @@ target "samba-image" {
     "nook/samba"  = "target:samba"
   }
   tags = split(",", SAMBA_TAGS)
+}
+
+# What `nookctl toolbox` runs.
+target "toolbox-image" {
+  inherits = ["_package"]
+  context  = "stagex/workloads/toolbox"
+  tags     = split(",", TOOLBOX_TAGS)
 }
 
 # The storage driver for Kubernetes, not part of the OS either.

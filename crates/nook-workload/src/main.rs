@@ -14,16 +14,17 @@ mod mounts;
 mod network;
 #[cfg(target_os = "linux")]
 mod run;
+#[cfg(target_os = "linux")]
+mod toolbox;
 
 #[cfg(target_os = "linux")]
 mod linux {
     use std::path::PathBuf;
 
     use clap::{Parser, Subcommand};
-    use nook_config::NEXT;
+    use nook_config::{NEXT, TOOLBOX};
 
-    /// Tells systemd not to try again: whoever asked is told instead, and the
-    /// workload still runs its old image.
+    /// Tells systemd not to try again: whoever asked is told instead.
     const NO_RETRY: i32 = 3;
 
     #[derive(Parser)]
@@ -51,6 +52,8 @@ mod linux {
         Connect { name: String },
         /// Undo `connect`.
         Disconnect { name: String },
+        /// Be the toolbox, for the admin who opened it.
+        Toolbox,
         /// Map a process's users, once it says it is ready.
         #[command(hide = true)]
         MapIds { pid: u32, base: u32 },
@@ -76,7 +79,8 @@ mod linux {
             // Units pass their instance name, which anyone who can start units
             // can choose.
             anyhow::ensure!(
-                nook_config::valid_label(name.strip_suffix(NEXT).unwrap_or(&name)),
+                name == TOOLBOX
+                    || nook_config::valid_label(name.strip_suffix(NEXT).unwrap_or(&name)),
                 "{name:?} is not a workload's name"
             );
             Ok(Self {
@@ -93,7 +97,7 @@ mod linux {
     pub fn main() -> anyhow::Result<()> {
         match Args::parse().step {
             Step::Fetch { name } => match crate::image::fetch(&Paths::new(name.clone())?) {
-                Err(e) if name.ends_with(NEXT) => {
+                Err(e) if name.ends_with(NEXT) || name == TOOLBOX => {
                     eprintln!("Error: {e:?}");
                     std::process::exit(NO_RETRY)
                 }
@@ -106,6 +110,7 @@ mod linux {
             Step::Release { name } => crate::mounts::release(&Paths::new(name)?),
             Step::Connect { name } => crate::network::connect(&Paths::new(name)?),
             Step::Disconnect { name } => crate::network::disconnect(&Paths::new(name)?),
+            Step::Toolbox => crate::toolbox::run(&Paths::new(TOOLBOX.into())?),
             Step::MapIds { pid, base } => crate::run::map_ids(pid, base),
         }
     }

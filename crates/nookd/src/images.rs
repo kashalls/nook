@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use nook_config::Config;
+use nook_config::{Config, TOOLBOX_IMAGE};
 use nook_oci::{Client, Https, Reference};
 
 const CA_CERTIFICATES: &str = "/etc/ssl/certs/ca-certificates.crt";
@@ -24,6 +24,21 @@ fn digest(image: &Reference) -> Result<Reference, String> {
         digest: Some(digest),
         ..image.clone()
     })
+}
+
+/// The image to open a toolbox from: `image`, or Nook's own for this version.
+pub fn toolbox(image: &str) -> Result<String, String> {
+    let image = match image {
+        "" => format!("{TOOLBOX_IMAGE}:{}", crate::service::VERSION),
+        i => i.into(),
+    };
+    let name: Reference = image.parse().map_err(|e| format!("{e}"))?;
+    if name.digest.is_some() {
+        return Ok(image);
+    }
+    digest(&name)
+        .map(|i| i.to_string())
+        .map_err(|e| format!("{image}: {e}"))
 }
 
 /// Give every workload's image its digest. Returns why, for each that can't be

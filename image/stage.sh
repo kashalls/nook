@@ -22,6 +22,7 @@ install -D -m 0644 ../dist/systemd/nook-healthy.service ../dist/systemd/nook-log
     ../dist/systemd/nook-fetch@.service ../dist/systemd/nook-pack@.service \
     ../dist/systemd/nook-mount@.service ../dist/systemd/nook-network@.service \
     ../dist/systemd/nook-workload@.service ../dist/systemd/nook-nvme.service \
+    ../dist/systemd/nook-toolbox.service \
     -t extra/usr/lib/systemd/system/
 install -D -m 0644 ../dist/systemd/resolved-workloads.conf \
     extra/usr/lib/systemd/resolved.conf.d/nook-workloads.conf

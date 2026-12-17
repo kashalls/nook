@@ -1,0 +1,55 @@
+---
+title: "Toolbox"
+description: "A shell on a host that has none, for when the API isn't enough."
+---
+
+The host has no shell. For the rare thing that neither the API nor the config can do, such as looking into a pool that won't import, `nookctl` opens a toolbox: a container with a shell and full access to the host.
+
+```sh
+nookctl toolbox
+```
+
+```text
+tank-01's toolbox: downloading its image
+toolbox:/# zpool import
+   pool: tank
+...
+toolbox:/# exit
+```
+
+Or run one command. Its input, output and exit code are passed on, so it works in scripts and pipes:
+
+```sh
+nookctl toolbox -- zdb -l /dev/sda1
+nookctl toolbox -- cat /host/etc/fstab > fstab
+```
+
+It also works in [maintenance mode](/guides/updates#maintenance-mode), where no pool is in use. It needs the network to download its image.
+
+## What's in it
+
+- The host's files are in `/host`. The OS itself, `/usr`, is read-only there too.
+- `host COMMAND` runs one of the host's own programs, with the host's files and mounts. `zpool`, `zfs`, `zdb`, `smartctl`, `systemctl`, `journalctl` and `nft` do that without it.
+- BusyBox, `bash`, `curl`, `fdisk`, `jq`, `nano`, `rsync`, `ssh`, `strace` and `tmux`.
+
+What you put in `/tmp` is gone when it closes, and the rest of its own files can't be changed.
+
+<Warning>
+You are root on the host, and nothing you do here is checked or planned. Nook notices changes to pools and datasets only when you next plan.
+</Warning>
+
+## Who can open it
+
+Only an `admin` certificate, and only the one that signed for it can use it. One toolbox can be open at a time, for an hour unless `--for` says otherwise, up to 12 hours. It closes when you leave or lose the connection, and takes every program you started in it along.
+
+The host shows each one in `nookctl events`, and in its log.
+
+## Another image
+
+Nook's image has to carry the signature of the workflow that publishes it. To use one of your own, name it with its digest. `--image` is all that vouches for it:
+
+```sh
+nookctl toolbox --image docker.io/library/alpine@sha256:...
+```
+
+It needs `sh`, and `setsid` for a terminal. `host` is only in Nook's: `nsenter -t 1 -m -- COMMAND` does the same.

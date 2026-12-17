@@ -1,0 +1,68 @@
+# What `nookctl toolbox` runs: a shell and tools for repairing a host. The
+# host's own programs aren't in it. /usr/local/bin/host runs those.
+FROM stagex/pallet-clang-gnu-busybox AS collect
+COPY --from=stagex/core-acl . /
+COPY --from=stagex/core-attr . /
+COPY --from=stagex/core-bash . /
+COPY --from=stagex/core-busybox . /
+COPY --from=stagex/core-bzip2 . /
+COPY --from=stagex/core-ca-certificates . /
+COPY --from=stagex/core-curl . /
+COPY --from=stagex/core-file . /
+COPY --from=stagex/core-libzstd . /
+COPY --from=stagex/core-ncurses . /
+COPY --from=stagex/core-openssl . /
+COPY --from=stagex/core-readline . /
+COPY --from=stagex/core-util-linux . /
+COPY --from=stagex/core-xxhash . /
+COPY --from=stagex/core-xz . /
+COPY --from=stagex/core-zlib . /
+COPY --from=stagex/user-elfutils . /
+COPY --from=stagex/user-jq . /
+COPY --from=stagex/user-libevent . /
+COPY --from=stagex/user-nano . /
+COPY --from=stagex/user-openssh . /
+COPY --from=stagex/user-rsync . /
+COPY --from=stagex/user-strace . /
+COPY --from=stagex/user-tmux . /
+RUN --network=none <<-EOF
+	set -eu
+	mkdir -p /rootfs/usr/bin /rootfs/usr/share/terminfo /rootfs/etc/ssl
+	: >/tmp/missing
+	for name in bash blkid busybox curl fdisk findmnt jq lsblk lsns nano nsenter rsync scp sfdisk ssh strace tmux wipefs; do
+		program=$(command -v "$name") || { echo "$name" >>/tmp/missing; continue; }
+		cp -L "$program" "/rootfs/usr/bin/$name"
+		ldd "$program" >/tmp/libraries 2>&1 || true
+		sed -n "/^Error\|not found/s/^/$name: /p" /tmp/libraries >>/tmp/missing
+		grep -o '/[^ ]*\.so[^ ]*' /tmp/libraries >>/tmp/files || true
+	done
+	cat /tmp/missing
+	test ! -s /tmp/missing
+	sort -u /tmp/files | while read -r file; do
+		dir=$(cd "$(dirname "$file")" && pwd -P)
+		mkdir -p "/rootfs$dir"
+		cp -L "$file" "/rootfs$dir/"
+	done
+	for name in $(busybox --list); do
+		[ -e "/rootfs/usr/bin/$name" ] || ln -s busybox "/rootfs/usr/bin/$name"
+	done
+	for term in linux screen screen-256color tmux tmux-256color vt100 xterm xterm-256color; do
+		find /usr/share/terminfo -name "$term" | while read -r file; do
+			mkdir -p "/rootfs$(dirname "$file")"
+			cp -L "$file" "/rootfs$file"
+		done
+	done
+	test -n "$(find /rootfs/usr/share/terminfo -name xterm-256color)"
+	cp -rL /etc/ssl/certs /rootfs/etc/ssl/
+	ln -s /host/run/systemd/resolve/stub-resolv.conf /rootfs/etc/resolv.conf
+	du -sh /rootfs
+EOF
+
+FROM stagex/core-filesystem
+COPY --from=collect /rootfs/ /
+COPY bin/ /usr/local/bin/
+COPY etc/ /etc/
+USER 0:0
+ENV PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT []
+CMD ["/bin/sh", "-l"]

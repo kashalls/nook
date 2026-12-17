@@ -17,9 +17,10 @@ use nook_api::v1alpha1::{
     RebootResponse, ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse,
     RollBackRequest, RollBackResponse, SendSnapshotRequest, SetNvmeKeyRequest, SetNvmeKeyResponse,
     SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest,
-    SystemRequest, SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse,
-    UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest,
-    VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    SystemRequest, SystemResponse, ToolboxImageRequest, ToolboxImageResponse, ToolboxInput,
+    ToolboxOutput, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
+    UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest, VersionResponse,
+    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
     send_snapshot_request as wire,
 };
 use nook_config::Config;
@@ -31,7 +32,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
+
+#[cfg(unix)]
+use nook_api::v1alpha1::{OpenToolbox, toolbox_input};
 
 use crate::events::Hub;
 use crate::replicate::{QUEUE, Replicator};
@@ -56,15 +60,23 @@ fn image_version() -> String {
 
 /// An approval from the wire, signed by the key of the caller's certificate.
 fn approval_of<T>(req: &Request<T>, a: nook_api::v1alpha1::Approval) -> Approval {
+    approval_by(certificate(req), a)
+}
+
+/// The caller's certificate, DER.
+fn certificate<T>(req: &Request<T>) -> Vec<u8> {
+    req.peer_certs()
+        .and_then(|c| c.first().map(|c| c.to_vec()))
+        .unwrap_or_default()
+}
+
+fn approval_by(cert: Vec<u8>, a: nook_api::v1alpha1::Approval) -> Approval {
     Approval {
         digest: a.digest,
         host: a.host,
         not_after: a.not_after,
         signature: a.signature,
-        cert: req
-            .peer_certs()
-            .and_then(|c| c.first().map(|c| c.to_vec()))
-            .unwrap_or_default(),
+        cert,
     }
 }
 
@@ -80,6 +92,8 @@ pub struct Service {
     pub replicator: Arc<Replicator>,
     /// One for each stream that other hosts may fetch at once.
     pub sends: Arc<Semaphore>,
+    /// Where the toolbox listens once it's open.
+    pub toolbox: PathBuf,
 }
 
 /// How many snapshots other hosts may fetch at once.
@@ -190,6 +204,7 @@ impl nook_api::Nook for Service {
     type EventsStream = ReceiverStream<Result<Event, Status>>;
     type SnapshotsStream = tokio_stream::Iter<std::vec::IntoIter<Result<Snapshot, Status>>>;
     type WorkloadLogsStream = ReceiverStream<Result<LogLine, Status>>;
+    type ToolboxStream = ReceiverStream<Result<ToolboxOutput, Status>>;
 
     async fn events(
         &self,
@@ -505,6 +520,83 @@ impl nook_api::Nook for Service {
             format!("{what} requested by {who}"),
         ));
         Ok(Response::new(RebootResponse {}))
+    }
+
+    #[cfg(unix)]
+    async fn toolbox_image(
+        &self,
+        req: Request<ToolboxImageRequest>,
+    ) -> Result<Response<ToolboxImageResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let image = req.into_inner().image;
+        let image = tokio::task::spawn_blocking(move || crate::images::toolbox(&image))
+            .await
+            .map_err(internal)?
+            .map_err(Status::unavailable)?;
+        Ok(Response::new(ToolboxImageResponse { image }))
+    }
+
+    #[cfg(unix)]
+    async fn toolbox(
+        &self,
+        req: Request<Streaming<ToolboxInput>>,
+    ) -> Result<Response<Self::ToolboxStream>, Status> {
+        allow(&req, Role::Admin)?;
+        let (who, cert) = (caller(&req), certificate(&req));
+        let mut input = req.into_inner();
+        let Some(ToolboxInput {
+            part: Some(toolbox_input::Part::Open(open)),
+        }) = input.message().await?
+        else {
+            return Err(Status::invalid_argument("no toolbox to open"));
+        };
+        let OpenToolbox {
+            image,
+            seconds,
+            approval,
+        } = open;
+        let approval = approval.map(|a| approval_by(cert, a));
+        let (i, w) = (image.clone(), who.clone());
+        self.blocking(move |h| h.open_toolbox(&i, seconds, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Warning,
+            "toolbox.opened",
+            "host",
+            format!("{who} opened a toolbox from {image} for {seconds} s"),
+        ));
+        let (tx, out) = mpsc::channel(QUEUE);
+        let (host, events, socket) = (self.host.clone(), self.events.clone(), self.toolbox.clone());
+        tokio::spawn(async move {
+            let mut how = String::new();
+            if let Err(e) = crate::toolbox::relay(host, &socket, input, &tx).await {
+                how = format!(": {}", e.message());
+                let _ = tx.send(Err(e)).await;
+            }
+            events.publish(event(
+                Severity::Info,
+                "toolbox.closed",
+                "host",
+                format!("the toolbox of {who} closed{how}"),
+            ));
+        });
+        Ok(Response::new(ReceiverStream::new(out)))
+    }
+
+    #[cfg(not(unix))]
+    async fn toolbox_image(
+        &self,
+        _: Request<ToolboxImageRequest>,
+    ) -> Result<Response<ToolboxImageResponse>, Status> {
+        Err(Status::unimplemented("a toolbox needs Linux"))
+    }
+
+    #[cfg(not(unix))]
+    async fn toolbox(
+        &self,
+        _: Request<Streaming<ToolboxInput>>,
+    ) -> Result<Response<Self::ToolboxStream>, Status> {
+        Err(Status::unimplemented("a toolbox needs Linux"))
     }
 
     async fn workloads(

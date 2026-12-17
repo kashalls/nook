@@ -56,4 +56,6 @@ Passphrases and keys of encrypted datasets pass through both to ZFS, and are nev
 
 For [replication](/guides/replication), `nookd` only moves the bytes. A compromised one could read what any other host is allowed to fetch, and could feed a false stream to a copy, but couldn't name a dataset that the config doesn't.
 
+A [toolbox](/guides/toolbox) is root on the host, so it trusts nothing in between. An admin signs for the image's digest, the time it may stay open and the running boot. The toolbox then only talks to that admin's certificate, over a TLS connection inside the one to `nookd`, which passes it on without being able to read it or type anything. What isn't proven is the host's side: a compromised `nookd` could pretend to be a toolbox and see what you type into it.
+
 Every `zpool` and `zfs` command except `zfs send` and `zfs receive`, which can take days, has a time limit, so a hung one can't hold the host's lock forever: 60 seconds for queries and 30 minutes for changes, set with `nook-helper --zfs-query-timeout` and `--zfs-change-timeout`.

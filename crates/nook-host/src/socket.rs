@@ -62,6 +62,13 @@ enum Request {
         approval: Option<Approval>,
         caller: String,
     },
+    Toolbox {},
+    OpenToolbox {
+        image: String,
+        seconds: u64,
+        approval: Option<Approval>,
+        caller: String,
+    },
     Workloads {},
     ActOnWorkload {
         name: String,
@@ -207,6 +214,13 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
             approval,
             caller,
         } => reply(host.reboot(maintenance, approval.as_ref(), &caller)),
+        Request::Toolbox {} => reply(host.toolbox()),
+        Request::OpenToolbox {
+            image,
+            seconds,
+            approval,
+            caller,
+        } => reply(host.open_toolbox(&image, seconds, approval.as_ref(), &caller)),
         Request::Workloads {} => reply(host.workloads()),
         Request::ActOnWorkload {
             name,
@@ -430,6 +444,25 @@ impl Host for Remote {
     ) -> Result<(), HostError> {
         self.call(&Request::Upgrade {
             version: version.into(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
+    fn toolbox(&self) -> Result<crate::toolbox::State, HostError> {
+        self.call(&Request::Toolbox {})
+    }
+
+    fn open_toolbox(
+        &self,
+        image: &str,
+        seconds: u64,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::OpenToolbox {
+            image: image.into(),
+            seconds,
             approval: approval.cloned(),
             caller: caller.into(),
         })
@@ -697,6 +730,8 @@ mod tests {
             updates(c: bool) -> Updates;
             upgrade(v: &str, a: Option<&Approval>, c: &str) -> ();
             reboot(m: bool, a: Option<&Approval>, c: &str) -> ();
+            toolbox() -> crate::toolbox::State;
+            open_toolbox(i: &str, s: u64, a: Option<&Approval>, c: &str) -> ();
             workloads() -> WorkloadList;
             act_on_workload(n: &str, x: Action, a: Option<&Approval>, c: &str) -> ();
             plan_rollback(n: &str) -> Plan;
