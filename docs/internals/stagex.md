@@ -22,6 +22,7 @@ StageX's own systemd is built for containers. It has `sysupdate`, `tmpfiles`, `n
 | Rust toolchain, clang, cmake, perl, meson, ninja, gperf | StageX pallets and packages |
 | musl, OpenSSL, zlib, xz, libffi, attr, acl, libcap, util-linux, elfutils, kmod, libaio, json-c, argon2, tpm2-tss, libseccomp, gpg, e2fsprogs, dosfstools, libevent, SQLite | StageX packages |
 | Kernel | **Ours.** StageX's server config plus `stagex/packages/linux/nook.config`: module signing by our key, lockdown, the hardening Talos uses, the console fonts, and [what's turned off](./image.md#kernel-our-own). |
+| GPU firmware | **Ours**, but not from source: the `amdgpu`, `i915` and `xe` files of the kernel's linux-firmware release. GPUs run it themselves, and their makers publish only binaries. |
 | OpenZFS 2.4.5 (supports Linux 4.18 to 7.3) | **Ours**, built against our kernel. The module is signed. |
 | systemd | **Ours**, with these turned on: systemd-boot and the stub, `repart`, `sysupdate`, `veritysetup`, `tmpfiles`, `networkd`, `resolved`, TPM2, OpenSSL, seccomp |
 | libcryptsetup (and device-mapper from lvm2, with its udev rules) | **Ours.** systemd-veritysetup needs it. |

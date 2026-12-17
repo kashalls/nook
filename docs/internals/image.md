@@ -23,9 +23,10 @@ The image is built from source on **StageX**, with **our own kernel** and **Open
 
 - A distribution kernel under Secure Boot only loads modules its vendor signed, so the ZFS module would need the vendor's key or a shim MOK enrolled at every console. Our kernel signs every module with our own key and refuses any module without a signature it trusts, Secure Boot or not.
 - The config is StageX's server config plus `stagex/packages/linux/nook.config`: module signing, lockdown, and the hardening Talos uses.
-- `nook.config` also turns off what a NAS on ZFS doesn't use: cluster and network storage clients, other disk filesystems, other RAID and volume managers, SCTP, IPVS, Open vSwitch, hosting virtual machines (KVM, vhost, Xen), GPU and media drivers, old ciphers, tracing and fault injection, and 32-bit programs. Built-in code starts on every boot whether it's used or not. The build fails if any line of `nook.config` didn't take effect.
+- `nook.config` also turns off what a NAS on ZFS doesn't use: cluster and network storage clients, other disk filesystems, other RAID and volume managers, SCTP, IPVS, Open vSwitch, hosting virtual machines (KVM, vhost, Xen), media drivers, old ciphers, tracing and fault injection, and 32-bit programs. Built-in code starts on every boot whether it's used or not. The build fails if any line of `nook.config` didn't take effect.
 - It turns on drive bay support, for bay numbers and lights: SES for SAS and SATA disks behind an expander or backplane, and NPEM for NVMe. A SATA backplane wired straight to the mainboard (SGPIO) isn't supported.
 - The console needs no GPU driver: it draws on the framebuffer the firmware sets up.
+- The drivers for Intel, AMD and virtio GPUs are modules, with the firmware the first two need. udev is told not to load them: `nook-gpu@.service` does, for a GPU that a workload was given, so a host that gives none away never runs them. An optional extension would keep them off other hosts' disks, but it would have to be signed, offered, updated and rolled back in step with the OS. That isn't worth it for what they add to a download.
 
 ### ZFS: build it ourselves, bake it into `/usr`
 

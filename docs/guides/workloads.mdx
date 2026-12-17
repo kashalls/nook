@@ -85,9 +85,17 @@ A workload sees none of the host's devices unless the config gives it some. `noo
 
 When the device is unplugged, the workload stops, and `nookctl workloads` shows `no device`. It starts again when the device is back.
 
-<Note>
-The image has no GPU drivers yet, so no GPU is listed there.
-</Note>
+### GPUs
+
+Intel and AMD GPUs work, and the virtio GPU of a virtual machine. NVIDIA's don't.
+
+```yaml
+    devices:
+      - device: /dev/dri/by-path/pci-0000:00:02.0-render
+        path: /dev/dri/renderD128
+```
+
+The workload can render, encode and decode, but not drive the GPU's screens. Several workloads can use the same one. A GPU's driver is loaded when the first workload is given it, so until then `nookctl devices` shows none for it.
 
 ## Signed images
 
