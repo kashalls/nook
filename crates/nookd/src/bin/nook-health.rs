@@ -1,5 +1,5 @@
 //! Decide whether this boot is healthy: nookd answers, ZFS is loaded and every
-//! pool of the last applied config is imported. Exits non-zero if that doesn't
+//! pool of the last applied config is imported, but in maintenance mode. Exits non-zero if that doesn't
 //! hold within the timeout, so the boot isn't blessed.
 
 #[cfg(unix)]
@@ -30,10 +30,13 @@ fn main() -> std::process::ExitCode {
 
     let args = Args::parse();
     let host = nook_host::Remote::new(&args.helper_socket);
+    let maintenance = nook_host::os::in_maintenance();
     let deadline = Instant::now() + Duration::from_secs(args.timeout);
     loop {
         let problems = match Store::open(&args.state_dir) {
-            Ok(store) => nookd::health::problems(&args.sys_root, args.api, &store, &host),
+            Ok(store) => {
+                nookd::health::problems(&args.sys_root, args.api, &store, &host, maintenance)
+            }
             Err(e) => vec![format!("can't open {}: {e}", args.state_dir.display())],
         };
         if problems.is_empty() {

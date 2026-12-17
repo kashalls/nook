@@ -77,8 +77,14 @@ pub fn upgrade_digest(version: &str, boot_id: &str) -> String {
 }
 
 /// What an admin approves to reboot the host during the boot `boot_id`.
-pub fn reboot_digest(boot_id: &str) -> String {
-    action_digest(&format!("reboot\nboot {boot_id}\n"))
+/// With `maintenance`, into maintenance mode.
+pub fn reboot_digest(maintenance: bool, boot_id: &str) -> String {
+    let what = if maintenance {
+        "reboot into maintenance mode"
+    } else {
+        "reboot"
+    };
+    action_digest(&format!("{what}\nboot {boot_id}\n"))
 }
 
 /// What an admin approves to `start`, `stop` or `restart` the workload `name`

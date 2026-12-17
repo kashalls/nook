@@ -26,17 +26,29 @@ pub fn missing_pools(config_yaml: Option<&str>, imported: &[&str]) -> Result<Vec
 }
 
 /// Everything wrong with this boot right now; empty when it is healthy.
-pub fn problems(sys_root: &Path, api: SocketAddr, store: &Store, host: &dyn Host) -> Vec<String> {
+pub fn problems(
+    sys_root: &Path,
+    api: SocketAddr,
+    store: &Store,
+    host: &dyn Host,
+    maintenance: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if TcpStream::connect_timeout(&api, Duration::from_secs(2)).is_err() {
         out.push(format!("nookd isn't listening on {api}"));
     }
-    out.extend(host_problems(sys_root, store, host));
+    out.extend(host_problems(sys_root, store, host, maintenance));
     out
 }
 
-/// Everything [`problems`] checks but whether nookd answers.
-pub fn host_problems(sys_root: &Path, store: &Store, host: &dyn Host) -> Vec<String> {
+/// Everything [`problems`] checks but whether nookd answers. In `maintenance`
+/// mode no pool has to be imported.
+pub fn host_problems(
+    sys_root: &Path,
+    store: &Store,
+    host: &dyn Host,
+    maintenance: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if !sys_root.join("module/zfs").exists() {
         out.push("the zfs module isn't loaded".to_string());
@@ -55,6 +67,9 @@ pub fn host_problems(sys_root: &Path, store: &Store, host: &dyn Host) -> Vec<Str
             return out;
         }
     };
+    if maintenance {
+        return out;
+    }
     let imported: Vec<&str> = pools.iter().map(|p| p.name.as_str()).collect();
     match missing_pools(latest.as_ref().map(|(_, y)| y.as_str()), &imported) {
         Ok(missing) => out.extend(

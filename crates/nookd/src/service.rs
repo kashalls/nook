@@ -22,6 +22,7 @@ use nook_api::v1alpha1::{
     WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse, send_snapshot_request as wire,
 };
 use nook_config::Config;
+use nook_host::os::{IN_MAINTENANCE, in_maintenance};
 use nook_host::workloads::MAX_LINES;
 use nook_host::{Action, ErrorKind, Host, HostError, Part};
 use nook_plan::Plan;
@@ -244,8 +245,16 @@ impl nook_api::Nook for Service {
         let (host, store) = (self.host.clone(), self.store.clone());
         let r = tokio::task::spawn_blocking(move || {
             let mut r = crate::system::gather(std::path::Path::new("/"));
-            r.problems =
-                crate::health::host_problems(std::path::Path::new("/sys"), &store, host.as_ref());
+            let maintenance = in_maintenance();
+            r.problems = crate::health::host_problems(
+                std::path::Path::new("/sys"),
+                &store,
+                host.as_ref(),
+                maintenance,
+            );
+            if maintenance {
+                r.problems.push(IN_MAINTENANCE.into());
+            }
             r
         })
         .await
@@ -263,6 +272,7 @@ impl nook_api::Nook for Service {
             commit: COMMIT.into(),
             hostname: self.hostname.clone().unwrap_or_else(nook_host::hostname),
             image_version: image_version(),
+            maintenance: in_maintenance(),
         }))
     }
 
@@ -455,14 +465,20 @@ impl nook_api::Nook for Service {
         allow(&req, Role::Admin)?;
         let who = caller(&req);
         let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let maintenance = req.get_ref().maintenance;
         let w = who.clone();
-        self.blocking(move |h| h.reboot(approval.as_ref(), &w))
+        self.blocking(move |h| h.reboot(maintenance, approval.as_ref(), &w))
             .await?;
+        let what = if maintenance {
+            "reboot into maintenance mode"
+        } else {
+            "reboot"
+        };
         self.events.publish(event(
             Severity::Warning,
             "os.reboot",
             "host",
-            format!("reboot requested by {who}"),
+            format!("{what} requested by {who}"),
         ));
         Ok(Response::new(RebootResponse {}))
     }

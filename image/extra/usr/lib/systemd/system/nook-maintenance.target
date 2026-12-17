@@ -1,0 +1,9 @@
+[Unit]
+Description=Nook maintenance mode
+Documentation=https://nook.ok8.sh/guides/updates#maintenance-mode
+# Instead of multi-user.target, which starts everything that is enabled.
+Requires=basic.target
+After=basic.target
+Conflicts=rescue.service rescue.target
+Wants=systemd-networkd.service nook-provision.service nook-helper.service nookd.service nook-console.service nook-logship.service
+AllowIsolate=yes

@@ -99,6 +99,15 @@ There is no shell in the image or the initrd, so emergency and rescue mode can't
 
 Nothing updates by itself: an admin asks for it through the API (below).
 
+## Maintenance mode
+
+The UKI has two profiles: the normal one and `maintenance`, with the same kernel and initrd, and its own signed command line and signed PCR values. systemd-boot lists them as two entries, and never picks the second by itself.
+
+- Its command line has `systemd.unit=nook-maintenance.target`. That target names the few services it starts, so a share, a workload or anything added later stays off. `zfs-import-cache.service` has a condition against it.
+- `nookctl reboot --maintenance` signs its own approval. The helper sets `LoaderEntryOneShot` to the running version's entry, which systemd-boot removes when it reads it.
+- The helper reads the mode from the kernel command line and refuses whatever needs a pool.
+- It never blesses a trial boot, because it says nothing about the pools. It does use up one of the new version's tries.
+
 ## First boot
 
 A fresh image has no certificates, and `nookd` won't start without them. `nookctl image prepare <image or disk> --pki ./pki` puts them there:

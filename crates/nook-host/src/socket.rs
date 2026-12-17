@@ -57,6 +57,7 @@ enum Request {
         caller: String,
     },
     Reboot {
+        maintenance: bool,
         approval: Option<Approval>,
         caller: String,
     },
@@ -199,7 +200,11 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
             approval,
             caller,
         } => reply(host.upgrade(&version, approval.as_ref(), &caller)),
-        Request::Reboot { approval, caller } => reply(host.reboot(approval.as_ref(), &caller)),
+        Request::Reboot {
+            maintenance,
+            approval,
+            caller,
+        } => reply(host.reboot(maintenance, approval.as_ref(), &caller)),
         Request::Workloads {} => reply(host.workloads()),
         Request::ActOnWorkload {
             name,
@@ -424,8 +429,14 @@ impl Host for Remote {
         })
     }
 
-    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
+    fn reboot(
+        &self,
+        maintenance: bool,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
         self.call(&Request::Reboot {
+            maintenance,
             approval: approval.cloned(),
             caller: caller.into(),
         })
@@ -678,7 +689,7 @@ mod tests {
             metrics() -> String;
             updates(c: bool) -> Updates;
             upgrade(v: &str, a: Option<&Approval>, c: &str) -> ();
-            reboot(a: Option<&Approval>, c: &str) -> ();
+            reboot(m: bool, a: Option<&Approval>, c: &str) -> ();
             workloads() -> WorkloadList;
             act_on_workload(n: &str, x: Action, a: Option<&Approval>, c: &str) -> ();
             plan_rollback(n: &str) -> Plan;

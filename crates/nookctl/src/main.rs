@@ -132,7 +132,12 @@ enum Cmd {
         reboot: bool,
     },
     /// Reboot the host.
-    Reboot,
+    Reboot {
+        /// Into maintenance mode, until the next reboot: the API answers, but no
+        /// pool is imported, and no share or workload starts.
+        #[arg(long)]
+        maintenance: bool,
+    },
     /// List the host's workloads and what each is doing.
     Workloads,
     /// Start, stop or restart a workload, or read its log.
@@ -453,6 +458,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             if !v.image_version.is_empty() {
                 println!("image:  {}", v.image_version);
             }
+            if v.maintenance {
+                println!("mode:   maintenance (`nookctl reboot` ends it)");
+            }
         }
         Cmd::Disks {
             cmd: Some(DisksCmd::Locate { disk, off }),
@@ -548,9 +556,9 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             let ctx = resolve(&cli.conn)?;
             upgrade::upgrade(&cli.conn, &ctx, to, reboot).await?;
         }
-        Cmd::Reboot => {
+        Cmd::Reboot { maintenance } => {
             let ctx = resolve(&cli.conn)?;
-            upgrade::reboot(&cli.conn, &ctx).await?;
+            upgrade::reboot(&cli.conn, &ctx, maintenance).await?;
         }
         Cmd::Users => user::list(&cli.conn).await?,
         Cmd::LogRequest => {

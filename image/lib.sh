@@ -106,6 +106,21 @@ up() {
     return 1
 }
 
+# wait_mode maintenance|normal: until the host answers in that mode.
+wait_mode() {
+    local now deadline=$((SECONDS + 180))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if c version >"$work/version" 2>/dev/null; then
+            now=normal
+            ! grep -q '^mode:   maintenance' "$work/version" || now=maintenance
+            [ "$now" != "$1" ] || return 0
+        fi
+        sleep 2
+    done
+    echo "the host never came up in $1 mode" >&2
+    return 1
+}
+
 # wait_pool PATTERN [SECONDS]: until `nookctl pools` shows PATTERN.
 wait_pool() {
     local deadline=$((SECONDS + ${2:-120}))

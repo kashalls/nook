@@ -163,8 +163,14 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
-    /// Reboot, with an admin's approval for this boot.
-    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError>;
+    /// Reboot, with an admin's approval for this boot. With `maintenance`, into
+    /// maintenance mode, which lasts until the reboot after that.
+    fn reboot(
+        &self,
+        maintenance: bool,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// The workloads last applied, and what each is doing.
     fn workloads(&self) -> Result<WorkloadList, HostError>;
     /// Start, stop or restart a workload, with an admin's approval for this boot.
@@ -309,6 +315,8 @@ pub struct Local {
     /// SMART readings, refreshed elsewhere; none with the fake backend.
     smart: Option<Arc<smart::Smart>>,
     snapshots: Mutex<snapshots::Report>,
+    /// The host booted into maintenance mode.
+    maintenance: bool,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
 }
@@ -325,12 +333,19 @@ impl Local {
             approvals,
             smart: None,
             snapshots: Mutex::default(),
+            maintenance: false,
             lock: Mutex::new(()),
         }
     }
 
     pub fn with_smart(mut self, smart: Arc<smart::Smart>) -> Self {
         self.smart = Some(smart);
+        self
+    }
+
+    /// Change nothing but the OS version: no pool is imported.
+    pub fn with_maintenance(mut self, on: bool) -> Self {
+        self.maintenance = on;
         self
     }
 
@@ -480,6 +495,19 @@ impl Local {
         // The guarded state is the host, not anything in memory, so a panic
         // while holding the lock leaves nothing to repair.
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`Self::guard`], for what needs the pools.
+    fn guard_pools(&self) -> Result<std::sync::MutexGuard<'_, ()>, HostError> {
+        self.has_pools()?;
+        Ok(self.guard())
+    }
+
+    fn has_pools(&self) -> Result<(), HostError> {
+        if self.maintenance {
+            return Err(HostError::new(ErrorKind::Precondition, os::IN_MAINTENANCE));
+        }
+        Ok(())
     }
 
     fn plan_locked(&self, cfg: &Config) -> Result<Plan, HostError> {
@@ -653,7 +681,7 @@ impl Host for Local {
     }
 
     fn plan(&self, cfg: &Config) -> Result<Plan, HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         self.plan_locked(cfg)
     }
 
@@ -663,7 +691,7 @@ impl Host for Local {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<Applied, HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         self.run_plan(self.plan_locked(cfg)?, approval, caller)
     }
 
@@ -741,10 +769,20 @@ impl Host for Local {
         Ok(())
     }
 
-    fn reboot(&self, approval: Option<&Approval>, caller: &str) -> Result<(), HostError> {
+    fn reboot(
+        &self,
+        maintenance: bool,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
         let _guard = self.guard();
         let u = self.os.updates(false).map_err(unavailable)?;
-        let signer = self.approve("rebooting", &reboot_digest(&u.boot_id), approval, caller)?;
+        let digest = reboot_digest(maintenance, &u.boot_id);
+        let signer = self.approve("rebooting", &digest, approval, caller)?;
+        if maintenance {
+            tracing::info!(%caller, %signer, "rebooting into maintenance mode");
+            return self.os.reboot_to_maintenance().map_err(unavailable);
+        }
         let next = u
             .installed
             .iter()
@@ -803,7 +841,7 @@ impl Host for Local {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         self.applied_workload(name)?;
         let boot_id = self.workloads.boot_id().map_err(unavailable)?;
         let verb = action.verb();
@@ -819,7 +857,7 @@ impl Host for Local {
     }
 
     fn plan_rollback(&self, name: &str) -> Result<Plan, HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         self.plan_rollback_locked(name)
     }
 
@@ -829,7 +867,7 @@ impl Host for Local {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<Applied, HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         self.run_plan(self.plan_rollback_locked(name)?, approval, caller)
     }
 
@@ -856,7 +894,7 @@ impl Host for Local {
                 "not a user name and an NT hash",
             ));
         }
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         let boot_id = self.workloads.boot_id().map_err(unavailable)?;
         let signer = self.approve(
             "setting a password",
@@ -903,7 +941,7 @@ impl Host for Local {
         if key.is_empty() || key.len() > MAX_KEY {
             return Err(HostError::new(ErrorKind::Invalid, "not a key"));
         }
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         let boot_id = self.workloads.boot_id().map_err(unavailable)?;
         let signer = self.approve(
             "unlocking a dataset",
@@ -963,7 +1001,7 @@ impl Host for Local {
     }
 
     fn provisioned(&self, who: &str, name: Option<&str>) -> Result<Provisioning, HostError> {
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         let who = provision::provisioner(self.sys.as_ref(), who)?;
         let (volumes, available) = self.volumes_of(&who).list(name)?;
         Ok(Provisioning {
@@ -982,7 +1020,7 @@ impl Host for Local {
         caller: &str,
     ) -> Result<(), HostError> {
         const WHAT: &str = "changing a provisioned volume";
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         let boot_id = self.workloads.boot_id().map_err(unavailable)?;
         let a = approval.ok_or_else(|| {
             HostError::new(
@@ -1013,7 +1051,7 @@ impl Host for Local {
                 "not a machine's NQN and a key with 32 bytes",
             ));
         }
-        let _guard = self.guard();
+        let _guard = self.guard_pools()?;
         let boot_id = self.workloads.boot_id().map_err(unavailable)?;
         let signer = self.approve(
             "setting a key",
@@ -1061,6 +1099,7 @@ impl Host for Local {
     }
 
     fn offers(&self, reader: &str) -> Result<Vec<Offer>, HostError> {
+        self.has_pools()?;
         let cfg = self.replication()?;
         Ok(replicate::offers(self.zfs.as_ref(), &cfg, reader))
     }
@@ -1181,13 +1220,13 @@ pub(crate) mod tests {
         let err = host.upgrade("0.2.0", Some(&ok), "t").unwrap_err();
         assert!(err.message.contains("already installed"), "{err}");
 
-        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
-        host.reboot(Some(&reboot), "t").unwrap();
+        let reboot = approve_digest(&pki, &reboot_digest(false, &u.boot_id));
+        host.reboot(false, Some(&reboot), "t").unwrap();
         let after = host.updates(true).unwrap();
         assert_eq!(after.running, "0.2.0");
         // An approval names the boot it was made in, so it can't be replayed after.
         assert_eq!(
-            host.reboot(Some(&reboot), "t").unwrap_err().kind,
+            host.reboot(false, Some(&reboot), "t").unwrap_err().kind,
             ErrorKind::Precondition
         );
     }
@@ -1400,6 +1439,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn maintenance_mode_is_a_reboot_of_its_own_and_changes_only_the_version() {
+        let pki = pki();
+        let host = fake(&pki);
+        let u = host.updates(false).unwrap();
+        let plain = approve_digest(&pki, &reboot_digest(false, &u.boot_id));
+        let err = host.reboot(true, Some(&plain), "t").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Precondition, "{err}");
+        let reboot = approve_digest(&pki, &reboot_digest(true, &u.boot_id));
+        host.reboot(true, Some(&reboot), "t").unwrap();
+
+        let host = fake(&pki).with_maintenance(true);
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+        for err in [
+            host.plan(&cfg).unwrap_err(),
+            host.apply(&cfg, None, "t").unwrap_err(),
+            host.unlock("tank/a", b"key", None, "t").unwrap_err(),
+            host.act_on_workload("web", Action::Start, None, "t")
+                .unwrap_err(),
+            host.provisioned("k8s", None).unwrap_err(),
+            host.offers("backup").unwrap_err(),
+        ] {
+            assert_eq!(err.message, os::IN_MAINTENANCE);
+        }
+        host.pools().unwrap();
+        let u = host.updates(true).unwrap();
+        let up = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
+        host.upgrade("0.2.0", Some(&up), "t").unwrap();
+        let reboot = approve_digest(&pki, &reboot_digest(false, &u.boot_id));
+        host.reboot(false, Some(&reboot), "t").unwrap();
+    }
+
+    #[test]
     fn reboots_refuse_a_version_that_cant_read_the_pools() {
         let pki = pki();
         let dir = tempfile::tempdir().unwrap();
@@ -1430,14 +1501,14 @@ pub(crate) mod tests {
         let u = host.updates(true).unwrap();
         let ok = approve_digest(&pki, &upgrade_digest("0.2.0", &u.boot_id));
         host.upgrade("0.2.0", Some(&ok), "t").unwrap();
-        let reboot = approve_digest(&pki, &reboot_digest(&u.boot_id));
-        let err = host.reboot(Some(&reboot), "t").unwrap_err();
+        let reboot = approve_digest(&pki, &reboot_digest(false, &u.boot_id));
+        let err = host.reboot(false, Some(&reboot), "t").unwrap_err();
         assert_eq!(err.kind, ErrorKind::Precondition);
         assert!(err.message.contains("pool tank: fast_dedup"), "{err}");
         assert!(!list.exists());
 
         // Marked bad, 0.2.0 is passed over and the host comes back on 0.1.0.
-        host.reboot(Some(&reboot), "t").unwrap();
+        host.reboot(false, Some(&reboot), "t").unwrap();
         assert_eq!(host.updates(true).unwrap().running, "0.1.0");
     }
 
