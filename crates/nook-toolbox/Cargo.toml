@@ -9,7 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-nook-api = { version = "0.3.0-rc.5", path = "../nook-api" }
+nook-api = { version = "0.3.0-rc.6", path = "../nook-api" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
