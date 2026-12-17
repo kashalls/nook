@@ -4,7 +4,7 @@
 use anyhow::ensure;
 use nook_api::pki::{self, approval};
 use nook_api::v1alpha1::{
-    NvmeHost, NvmeProvisioner, NvmeShare, NvmeSharesRequest, SetNvmeKeyRequest, VersionRequest,
+    NvmeProvisioner, NvmeShare, NvmeSharesRequest, SetNvmeKeyRequest, VersionRequest,
 };
 
 use crate::context::Context;
@@ -12,8 +12,8 @@ use crate::output::table;
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
-fn key_age(h: &NvmeHost) -> String {
-    match h.key_set {
+pub fn set_when(unix: u64) -> String {
+    match unix {
         0 => "none".into(),
         t => format!("set {}", nook_api::events::utc(t)),
     }
@@ -32,7 +32,7 @@ pub fn render(shares: &[NvmeShare]) -> String {
             } else {
                 [""; 3]
             };
-            let key = key_age(h);
+            let key = set_when(h.key_set);
             rows.push(
                 (share.map(String::from).into_iter())
                     .chain([h.name.clone(), key])
@@ -46,7 +46,7 @@ pub fn render(shares: &[NvmeShare]) -> String {
 fn render_provisioners(all: &[NvmeProvisioner]) -> String {
     let rows: Vec<Vec<String>> = (all.iter())
         .flat_map(|p| p.hosts.iter().map(move |h| (p, h)))
-        .map(|(p, h)| vec![p.name.clone(), h.name.clone(), key_age(h)])
+        .map(|(p, h)| vec![p.name.clone(), h.name.clone(), set_when(h.key_set)])
         .collect();
     table(&["PROVISIONER", "HOST", "KEY"], &rows)
 }

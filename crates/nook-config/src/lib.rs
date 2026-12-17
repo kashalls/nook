@@ -1,6 +1,7 @@
 //! Nook host configuration: the single declarative document applied to a host.
 
 mod image;
+mod iscsi;
 mod nvme;
 pub mod props;
 mod toolbox;
@@ -12,6 +13,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, SignedBy};
+pub use iscsi::{
+    ISCSI_DEVICES, ISCSI_PORT, ISCSI_SECRETS, IscsiDevice, IscsiSecret, IscsiSecrets, IscsiShare,
+    IscsiTarget, iscsi_name, iscsi_secret, valid_initiator, valid_iscsi_secret,
+};
 pub use nvme::{
     NVME_DEVICES, NVME_KEYS, NVME_PORT, NVME_PROVISIONED, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare,
     NvmeTarget, nvme_key, nvme_name, nvme_volume, valid_host_nqn, valid_nvme_key,
@@ -55,6 +60,8 @@ pub struct Shares {
     pub nfs: Vec<NfsExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nvme: Vec<NvmeShare>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iscsi: Vec<IscsiShare>,
 }
 
 /// A dataset exported over NFS by the kernel server.

@@ -61,6 +61,11 @@ service Nook {
   // Set or remove the key a host uses volumes with. Needs an admin's approval of
   // exactly that for the current boot.
   rpc SetNvmeKey(SetNvmeKeyRequest) returns (SetNvmeKeyResponse);
+  // The volumes offered over iSCSI, and which machines have a secret.
+  rpc IscsiShares(IscsiSharesRequest) returns (IscsiSharesResponse);
+  // Set or remove the secret a machine uses volumes with. Needs an admin's
+  // approval of exactly that for the current boot.
+  rpc SetIscsiSecret(SetIscsiSecretRequest) returns (SetIscsiSecretResponse);
   // The volumes that the calling provisioner made. Needs the provision role,
   // which allows this call and the next and no other.
   rpc Provisioned(ProvisionedRequest) returns (ProvisionedResponse);
@@ -226,6 +231,30 @@ message NvmeProvisioner {
   repeated NvmeHost hosts = 2;
 }
 
+message IscsiSharesRequest {}
+
+message IscsiInitiator {
+  // The machine's IQN, which is also its user name.
+  string name = 1;
+  // Unix seconds; 0 if it has none, and can't connect.
+  uint64 secret_set = 2;
+}
+
+message IscsiShare {
+  // What to connect to.
+  string iqn = 1;
+  string volume = 2;
+  // Whether the volume is there and one of the machines has a secret.
+  bool offered = 3;
+  repeated IscsiInitiator initiators = 4;
+}
+
+message IscsiSharesResponse {
+  repeated IscsiShare shares = 1;
+  // Changes with every boot. Approvals to set a secret name it.
+  string boot_id = 2;
+}
+
 message ProvisionedRequest {
   // Only this volume, if set.
   optional string name = 1;
@@ -310,6 +339,16 @@ message SetNvmeKeyRequest {
 }
 
 message SetNvmeKeyResponse {}
+
+message SetIscsiSecretRequest {
+  // The IQN of a machine in shares.iscsi.
+  string initiator = 1;
+  // 16 letters, digits, `-` and `_`; empty to remove it.
+  string secret = 2;
+  Approval approval = 3;
+}
+
+message SetIscsiSecretResponse {}
 
 message UnlockRequest {
   string dataset = 1;

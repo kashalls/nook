@@ -1,0 +1,97 @@
+---
+title: "iSCSI"
+description: "Use a volume on the host as a disk of a machine that can't use NVMe over TCP, such as a Windows PC."
+---
+
+iSCSI does the same as [NVMe over TCP](/guides/nvme): a [volume](/guides/storage#volumes) on the host becomes a disk of another machine. It's slower, so use it only where NVMe over TCP isn't supported: on Windows, older hypervisors, and Linux kernels without NVMe authentication.
+
+## Share a volume
+
+<Steps>
+  <Step title="Get the machine's name">
+    Every machine has an iSCSI Qualified Name (IQN).
+
+    <CodeGroup>
+    ```powershell Windows
+    Set-Service MSiSCSI -StartupType Automatic
+    Start-Service MSiSCSI
+    (Get-InitiatorPort -ConnectionType iSCSI).NodeAddress
+    ```
+    ```sh Linux
+    # from the package open-iscsi or iscsi-initiator-utils
+    sudo cat /etc/iscsi/initiatorname.iscsi
+    ```
+    </CodeGroup>
+  </Step>
+  <Step title="Share the volume with it">
+    ```yaml
+    host:
+      hostname: nas               # part of the share's name, so required
+    storage:
+      volumes:
+        - { name: tank/vm/games, size: 500G }
+    shares:
+      iscsi:
+        - volume: tank/vm/games
+          initiators: [ "iqn.1991-05.com.microsoft:desktop" ]
+    ```
+
+    Write the name in small letters.
+  </Step>
+  <Step title="Make its secret">
+    A machine can only connect with a secret. `nookctl` makes it and prints it once:
+
+    ```sh
+    nookctl iscsi-secret iqn.1991-05.com.microsoft:desktop
+    nookctl iscsi             # each share's IQN, and who has a secret
+    ```
+  </Step>
+  <Step title="Connect">
+    On the machine, with the share's IQN and the secret. The user name is the machine's own IQN.
+
+    <CodeGroup>
+    ```powershell Windows
+    New-IscsiTargetPortal -TargetPortalAddress nas.lan
+    Connect-IscsiTarget -NodeAddress iqn.2026-12.io.github.kashalls:nook:nas:tank:vm:games `
+      -AuthenticationType ONEWAYCHAP -ChapUsername iqn.1991-05.com.microsoft:desktop `
+      -ChapSecret '<secret>' -IsPersistent $true
+    ```
+    ```sh Linux
+    share=iqn.2026-12.io.github.kashalls:nook:nas:tank:vm:games
+    sudo iscsiadm -m discovery -t sendtargets -p nas.lan
+    set_() { sudo iscsiadm -m node -T "$share" -o update -n "node.session.auth.$1" -v "$2"; }
+    set_ authmethod CHAP
+    set_ username "$(sudo sed -n 's/^InitiatorName=//p' /etc/iscsi/initiatorname.iscsi)"
+    set_ password '<secret>'
+    sudo iscsiadm -m node -T "$share" --login
+    ```
+    </CodeGroup>
+
+    Then format the disk as you would any new one, in Disk Management on Windows or with `mkfs` on Linux.
+  </Step>
+</Steps>
+
+<Warning>
+  Don't share a volume with two machines at once unless its filesystem is made for that. Ordinary ones, such as NTFS, ext4 and XFS, are damaged when two machines mount them. The config doesn't accept a volume that is in both `shares.iscsi` and `shares.nvme`.
+</Warning>
+
+## What to know
+
+- **Security.** Secrets prove who connects, but nothing on the way is encrypted, so use a network you trust. The host accepts connections on port 3260 on all of its addresses. Any machine that reaches it can try, but only sees the volumes it gives a name in `initiators` for.
+- **Change or remove a secret.** `iscsi-secret` again makes a new one, and `--remove` takes it away. Both end that machine's connection at once, and no other's.
+- **Take a machine out of `initiators`** and its connection ends too. Its secret is deleted once no share names it, so it needs a new one to come back.
+- **Grow a volume** with a larger `size`, then have the machine look again: `Update-HostStorageCache` on Windows, `sudo iscsiadm -m session --rescan` on Linux. Then grow the filesystem on it.
+- **Space comes back.** What the machine deletes is freed on the host, if it discards it: Windows does by itself, and Linux with `fstrim`.
+- **Names.** In the share's IQN, capitals become small letters, and what an IQN can't have, such as `_`, becomes `-`. Rename the host and the shares' names change with it.
+
+## When a share isn't offered
+
+`nookctl iscsi` shows `OFFERED no` when nobody can connect:
+
+| Reason | What to do |
+| --- | --- |
+| None of its `initiators` has a secret | `nookctl iscsi-secret <initiator>` |
+| The volume is encrypted and locked | [Unlock it](/guides/storage#encrypted-datasets) |
+| Something else | The log of `nook-iscsi.service` says why, if you [ship logs](/guides/monitoring) |
+
+The metric `nook_iscsi_share_offered` has the same.

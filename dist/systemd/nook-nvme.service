@@ -8,9 +8,9 @@ After=modprobe@nvmet_tcp.service sys-kernel-config.mount zfs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/bin/nook-nvmet apply --wait 30
-ExecReload=/usr/local/bin/nook-nvmet apply --wait 5
-ExecStop=/usr/local/bin/nook-nvmet stop
+ExecStart=/usr/local/bin/nook-target nvme apply --wait 30
+ExecReload=/usr/local/bin/nook-target nvme apply --wait 5
+ExecStop=/usr/local/bin/nook-target nvme stop
 
 # Root, because the target's settings and the volumes are root's, but without
 # any of its capabilities. No IPAddressDeny: the kernel's listening socket

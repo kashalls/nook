@@ -1847,18 +1847,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nook-nvmet"
-version = "0.3.0-rc.5"
-dependencies = [
- "anyhow",
- "clap",
- "nook-config",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "nook-oci"
 version = "0.3.0-rc.5"
 dependencies = [
@@ -1911,6 +1899,18 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nook-target"
+version = "0.3.0-rc.5"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nook-config",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

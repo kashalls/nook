@@ -24,6 +24,7 @@ description: "Commands, certificates, contexts and exit codes of the CLI."
 | `config get` | Print the last applied config |
 | `updates` | Show the Nook OS versions running, installed and offered |
 | `nvme` | List the volumes shared [over NVMe/TCP](/guides/nvme), and which machines have a key |
+| `iscsi` | List the volumes shared [over iSCSI](/guides/iscsi), and which machines have a secret |
 | `copies` | List the [copies](/guides/replication) the host keeps of other hosts' datasets |
 | `replication-request` | Print the [request to sign](/guides/replication#set-it-up) the certificate the host fetches copies with |
 | `log-request` | Print the [request to sign](/guides/monitoring#log-shipping) the certificate the host shows log servers |
@@ -39,6 +40,7 @@ description: "Commands, certificates, contexts and exit codes of the CLI."
 | `workload rollback <name>` | [Undo its last update](/guides/workloads#undo-an-update). Needs `--approve <hash>` |
 | `user password <name>` | Set an SMB password. `--remove` to take it away |
 | `nvme-key <host>` | Make a machine's key for them and print it. `--remove` to take it away |
+| `iscsi-secret <initiator>` | Make a machine's secret for them and print it. `--remove` to take it away |
 | `unlock <dataset>` | [Unlock an encrypted dataset](/guides/storage#encrypted-datasets) until the next reboot. `--key-file` for a key instead of a passphrase |
 | `disks locate <disk>` | Turn on a bay's locate light. `--off` to turn it off |
 | `upgrade` | Install a Nook OS version. `--to <version>`, `--reboot` |

@@ -58,6 +58,9 @@ pub struct Observed {
     /// The volumes last offered over NVMe/TCP.
     #[serde(default)]
     pub nvme: Vec<nook_config::NvmeTarget>,
+    /// The volumes last offered over iSCSI.
+    #[serde(default)]
+    pub iscsi: Vec<nook_config::IscsiTarget>,
     #[serde(default)]
     pub workloads: Vec<nook_config::Deployment>,
     /// Owner, group and permission bits of mounted datasets that name an owner.
@@ -83,6 +86,8 @@ pub enum ObserveError {
     Nfs(std::io::Error),
     #[error("read the NVMe shares: {0}")]
     Nvme(std::io::Error),
+    #[error("read the iSCSI shares: {0}")]
+    Iscsi(std::io::Error),
     #[error("read the provisioners: {0}")]
     Provisioning(std::io::Error),
     #[error("read the workloads: {0}")]
@@ -223,6 +228,12 @@ pub fn observe(
         nvme: (sys.nvme_devices().map_err(ObserveError::Nvme)?.into_iter())
             .map(|d| d.target)
             .collect(),
+        iscsi: (sys
+            .iscsi_devices()
+            .map_err(ObserveError::Iscsi)?
+            .into_iter())
+        .map(|d| d.target)
+        .collect(),
         workloads: sys.workloads().map_err(ObserveError::Workloads)?,
         owners,
     })

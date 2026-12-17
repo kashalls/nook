@@ -236,17 +236,17 @@ jobs:
           save: false
       - uses: $/.github/actions/apt
         with:
-          packages: crun erofs-utils iproute2 nfs-kernel-server nftables nvme-cli systemd-cryptsetup zfsutils-linux
+          packages: crun erofs-utils iproute2 nfs-kernel-server nftables nvme-cli open-iscsi systemd-cryptsetup zfsutils-linux
       - name: Load the modules
         run: |
           sudo modprobe zfs
           sudo modprobe dm-verity
-          # NVMe over TCP can be in a package of its own.
-          modinfo nvmet-tcp nvme-tcp >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          # These can be in a package of their own.
+          modinfo nvmet-tcp nvme-tcp iscsi_target_mod target_core_iblock iscsi_tcp >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
           # Ubuntu's own limit on who may use user namespaces; Nook's kernel has none.
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build
-        run: cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-nvmet
+        run: cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-target
       - name: Install the units as shipped
         run: tests/install-host.sh localhost 127.0.0.1
       - name: Export a pool to import
@@ -301,6 +301,31 @@ jobs:
           target/debug/nookctl apply -f import.yaml
           test "$(systemctl is-active nook-nvme.service)" = inactive
           test -z "$(sudo ls /sys/kernel/config/nvmet/subsystems)"
+      - name: Offer a volume over iSCSI
+        run: |
+          initiator=iqn.2026-12.io.github.kashalls:ci
+          { cat import.yaml; cat <<EOF; } > iscsi.yaml
+            volumes:
+              - { name: nookci/vm/old, size: 64M, sparse: true }
+          host: { hostname: $(hostname) }
+          shares:
+            iscsi:
+              - { volume: nookci/vm/old, initiators: [ "$initiator" ] }
+          EOF
+          target/debug/nookctl apply -f iscsi.yaml
+          systemctl is-active nook-iscsi.service
+          test "$(stat -c %a /sys/kernel/config/target)" = 700
+          # Linux 7.0's target describes its limits in a page that is too short for
+          # Linux to use discard with it. The image's test checks that.
+          if ! NO_DISCARD=1 tests/iscsi.sh iscsi.yaml nookci/vm/old "$initiator" target/debug/nookctl; then
+            sudo journalctl -n 60 --no-pager -u nook-helper -u nook-iscsi
+            sudo find /sys/kernel/config/target/core/iblock_0/ -path '*/attrib/*' -exec grep -H . {} + || true
+            exit 1
+          fi
+          target/debug/nookctl plan -f iscsi.yaml | grep 'No changes'
+          target/debug/nookctl apply -f import.yaml
+          test "$(systemctl is-active nook-iscsi.service)" = inactive
+          test -z "$(sudo find /sys/kernel/config/target -maxdepth 3 -name 'iqn.*')"
       - name: Use volumes as Kubernetes does
         run: |
           nookctl=target/debug/nookctl

@@ -54,7 +54,7 @@ jobs:
           sudo modprobe zfs
           sudo modprobe dm-verity
           modinfo nvmet-tcp nvme-tcp >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-nvmet
+          cargo build --locked --bin nookd --bin nook-helper --bin nookctl --bin nook-workload --bin nook-target
           tests/install-host.sh "$(hostname -I | cut -d' ' -f1)"
           sudo truncate -s 1G /var/tmp/nook-vdevs/d0
           sudo zpool create nookci /var/tmp/nook-vdevs/d0

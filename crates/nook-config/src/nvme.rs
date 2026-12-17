@@ -35,7 +35,7 @@ pub struct NvmeTarget {
     pub hosts: Vec<String>,
 }
 
-/// What `nook-nvmet` sets the kernel's target up from.
+/// What `nook-target` sets the kernel's target up from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NvmeDevice {
     #[serde(flatten)]
@@ -49,16 +49,20 @@ impl NvmeDevice {
         format!("{:016x}", self.guid)
     }
 
-    /// Stays the same for as long as the volume exists, because machines find
-    /// their disk by it.
     pub fn uuid(&self) -> String {
-        let hash = Sha256::digest(format!("nook volume {}", self.guid));
-        let mut b: [u8; 16] = hash[..16].try_into().expect("16 bytes");
-        b[6] = b[6] & 0x0f | 0x80;
-        b[8] = b[8] & 0x3f | 0x80;
-        let h = hex::encode(b);
-        [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join("-")
+        volume_uuid(self.guid)
     }
+}
+
+/// Stays the same for as long as the volume exists, because machines find their
+/// disk by it.
+pub(crate) fn volume_uuid(guid: u64) -> String {
+    let hash = Sha256::digest(format!("nook volume {guid}"));
+    let mut b: [u8; 16] = hash[..16].try_into().expect("16 bytes");
+    b[6] = b[6] & 0x0f | 0x80;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h = hex::encode(b);
+    [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join("-")
 }
 
 /// The secrets machines prove who they are with, by qualified name.
@@ -71,7 +75,7 @@ pub struct NvmeKey {
     pub set_at: u64,
 }
 
-/// Where `nook-helper` leaves them for `nook-nvmet`, below `/`.
+/// Where `nook-helper` leaves them for `nook-target`, below `/`.
 pub const NVME_DEVICES: &str = "etc/nook/nvme.json";
 /// Those that provisioners let a machine use.
 pub const NVME_PROVISIONED: &str = "etc/nook/nvme-provisioned.json";

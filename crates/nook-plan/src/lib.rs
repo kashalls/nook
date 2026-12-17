@@ -22,7 +22,8 @@ use std::fmt;
 use std::path::PathBuf;
 
 use nook_config::{
-    Deployment, Keep, LogDestination, NfsExport, NvmeTarget, Owner, Provisioner, Replication,
+    Deployment, IscsiTarget, Keep, LogDestination, NfsExport, NvmeTarget, Owner, Provisioner,
+    Replication,
 };
 use nook_disks::Signature;
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,11 @@ pub enum Step {
     SetNvmeShares {
         from: Vec<NvmeTarget>,
         to: Vec<NvmeTarget>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetIscsiShares {
+        from: Vec<IscsiTarget>,
+        to: Vec<IscsiTarget>,
     },
     /// Start a workload, or restart it with what changed.
     #[serde(rename_all = "camelCase")]
@@ -584,6 +590,25 @@ impl fmt::Display for Step {
                     changes.push("offer them in another order".into());
                 }
                 write!(f, "nvme: {}", changes.join("; "))
+            }
+            Step::SetIscsiShares { from, to } => {
+                let mut changes: Vec<String> = to
+                    .iter()
+                    .filter(|t| !from.contains(t))
+                    .map(|t| {
+                        let to = t.initiators.join(", ");
+                        format!("offer {} to {to} as {}", t.volume, t.iqn)
+                    })
+                    .collect();
+                changes.extend(
+                    from.iter()
+                        .filter(|t| !to.iter().any(|n| n.iqn == t.iqn))
+                        .map(|t| format!("stop offering {}", t.iqn)),
+                );
+                if changes.is_empty() {
+                    changes.push("offer them in another order".into());
+                }
+                write!(f, "iscsi: {}", changes.join("; "))
             }
             Step::DeployWorkload { from, to } => {
                 let w = &to.workload;

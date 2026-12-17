@@ -656,6 +656,48 @@ host:
 }
 
 #[test]
+fn volumes_are_offered_over_iscsi() {
+    let h = Host::new();
+    h.apply_approved(CREATE);
+    let with = |shares: &str| {
+        format!(
+            "{CREATE}  volumes: [ {{ name: tank/vm, size: 1G }} ]\nhost: {{ hostname: nas }}\nshares: {{ iscsi: [ {shares} ] }}\n"
+        )
+    };
+    let two = with("{ volume: tank/vm, initiators: [\"iqn.x:one\", \"iqn.x:two\"] }");
+    let p = h.plan(&two);
+    let iqn = "iqn.2026-12.io.github.kashalls:nook:nas:tank:vm";
+    assert_eq!(
+        p.steps.last().unwrap().to_string(),
+        format!("iscsi: offer tank/vm to iqn.x:one, iqn.x:two as {iqn}")
+    );
+    h.apply(&two, None).unwrap();
+    assert!(h.plan(&two).is_noop());
+    let guid = &h.zfs.properties("tank/vm", &["guid".into()]).unwrap()["guid"];
+    let devices = h.sys.iscsi_devices().unwrap();
+    assert_eq!(devices[0].guid.to_string(), guid.value);
+
+    // Who is no longer let in needs a new secret to come back.
+    let secrets = ["iqn.x:one", "iqn.x:two"].map(|i| {
+        let secret = nook_config::IscsiSecret {
+            secret: "x".into(),
+            set_at: 1,
+        };
+        (i.to_string(), secret)
+    });
+    h.sys.set_iscsi_secrets(&secrets.into()).unwrap();
+    let one = with("{ volume: tank/vm, initiators: [\"iqn.x:one\"] }");
+    h.apply(&one, None).unwrap();
+    let left = h.sys.iscsi_secrets().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), ["iqn.x:one"]);
+    let p = h.plan(&with(""));
+    assert_eq!(
+        p.steps[0].to_string(),
+        format!("iscsi: stop offering {iqn}")
+    );
+}
+
+#[test]
 fn volumes_are_offered_over_nvme_and_tell_when_they_grow() {
     let h = Host::new();
     h.apply_approved(CREATE);

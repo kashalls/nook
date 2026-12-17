@@ -10,6 +10,7 @@
 /extra/usr/lib/systemd/system/nook-network@.service
 /extra/usr/lib/systemd/system/nook-workload@.service
 /extra/usr/lib/systemd/system/nook-nvme.service
+/extra/usr/lib/systemd/system/nook-iscsi.service
 /extra/usr/lib/systemd/system/nook-toolbox.service
 /extra/usr/lib/sysusers.d/
 /extra/usr/lib/systemd/resolved.conf.d/

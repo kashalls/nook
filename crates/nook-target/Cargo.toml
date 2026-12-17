@@ -1,5 +1,5 @@
 [package]
-name = "nook-nvmet"
+name = "nook-target"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

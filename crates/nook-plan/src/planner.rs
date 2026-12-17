@@ -166,6 +166,13 @@ fn system_steps(cfg: &Config, obs: &Observed) -> Vec<Step> {
             to: nvme,
         });
     }
+    let iscsi = cfg.iscsi_targets();
+    if obs.iscsi != iscsi {
+        steps.push(Step::SetIscsiShares {
+            from: obs.iscsi.clone(),
+            to: iscsi,
+        });
+    }
     steps
 }
 

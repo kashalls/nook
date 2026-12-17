@@ -2,6 +2,7 @@ mod context;
 mod copies;
 mod dashboard;
 mod image;
+mod iscsi;
 mod nvme;
 mod output;
 mod toolbox;
@@ -176,6 +177,17 @@ enum Cmd {
         /// The machine's NQN, as in its /etc/nvme/hostnqn and in shares.nvme.
         host: String,
         /// Remove the key instead, so that the machine can't connect.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// List the volumes shared over iSCSI, and which machines have a secret.
+    Iscsi,
+    /// Make the secret that a machine uses volumes with over iSCSI, and print
+    /// it. Its old one stops working.
+    IscsiSecret {
+        /// The machine's IQN, as in shares.iscsi. It's the user name too.
+        initiator: String,
+        /// Remove the secret instead, so that the machine can't connect.
         #[arg(long)]
         remove: bool,
     },
@@ -614,6 +626,10 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::Nvme => nvme::list(&cli.conn).await?,
         Cmd::NvmeKey { host, remove } => {
             nvme::key(&cli.conn, &resolve(&cli.conn)?, host, remove).await?;
+        }
+        Cmd::Iscsi => iscsi::list(&cli.conn).await?,
+        Cmd::IscsiSecret { initiator, remove } => {
+            iscsi::secret(&cli.conn, &resolve(&cli.conn)?, initiator, remove).await?;
         }
         Cmd::User(UserCmd::Password { name, remove }) => {
             user::password(&cli.conn, &resolve(&cli.conn)?, name, remove).await?;

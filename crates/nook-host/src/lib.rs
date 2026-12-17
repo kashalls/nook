@@ -28,13 +28,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nook_config::{
-    Config, NvmeKey, Password, Provisioner, Pull, Replication, TOOLBOX_MAX, ToolboxSession,
+    Config, IscsiSecret, NvmeKey, Password, Provisioner, Pull, Replication, TOOLBOX_MAX,
+    ToolboxSession,
 };
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
-    Approval, Change, Refused, Verifier, change_digest, nvme_key_digest, password_digest,
-    reboot_digest, toolbox_digest, unlock_digest, upgrade_digest, workload_digest,
+    Approval, Change, Refused, Verifier, change_digest, iscsi_secret_digest, nvme_key_digest,
+    password_digest, reboot_digest, toolbox_digest, unlock_digest, upgrade_digest, workload_digest,
 };
 use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use nook_zfs::fake::FakeZfs;
@@ -243,6 +244,18 @@ pub trait Host: Send + Sync {
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
+    /// The volumes offered over iSCSI, and which machines have a secret, but
+    /// never the secrets.
+    fn iscsi_shares(&self) -> Result<IscsiShares, HostError>;
+    /// Set the secret that the machine `name` uses volumes with, or remove it if
+    /// `secret` is empty, with an admin's approval of exactly that for this boot.
+    fn set_iscsi_secret(
+        &self,
+        name: &str,
+        secret: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
     /// The volumes that the provisioner `who` made, or only `name`.
     fn provisioned(&self, who: &str, name: Option<&str>) -> Result<Provisioning, HostError>;
     /// Change a volume of the provisioner that signed `change`, for this boot.
@@ -316,6 +329,26 @@ pub struct NvmeShareInfo {
 pub struct NvmeProvisioner {
     pub name: String,
     pub hosts: Vec<(String, u64)>,
+}
+
+/// What is offered over iSCSI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IscsiShares {
+    /// The running boot, which approvals to set a secret name.
+    pub boot_id: String,
+    pub shares: Vec<IscsiShareInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IscsiShareInfo {
+    pub iqn: String,
+    pub volume: String,
+    /// Whether it can be connected to: its volume is there, and one of its
+    /// initiators has a secret.
+    pub offered: bool,
+    /// Who may connect, and when their secret was set, in Unix seconds; 0 if
+    /// they have none.
+    pub initiators: Vec<(String, u64)>,
 }
 
 pub use os::{Updates, Upgrade, UpgradeState};
@@ -767,6 +800,11 @@ impl Host for Local {
             .inspect_err(|e| tracing::warn!("metrics: list NVMe shares: {}", e.message))
             .map(|s| s.shares)
             .unwrap_or_default();
+        let iscsi = self
+            .iscsi_shares()
+            .inspect_err(|e| tracing::warn!("metrics: list iSCSI shares: {}", e.message))
+            .map(|s| s.shares)
+            .unwrap_or_default();
         Ok(metrics::render(
             self.inv.as_ref(),
             self.zfs.as_ref(),
@@ -775,7 +813,8 @@ impl Host for Local {
             snapshots_failing,
             VERSION,
         ) + &metrics::replication(&copies.0, &copies.1)
-            + &metrics::nvme(&shares))
+            + &metrics::nvme(&shares)
+            + &metrics::iscsi(&iscsi))
     }
 
     fn updates(&self, check: bool) -> Result<Updates, HostError> {
@@ -1069,7 +1108,8 @@ impl Host for Local {
                 "{dataset} is unlocked, but not everything in {pool} could be mounted: {e}"
             ))
         })?;
-        self.sys.refresh_nvme().map_err(|e| {
+        let nvme = self.sys.refresh_nvme();
+        nvme.and(self.sys.refresh_iscsi()).map_err(|e| {
             unavailable(format!(
                 "{dataset} is unlocked, but its volumes aren't offered again: {e}"
             ))
@@ -1193,6 +1233,75 @@ impl Host for Local {
         self.sys
             .refresh_nvme()
             .map_err(|e| unavailable(format!("the key is saved, but not in use yet: {e}")))
+    }
+
+    fn iscsi_shares(&self) -> Result<IscsiShares, HostError> {
+        let secrets = self.sys.iscsi_secrets().map_err(unavailable)?;
+        let offered = self.sys.iscsi_offered().map_err(unavailable)?;
+        Ok(IscsiShares {
+            boot_id: self.workloads.boot_id().map_err(unavailable)?,
+            shares: (self.sys.iscsi_devices().map_err(unavailable)?.into_iter())
+                .map(|d| IscsiShareInfo {
+                    offered: offered.contains(&d.target.iqn),
+                    initiators: (d.target.initiators.into_iter())
+                        .map(|i| {
+                            let set_at = secrets.get(&i).map_or(0, |s| s.set_at);
+                            (i, set_at)
+                        })
+                        .collect(),
+                    iqn: d.target.iqn,
+                    volume: d.target.volume,
+                })
+                .collect(),
+        })
+    }
+
+    fn set_iscsi_secret(
+        &self,
+        name: &str,
+        secret: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let valid = secret.is_empty() || nook_config::valid_iscsi_secret(secret);
+        if !nook_config::valid_initiator(name) || !valid {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                "not a machine's IQN and a secret with 16 letters, digits, - and _",
+            ));
+        }
+        let _guard = self.guard_pools()?;
+        let boot_id = self.workloads.boot_id().map_err(unavailable)?;
+        let signer = self.approve(
+            "setting a secret",
+            &iscsi_secret_digest(name, secret, &boot_id),
+            approval,
+            caller,
+        )?;
+        let shares = self.sys.iscsi_devices().map_err(unavailable)?;
+        let known = (shares.iter()).any(|d| d.target.initiators.iter().any(|i| i == name));
+        if !secret.is_empty() && !known {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                format!("the config shares no volume with {name}"),
+            ));
+        }
+        let mut secrets = self.sys.iscsi_secrets().map_err(unavailable)?;
+        if secret.is_empty() {
+            secrets.remove(name);
+        } else {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let secret = IscsiSecret {
+                secret: secret.into(),
+                set_at: now.unwrap_or_default().as_secs(),
+            };
+            secrets.insert(name.into(), secret);
+        }
+        self.sys.set_iscsi_secrets(&secrets).map_err(unavailable)?;
+        tracing::info!(%caller, %signer, initiator = %name, removed = secret.is_empty(), "iSCSI secret changed");
+        self.sys
+            .refresh_iscsi()
+            .map_err(|e| unavailable(format!("the secret is saved, but not in use yet: {e}")))
     }
 
     fn workload_logs(
@@ -1502,6 +1611,58 @@ pub(crate) mod tests {
 
         approved("nqn.one", "").unwrap();
         assert!(!host.nvme_shares().unwrap().shares[0].offered);
+    }
+
+    #[test]
+    fn iscsi_secrets_are_set_with_approval_for_machines_in_the_config() {
+        let pki = pki();
+        let host = fake(&pki);
+        let target = nook_config::IscsiTarget {
+            iqn: "iqn.x:vm".into(),
+            volume: "tank/vm".into(),
+            initiators: vec!["iqn.x:one".into()],
+        };
+        let device = nook_config::IscsiDevice { target, guid: 1 };
+        host.sys.set_iscsi_devices(&[device]).unwrap();
+        let boot = host.iscsi_shares().unwrap().boot_id;
+        let secret = nook_config::iscsi_secret(&[7; 12]).unwrap();
+        let approved = |name: &str, secret: &str| {
+            let ok = approve_digest(&pki, &iscsi_secret_digest(name, secret, &boot));
+            host.set_iscsi_secret(name, secret, Some(&ok), "t")
+        };
+        assert!(!host.iscsi_shares().unwrap().shares[0].offered);
+        let refused = |r: Result<(), HostError>| r.unwrap_err().kind;
+        let other = approve_digest(&pki, &iscsi_secret_digest("iqn.x:two", &secret, &boot));
+        for approval in [None, Some(&other)] {
+            assert_eq!(
+                refused(host.set_iscsi_secret("iqn.x:one", &secret, approval, "t")),
+                ErrorKind::Precondition
+            );
+        }
+        for (name, secret) in [
+            ("iqn.x:two", &secret[..]),
+            ("iqn.x:one", "short"),
+            ("iqn.x:ONE", &secret),
+        ] {
+            assert_eq!(
+                refused(approved(name, secret)),
+                ErrorKind::Invalid,
+                "{name}"
+            );
+        }
+
+        approved("iqn.x:one", &secret).unwrap();
+        let now = host.iscsi_shares().unwrap();
+        assert!(now.shares[0].offered && now.shares[0].initiators[0].1 > 1_700_000_000);
+        assert!(!serde_json::to_string(&now).unwrap().contains(&secret));
+        assert!(
+            host.metrics()
+                .unwrap()
+                .contains("nook_iscsi_share_offered{volume=\"tank/vm\"} 1\n")
+        );
+
+        approved("iqn.x:one", "").unwrap();
+        assert!(!host.iscsi_shares().unwrap().shares[0].offered);
     }
 
     #[test]

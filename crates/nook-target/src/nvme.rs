@@ -1,73 +1,18 @@
-//! The target's settings are a tree of folders, files and links that the kernel
-//! provides, as `nvmetcli` uses them.
+//! The kernel's NVMe target, set up as `nvmetcli` does it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use nook_config::{NVME_PORT, NvmeDevice, NvmeKeys};
+
+use crate::configfs::{get, link, names, private, rmdir, set, unlink};
 
 pub struct Target {
     root: PathBuf,
     /// Where volumes' devices are, by name.
     volumes: PathBuf,
-}
-
-/// What is in a file of JSON, or nothing if there is none.
-pub fn read<T: Default + serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
-    let name = || path.display().to_string();
-    match fs::read_to_string(path) {
-        Ok(s) => serde_json::from_str(&s).with_context(name),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(e).with_context(name),
-    }
-}
-
-fn names(dir: &Path) -> anyhow::Result<BTreeSet<String>> {
-    match fs::read_dir(dir) {
-        Ok(entries) => entries
-            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
-            .collect(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(e) => Err(e).with_context(|| dir.display().to_string()),
-    }
-}
-
-fn get(path: &Path) -> String {
-    let value = fs::read_to_string(path).unwrap_or_default();
-    value.trim().to_string()
-}
-
-fn set(path: &Path, value: &str) -> anyhow::Result<()> {
-    fs::write(path, value).with_context(|| format!("set {}", path.display()))
-}
-
-fn link(dir: &Path, name: &str, to: &Path) -> anyhow::Result<()> {
-    fs::create_dir_all(dir)?;
-    symlink(to, dir.join(name)).with_context(|| format!("link {name} in {}", dir.display()))
-}
-
-fn unlink(path: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("remove {}", path.display()))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The kernel removes a folder's files with it, which a test's doesn't.
-fn rmdir(path: &Path) -> anyhow::Result<()> {
-    let done = if cfg!(test) {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_dir(path)
-    };
-    done.with_context(|| format!("remove {}", path.display()))
 }
 
 impl Target {
@@ -98,22 +43,11 @@ impl Target {
         self.port().join("subsystems")
     }
 
-    /// Wait until every volume has its device, for at most `limit`. Those of
-    /// locked datasets don't get one until they are unlocked.
-    pub fn wait(&self, devices: &[NvmeDevice], limit: Duration) {
-        let end = Instant::now() + limit;
-        while Instant::now() < end && devices.iter().any(|d| !self.device(d).exists()) {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-
     /// Make the target offer `devices`, and nothing else, to their hosts that
     /// have a key. A connection ends only with a share, or if one of the
     /// share's hosts lost its access or got another key.
     pub fn apply(&self, devices: &[NvmeDevice], keys: &NvmeKeys) -> anyhow::Result<()> {
-        // It has the keys, in files that are everyone's to read.
-        fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
-            .with_context(|| self.root.display().to_string())?;
+        private(&self.root)?;
 
         let wanted: BTreeMap<&str, &NvmeDevice> =
             devices.iter().map(|d| (d.target.nqn.as_str(), d)).collect();
@@ -255,6 +189,9 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
     use super::*;
     use nook_config::{NvmeKey, NvmeTarget};
 
@@ -365,14 +302,5 @@ mod tests {
         for dir in ["subsystems", "hosts"] {
             assert!(names(&root.join(dir)).unwrap().is_empty(), "{dir}");
         }
-    }
-
-    #[test]
-    fn files_that_do_not_exist_mean_nothing_is_shared() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.json");
-        assert!(read::<NvmeKeys>(&path).unwrap().is_empty());
-        fs::write(&path, "{").unwrap();
-        assert!(read::<NvmeKeys>(&path).is_err());
     }
 }

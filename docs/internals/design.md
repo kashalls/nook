@@ -60,7 +60,7 @@ The kernel, ZFS, systemd, `crun` and Nook's daemons are built together and versi
 
 ZFS is driven through `zpool` and `zfs`, not `libzfs`, whose interface isn't stable. Commands have time limits, and arguments are never put together into a shell command.
 
-NFS is the one file server on the host, and NVMe/TCP the one block server: see [Shares](#shares).
+NFS is the one file server on the host, and NVMe/TCP and iSCSI are the block servers: see [Shares](#shares).
 
 ## Containers
 
@@ -115,12 +115,15 @@ Capabilities are an allow-list. There is no `privileged: true`.
 | SMB | Container (Samba) | Runs fine in one. It needs the host's users, so that files have the same owners as over NFS |
 | S3 | Container, such as Garage | An ordinary app on a bound dataset |
 | NVMe/TCP | Host, volumes declared in the config | The target is part of the kernel and has no server program, so a container would only be a privileged way to write the kernel's settings |
+| iSCSI | Host, volumes declared in the config | As for NVMe/TCP. It's for machines that can't use that, such as Windows |
 
-A program of its own, `nook-nvmet`, sets the NVMe target up, because the kernel's listening socket belongs to whoever does, and the helper has no network. Three things the kernel leaves open are closed there:
+A program of its own, `nook-target`, sets the kernel's targets up, because their listening sockets belong to whoever does, and the helper has no network. Three things the NVMe target leaves open are closed there:
 
 - A host without a key could connect without proving who it is, so it isn't let in until it has one.
 - A host that loses its access, or whose key changes, stays connected. So the share is taken off the network for a moment, which ends every connection to it.
 - The kernel shows the keys to every user on the host, so its settings are made root's only.
+
+For iSCSI only the last one is needed. Its program has `CAP_SYS_ADMIN`, without which the kernel doesn't take secrets, but not the system calls that make that dangerous, such as `mount`.
 
 Access is by POSIX owner and mode. NFSv4 ACLs and joining a directory are out of scope for now: this is the area most likely to grow without bound.
 
@@ -173,7 +176,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | | What it would be |
 | --- | --- |
 | Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
-| iSCSI | For machines that can't use NVMe/TCP. Its target is in the kernel too |
 | NVIDIA GPUs | Their driver is not in the kernel, and most of it runs in the container, so image and driver have to match |
 
 ## Milestones
@@ -186,7 +188,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
 | M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), [web UI](../guides/web.mdx) | Built |
-| M6 | [Maintenance mode](../guides/updates.mdx#maintenance-mode), [devices and GPUs](../guides/workloads.mdx#devices), the [toolbox](../guides/toolbox.mdx), iSCSI | In progress |
+| M6 | [Maintenance mode](../guides/updates.mdx#maintenance-mode), [devices and GPUs](../guides/workloads.mdx#devices), the [toolbox](../guides/toolbox.mdx), [iSCSI](../guides/iscsi.mdx) | Built |
 
 ## Risks
 

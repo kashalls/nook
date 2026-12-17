@@ -2,12 +2,12 @@ name: stagex
 
 on:
   pull_request:
-    paths: [stagex/**, image/**, dist/systemd/**, tests/nvme.sh, crates/**, Cargo.toml, Cargo.lock, .github/actions/apt/**, .github/actions/vm/**, .github/workflows/stagex.yaml,
+    paths: [stagex/**, image/**, dist/systemd/**, tests/nvme.sh, tests/iscsi.sh, crates/**, Cargo.toml, Cargo.lock, .github/actions/apt/**, .github/actions/vm/**, .github/workflows/stagex.yaml,
       # What isn't in the image, or only Samba's.
       '!crates/*/tests/**', '!stagex/packages/gnutls/**', '!stagex/packages/samba/**', '!stagex/workloads/**']
   push:
     branches: [main]
-    paths: [stagex/**, image/**, dist/systemd/**, tests/nvme.sh, crates/**, Cargo.toml, Cargo.lock, .github/actions/apt/**, .github/actions/vm/**, .github/workflows/stagex.yaml,
+    paths: [stagex/**, image/**, dist/systemd/**, tests/nvme.sh, tests/iscsi.sh, crates/**, Cargo.toml, Cargo.lock, .github/actions/apt/**, .github/actions/vm/**, .github/workflows/stagex.yaml,
       # What isn't in the image, or only Samba's.
       '!crates/*/tests/**', '!stagex/packages/gnutls/**', '!stagex/packages/samba/**', '!stagex/workloads/**']
 
@@ -165,7 +165,7 @@ jobs:
           mkdir -p "$broken"
           cp "$RUNNER_TEMP"/bin/nook-helper "$RUNNER_TEMP"/bin/nook-health "$RUNNER_TEMP"/bin/nook-console \
             "$RUNNER_TEMP"/bin/nook-logship "$RUNNER_TEMP"/bin/nook-workload \
-            "$RUNNER_TEMP"/bin/nook-nvmet "$broken/"
+            "$RUNNER_TEMP"/bin/nook-target "$broken/"
           # A real program, because the image drops scripts. It exits on
           # nookd's arguments.
           cp "$RUNNER_TEMP"/bin/nook-health "$broken/nookd"
