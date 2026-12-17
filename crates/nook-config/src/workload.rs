@@ -144,6 +144,22 @@ pub fn device_kind(path: &str) -> Option<DeviceKind> {
         .then_some(DeviceKind::Gpu)
 }
 
+/// What udev calls the GPU at a PCI address such as `0000:00:02.0`.
+pub fn gpu_at(address: &str) -> String {
+    format!("/dev/dri/by-path/pci-{address}-render")
+}
+
+/// The PCI address of the GPU that udev calls `path`.
+pub fn gpu_address(path: &str) -> Option<&str> {
+    let address = path
+        .strip_prefix("/dev/dri/by-path/pci-")?
+        .strip_suffix("-render")?;
+    address
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || b":.".contains(&b))
+        .then_some(address)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkloadNetwork {
@@ -749,6 +765,8 @@ workloads:
         ] {
             assert_eq!(device_kind(path), kind, "{path}");
         }
+        assert_eq!(gpu_address(&gpu_at("0000:00:02.0")), Some("0000:00:02.0"));
+        assert_eq!(gpu_address("/dev/dri/by-path/pci-x y-render"), None);
         assert!(DeviceKind::Serial.has_node("/dev/ttyUSB12"));
         assert!(DeviceKind::Gpu.has_node("/dev/dri/renderD128"));
         for node in ["/dev/sda", "/dev/ttyS0", "/dev/ttyUSB", "/dev/ttyUSB0/x"] {

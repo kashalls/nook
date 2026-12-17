@@ -59,6 +59,7 @@ COPY --from=stagex/user-iproute2 /usr/*/ip /usr/sbin/
 COPY --from=nook/systemd . /
 COPY --from=nook/zfs . /
 COPY --from=nook/linux . /
+COPY --from=nook/gpu-firmware . /
 COPY --from=extra . /
 COPY services /etc/services
 ARG IMAGE_VERSION

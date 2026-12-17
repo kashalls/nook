@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nook_config::{
     Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS,
     NVME_PROVISIONED, Network, NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Provisioner,
-    Replication, Squash, Workload,
+    Replication, Squash, Workload, gpu_address,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -234,12 +234,16 @@ fn device_unit(path: &str) -> String {
 }
 
 /// The unit settings that stop a workload when one of `devices` is unplugged:
-/// the next one plugged in can get the same number.
-fn bound_to(devices: &[String]) -> String {
+/// the next one plugged in can get the same number. The GPUs at the PCI
+/// addresses `gpus` first need a driver.
+fn bound_to(devices: &[String], gpus: &[&str]) -> String {
     let units = devices.join(" ");
     format!(
         "# Written by Nook from the host config; it replaces this file on apply.\n[Unit]\nBindsTo={units}\nAfter={units}\n"
-    )
+    ) + &gpus
+        .iter()
+        .map(|g| format!("Wants=nook-gpu@{g}.service\n"))
+        .collect::<String>()
 }
 
 /// The networkd files for `net`, by file name, with the interface each is for.
@@ -383,6 +387,11 @@ impl LocalSystem {
             .flat_map(|w| &w.devices)
             .map(|d| device_unit(&d.device))
             .collect();
+        let gpus: Vec<_> = w
+            .into_iter()
+            .flat_map(|w| &w.devices)
+            .filter_map(|d| gpu_address(&d.device))
+            .collect();
         let memory = w.and_then(Workload::memory_limit);
         let units = self.root.join("etc/systemd/system");
         let mut changed = self.start_with_devices(&units, name, &devices)?;
@@ -391,7 +400,7 @@ impl LocalSystem {
             (
                 "mount",
                 "50-nook-devices.conf",
-                (!devices.is_empty()).then(|| bound_to(&devices)),
+                (!devices.is_empty()).then(|| bound_to(&devices, &gpus)),
             ),
         ] {
             let dir = units.join(format!("nook-{unit}@{name}.service.d"));
@@ -1159,8 +1168,10 @@ mod tests {
             device_unit("/dev/serial/by-id/usb-Stick_0x1+a@b=c-if00.1:2"),
             "dev-serial-by\\x2did-usb\\x2dStick_0x1\\x2ba\\x40b\\x3dc\\x2dif00.1:2.device"
         );
-        let unit = bound_to(&["a.device".into(), "b.device".into()]);
-        assert!(unit.ends_with("[Unit]\nBindsTo=a.device b.device\nAfter=a.device b.device\n"));
+        let unit = bound_to(&["a.device".into(), "b.device".into()], &["0000:00:02.0"]);
+        assert!(unit.ends_with(
+            "[Unit]\nBindsTo=a.device b.device\nAfter=a.device b.device\nWants=nook-gpu@0000:00:02.0.service\n"
+        ));
     }
 
     #[cfg(unix)]

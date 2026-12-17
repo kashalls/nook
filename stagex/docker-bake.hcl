@@ -36,7 +36,7 @@ variable "WEB_TAGS" {
 }
 
 group "default" {
-  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
+  targets = ["libtirpc", "lz4", "erofs-utils", "lvm2", "popt", "cryptsetup", "systemd", "linux", "gpu-firmware", "zfs", "libnl", "rpcbind", "nfs-utils", "smartmontools", "crun"]
 }
 
 target "_package" {
@@ -94,6 +94,11 @@ target "linux" {
   inherits = ["_package"]
   context  = "stagex/packages/linux"
   secret   = ["id=module_key,src=${NOOK_MODULE_KEY}"]
+}
+
+target "gpu-firmware" {
+  inherits = ["_package"]
+  context  = "stagex/packages/gpu-firmware"
 }
 
 target "zfs" {
@@ -208,6 +213,7 @@ target "image" {
     "nook/systemd"    = "target:systemd"
     "nook/zfs"        = "target:zfs"
     "nook/linux"      = "target:linux"
+    "nook/gpu-firmware" = "target:gpu-firmware"
     "nook/lz4"        = "target:lz4"
     "nook/erofs-utils" = "target:erofs-utils"
     "nook/crun"        = "target:crun"

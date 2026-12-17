@@ -26,6 +26,16 @@ fn run(runner: &dyn Runner, program: &str, args: &[&str]) -> anyhow::Result<Stri
     Ok(out.stdout)
 }
 
+/// Load the drivers for the GPU at a PCI address.
+pub fn load_gpu(runner: &dyn Runner, root: &Path, address: &str) -> anyhow::Result<()> {
+    let drivers = nook_host::devices::gpu_drivers(root, address)
+        .with_context(|| format!("no GPU at {address} that Nook has a driver for"))?;
+    for driver in drivers {
+        run(runner, "modprobe", &[driver])?;
+    }
+    Ok(())
+}
+
 /// Name the host `nook` until a config sets a name.
 pub fn default_hostname(etc: &Path, kernel: &Path) -> io::Result<()> {
     if fs::metadata(etc).is_ok_and(|m| m.len() > 0) {

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 args=(--no-cache)
 if [[ -n ${1:-} ]]; then
     args=()
-    for package in crun erofs-utils linux nfs-utils rpcbind smartmontools systemd zfs; do
+    for package in crun erofs-utils gpu-firmware linux nfs-utils rpcbind smartmontools systemd zfs; do
         args+=(--set "*.cache-from=type=registry,ref=$1:$package")
     done
 fi

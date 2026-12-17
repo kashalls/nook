@@ -21,7 +21,7 @@ pub use validate::{
 pub use workload::{
     Account, Binding, Capability, Deployment, Device, DeviceKind, FileOwner, ID_BASE, NEXT,
     PASSWORD_FILE, Password, Passwords, Port, Previous, Protocol, SHARES_FILE, Share, WantedImage,
-    Workload, WorkloadNetwork, device_kind,
+    Workload, WorkloadNetwork, device_kind, gpu_address, gpu_at,
 };
 
 pub const VERSION: &str = "v1alpha1";

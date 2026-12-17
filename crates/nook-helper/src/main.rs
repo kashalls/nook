@@ -55,6 +55,9 @@ mod unix {
         /// Give up on a trial boot that failed its health check.
         #[command(hide = true)]
         GiveUp,
+        /// Load the driver of a GPU that a workload was given.
+        #[command(hide = true)]
+        LoadGpu { address: String },
     }
 
     /// The Nook privileged helper.
@@ -195,6 +198,9 @@ mod unix {
                 return Ok(());
             }
             Some(Job::GiveUp) => return crate::boot::give_up(&SystemRunner),
+            Some(Job::LoadGpu { address }) => {
+                return crate::boot::load_gpu(&SystemRunner, Path::new("/"), &address);
+            }
             None => {}
         }
 

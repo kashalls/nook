@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         # Together these build every package.
-        target: [crun, erofs-utils, linux, nfs-utils, rpcbind, smartmontools, systemd, zfs]
+        target: [crun, erofs-utils, gpu-firmware, linux, nfs-utils, rpcbind, smartmontools, systemd, zfs]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,10 +69,11 @@ jobs:
             stagex/docker-bake.hcl
             stagex/pins.hcl
           targets: ${{ matrix.target }}
-          # The kernel's cache keeps only its package: its build tree is several GB.
+          # These two's caches keep only the package: the kernel's build tree and
+          # the unpacked firmware are several GB.
           set: |
             *.cache-from=type=registry,ref=ghcr.io/${{ github.repository_owner }}/nook-cache:${{ matrix.target }}
-            *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/nook-cache:${{ matrix.target }},mode=${{ matrix.target == 'linux' && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
+            *.cache-to=type=registry,ref=ghcr.io/${{ github.repository_owner }}/nook-cache:${{ matrix.target }},mode=${{ contains(fromJSON('["gpu-firmware", "linux"]'), matrix.target) && 'min' || 'max' }},image-manifest=true,oci-mediatypes=true
 
   binaries:
     name: build the binaries
