@@ -155,7 +155,16 @@ async fn main() -> anyhow::Result<()> {
         events.clone(),
         &args.state_dir,
     ));
-    tokio::spawn(replicator.clone().run(nookd::replicate::EVERY));
+    if nook_host::os::in_maintenance() {
+        events.publish(nook_api::events::event(
+            nook_api::v1alpha1::Severity::Warning,
+            "os.maintenance",
+            "host",
+            nook_host::os::IN_MAINTENANCE.into(),
+        ));
+    } else {
+        tokio::spawn(replicator.clone().run(nookd::replicate::EVERY));
+    }
     let svc = Service {
         host: host.clone(),
         store,

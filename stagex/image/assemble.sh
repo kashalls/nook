@@ -40,12 +40,22 @@ systemd-repart --offline=yes --empty=create --size=auto --root="$root" \
 usrhash=$(python3 -c 'import json,sys
 print(next(p["roothash"] for p in json.load(open(sys.argv[1])) if p.get("roothash")))' /work/repart.json)
 
-PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py build \
+cmdline="console=tty0 console=ttyS0 systemd.journald.forward_to_console=1 systemd.firstboot=off systemd.getty_auto=0 consoleblank=0 init_on_alloc=1 slab_nomerge pti=on printk.devkmsg=on rw usrhash=$usrhash"
+ukify() { PYTHONPATH=/opt/python python3 /opt/systemd-262.2/src/ukify/ukify.py "$@"; }
+# A second entry in the same file, with the same kernel and initrd. ukify only
+# copies its sections, and wants none before them, as the kernel's stub has.
+ukify build --stub="$root/usr/lib/systemd/boot/efi/addonx64.efi.stub" \
+    --profile='TITLE=Maintenance mode
+ID=maintenance' \
+    --cmdline="$cmdline systemd.unit=nook-maintenance.target" \
+    --output=/work/maintenance.efi
+ukify build \
     --linux="$root/usr/lib/modules/$kver/vmlinuz" \
     --initrd=/work/initrd.img \
     --uname="$kver" \
     --os-release="@$root/usr/lib/os-release" \
-    --cmdline="console=tty0 console=ttyS0 systemd.journald.forward_to_console=1 systemd.firstboot=off systemd.getty_auto=0 consoleblank=0 init_on_alloc=1 slab_nomerge pti=on printk.devkmsg=on rw usrhash=$usrhash" \
+    --cmdline="$cmdline" \
+    --join-profile=/work/maintenance.efi \
     --stub="$root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --signtool=systemd-sbsign --sign-kernel \
     --secureboot-private-key="$key" --secureboot-certificate="$cert" \

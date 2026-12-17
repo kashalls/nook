@@ -83,10 +83,14 @@ pub async fn updates(conn: &Conn) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn reboot(conn: &Conn, ctx: &Context) -> anyhow::Result<()> {
+pub async fn reboot(conn: &Conn, ctx: &Context, maintenance: bool) -> anyhow::Result<()> {
     let (host, u) = hostname_and_updates(conn, false).await?;
-    request_reboot(conn, ctx, &host, &u.boot_id).await?;
-    println!("{host} is rebooting.");
+    request_reboot(conn, ctx, &host, &u.boot_id, maintenance).await?;
+    if maintenance {
+        println!("{host} is rebooting into maintenance mode. `nookctl reboot` ends it.");
+    } else {
+        println!("{host} is rebooting.");
+    }
     Ok(())
 }
 
@@ -95,12 +99,14 @@ async fn request_reboot(
     ctx: &Context,
     host: &str,
     boot_id: &str,
+    maintenance: bool,
 ) -> anyhow::Result<()> {
-    let approval = signed(ctx, host, approval::reboot_digest(boot_id))?;
+    let approval = signed(ctx, host, approval::reboot_digest(maintenance, boot_id))?;
     client(conn)
         .await?
         .reboot(RebootRequest {
             approval: Some(approval),
+            maintenance,
         })
         .await
         .map_err(status)?;
@@ -167,7 +173,7 @@ pub async fn upgrade(
         println!("It runs after a reboot: nookctl reboot, or nookctl upgrade --reboot.");
         return Ok(());
     }
-    request_reboot(conn, ctx, &host, &u.boot_id).await?;
+    request_reboot(conn, ctx, &host, &u.boot_id, false).await?;
     println!("Rebooting {host} into {target}...");
     // Wait for the old boot to go away before taking an answer as the new one.
     let start = Instant::now();

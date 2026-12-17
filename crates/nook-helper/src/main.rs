@@ -259,7 +259,11 @@ mod unix {
                         std::thread::sleep(LIGHTS_CHECK);
                     }
                 });
-                let host = Arc::new(Local::new(inv, zfs, approvals).with_smart(smart));
+                let host = Arc::new(
+                    Local::new(inv, zfs, approvals)
+                        .with_smart(smart)
+                        .with_maintenance(nook_host::os::in_maintenance()),
+                );
                 let policies = host.clone();
                 std::thread::spawn(move || {
                     loop {

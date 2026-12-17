@@ -1,7 +1,8 @@
 #!/bin/bash
 # Boot an image in QEMU with Secure Boot on: not at all in firmware that trusts
 # another key, and in full in firmware that trusts only the image's, ZFS and the
-# keys that the host sealed to the TPM before included, also after a reboot.
+# keys that the host sealed to the TPM before included, also in maintenance mode
+# and after a reboot.
 # Usage: secure-boot-test.sh BUILD-OUTPUT-DIR IMAGE-CERT
 # Also needs openssl and virt-fw-vars.
 set -euo pipefail
@@ -43,12 +44,10 @@ up
 grep -a 'Secure boot enabled' "$work/console.log"
 mirror_config
 wait_pool 'health: ONLINE'
+c reboot --maintenance
+wait_mode maintenance
 c reboot
-for _ in $(seq 60); do
-    c version >/dev/null 2>&1 || break
-    sleep 1
-done
-up
+wait_mode normal
 wait_pool 'health: ONLINE'
 poweroff
 echo "Secure Boot test passed"

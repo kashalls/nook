@@ -11,6 +11,7 @@ fn main() -> std::process::ExitCode {
     use nook_api::v1alpha1::VersionResponse;
     use nook_dash::{Console, Dashboard, Snapshot, draw_console};
     use nook_host::Host;
+    use nook_host::os::{IN_MAINTENANCE, in_maintenance};
     use nookd::console::fingerprint;
     use nookd::store::Store;
     use ratatui::backend::CrosstermBackend;
@@ -44,13 +45,19 @@ fn main() -> std::process::ExitCode {
 
     let args = Args::parse();
     let host = nook_host::Remote::new(&args.helper_socket);
+    let maintenance = in_maintenance();
     let mut dash = Dashboard::new();
     loop {
         let mut system = nookd::system::gather(Path::new("/"));
         system.problems = match Store::open(&args.state_dir) {
-            Ok(store) => nookd::health::problems(&args.sys_root, args.api, &store, &host),
+            Ok(store) => {
+                nookd::health::problems(&args.sys_root, args.api, &store, &host, maintenance)
+            }
             Err(e) => vec![format!("can't open {}: {e}", args.state_dir.display())],
         };
+        if maintenance {
+            system.problems.push(IN_MAINTENANCE.into());
+        }
         // health::problems reports it when the pools can't be listed.
         let (pools, importable) = host.pools().map_or_else(
             |_| (Vec::new(), Vec::new()),
@@ -70,6 +77,7 @@ fn main() -> std::process::ExitCode {
                     .iter()
                     .find_map(|p| nook_host::os::image_version(&std::fs::read_to_string(p).ok()?))
                     .unwrap_or_default(),
+                maintenance,
             },
             system: Some(system),
             pools,

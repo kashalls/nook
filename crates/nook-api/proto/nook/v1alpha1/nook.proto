@@ -467,6 +467,9 @@ message UpgradeRequest {
 message UpgradeResponse {}
 message RebootRequest {
   Approval approval = 1;
+  // Boot into maintenance mode, which lasts until the next reboot: no pool is
+  // imported, and no share or workload starts.
+  bool maintenance = 2;
 }
 message RebootResponse {}
 
@@ -478,6 +481,8 @@ message VersionResponse {
   string hostname = 3;
   // IMAGE_VERSION from os-release: the Nook OS version running. Empty off the image.
   string image_version = 4;
+  // The host is in maintenance mode.
+  bool maintenance = 5;
 }
 
 message DisksRequest {}

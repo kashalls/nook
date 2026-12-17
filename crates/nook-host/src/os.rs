@@ -37,12 +37,30 @@ pub enum UpgradeState {
     Failed,
 }
 
+/// What systemd starts in maintenance mode: the API, and nothing that needs a
+/// pool. The kernel command line of the image's second boot entry asks for it.
+const MAINTENANCE_TARGET: &str = "systemd.unit=nook-maintenance.target";
+
+pub const IN_MAINTENANCE: &str = "the host is in maintenance mode: no pool is imported, and shares and workloads are off. `nookctl reboot` ends it";
+
+/// Whether a host with this kernel command line is in maintenance mode.
+pub fn is_maintenance(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|w| w == MAINTENANCE_TARGET)
+}
+
+/// Whether this host is in maintenance mode.
+pub fn in_maintenance() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| is_maintenance(&c))
+}
+
 pub trait Os: Send + Sync {
     /// What is installed, and with `check`, what the update server offers.
     fn updates(&self, check: bool) -> Result<Updates, String>;
     /// Start installing `version` into the inactive slot; returns once started.
     fn start_upgrade(&self, version: &str) -> Result<(), String>;
     fn reboot(&self) -> Result<(), String>;
+    /// Reboot into maintenance mode of the running version, once.
+    fn reboot_to_maintenance(&self) -> Result<(), String>;
     /// Mark an installed version's UKI bad, as a failed trial boot would, so
     /// systemd-boot passes over it.
     fn mark_bad(&self, version: &str) -> Result<(), String>;
@@ -217,6 +235,14 @@ impl Systemd {
         })
     }
 
+    fn running(&self) -> Result<String, String> {
+        self.os_release
+            .iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| image_version(&s))
+            .ok_or_else(|| "this host doesn't run a Nook OS image".into())
+    }
+
     fn unit(version: &str) -> String {
         format!("nook-update@{version}.service")
     }
@@ -224,12 +250,7 @@ impl Systemd {
 
 impl Os for Systemd {
     fn updates(&self, check: bool) -> Result<Updates, String> {
-        let running = self
-            .os_release
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| image_version(&s))
-            .ok_or("this host doesn't run a Nook OS image")?;
+        let running = self.running()?;
         let started = self
             .started
             .lock()
@@ -293,6 +314,26 @@ impl Os for Systemd {
 
     fn reboot(&self) -> Result<(), String> {
         self.run("systemctl", &["reboot", "--no-block"]).map(|_| ())
+    }
+
+    /// `systemctl reboot --boot-loader-entry=` would ask logind over D-Bus. The
+    /// helper lacks the capability to replace an EFI variable, so this runs as a
+    /// unit of its own too.
+    fn reboot_to_maintenance(&self) -> Result<(), String> {
+        let entry = format!("nook_{}.efi@maintenance", self.running()?);
+        self.run(
+            "systemd-run",
+            &[
+                "--quiet",
+                "--collect",
+                "--service-type=oneshot",
+                "--",
+                "bootctl",
+                "set-oneshot",
+                &entry,
+            ],
+        )?;
+        self.reboot()
     }
 
     fn mark_bad(&self, version: &str) -> Result<(), String> {
@@ -395,6 +436,10 @@ impl Os for FakeOs {
         Ok(())
     }
 
+    fn reboot_to_maintenance(&self) -> Result<(), String> {
+        self.reboot()
+    }
+
     fn mark_bad(&self, version: &str) -> Result<(), String> {
         self.bad
             .lock()
@@ -414,6 +459,14 @@ mod tests {
         assert_eq!(compare_versions("0.10.0", "0.9.0"), Greater);
         assert_eq!(compare_versions("0.2.0", "0.2.0"), Equal);
         assert_eq!(compare_versions("0.2", "0.2.1"), Less);
+    }
+
+    #[test]
+    fn maintenance_mode_is_on_the_command_line() {
+        assert!(is_maintenance(
+            "rw systemd.unit=nook-maintenance.target usrhash=1\n"
+        ));
+        assert!(!is_maintenance("rw usrhash=1 systemd.unit=rescue.target"));
     }
 
     #[test]
@@ -572,6 +625,13 @@ mod tests {
             calls.contains("-- /usr/lib/systemd/systemd-sysupdate --json=short check-new"),
             "{calls}"
         );
+        os.reboot_to_maintenance().unwrap();
+        let calls = script.calls.lock().unwrap().clone();
+        assert!(
+            calls[calls.len() - 2].ends_with(" -- bootctl set-oneshot nook_0.1.0.efi@maintenance"),
+            "{calls:?}"
+        );
+        assert_eq!(calls[calls.len() - 1], "systemctl reboot --no-block");
         assert_eq!(
             std::fs::read_dir(dir.path()).unwrap().count(),
             2,

@@ -34,6 +34,20 @@ Hosts are offered the latest release, never a pre-release. A pre-release reaches
 Up to v0.3.0-rc.3, Nook was called Tarn. Hosts that run Tarn are never offered a version of Nook, because the names of its files and partitions changed. [Reinstall them](#losing-the-boot-disk); the data disks are kept.
 </Warning>
 
+## Maintenance mode
+
+If a pool makes the host hang or panic while it is imported, boot the host without its pools:
+
+```sh
+nookctl reboot --maintenance
+```
+
+It lasts for one boot. The host answers `nookctl` and shows its disks, their health and the pools that could be imported. No pool is imported, and no share or workload runs. `apply`, `unlock` and everything else that needs a pool is refused. `nookctl upgrade` works, so you can move to a version that fixes the problem.
+
+`nookctl reboot` ends maintenance mode.
+
+If the host no longer gets far enough to answer, hold the space bar while it starts, and choose **Maintenance mode** in the menu.
+
 ## Losing the boot disk
 
 The config and the data disks are enough to rebuild a host. Keep a copy of the config off it:

@@ -176,7 +176,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | iSCSI | For machines that can't use NVMe/TCP. Its target is in the kernel too |
 | GPUs and other devices | Named devices per workload. GPU drivers and firmware would be an optional, signed extension per vendor, built with the kernel, because it only loads modules signed by its own build's key |
 | Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
-| Maintenance mode | Booting without importing pools, to look at a damaged one |
 
 ## Milestones
 
@@ -188,6 +187,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
 | M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), [web UI](../guides/web.mdx) | Built |
+| M6 | [Maintenance mode](../guides/updates.mdx#maintenance-mode), GPUs and other devices, the toolbox, iSCSI | In progress |
 
 ## Risks
 
