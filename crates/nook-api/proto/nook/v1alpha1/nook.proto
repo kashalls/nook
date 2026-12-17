@@ -30,6 +30,11 @@ service Nook {
   rpc Reboot(RebootRequest) returns (RebootResponse);
   // Load, memory, network and health: what a dashboard shows about the host.
   rpc System(SystemRequest) returns (SystemResponse);
+  // The image a toolbox would be opened from, with its digest. Admin only.
+  rpc ToolboxImage(ToolboxImageRequest) returns (ToolboxImageResponse);
+  // Open a toolbox, which is root on the host, and use it. Admin only. What it
+  // and the caller then say to each other is a TLS connection of their own.
+  rpc Toolbox(stream ToolboxInput) returns (stream ToolboxOutput);
   // What has happened on the host: pools, disks and workloads changing,
   // snapshot policies run or failing, configs applied, upgrades and reboots.
   // Sends the recent events after `after`, then, with `follow`, each new one as
@@ -676,6 +681,41 @@ message ApplyResponse {
   string plan_json = 1;
   uint32 steps_run = 2;
   uint64 generation = 3;
+}
+
+message ToolboxImageRequest {
+  // The host's own version of Nook's if empty.
+  string image = 1;
+}
+
+message ToolboxImageResponse {
+  string image = 1;
+}
+
+message OpenToolbox {
+  // With its digest.
+  string image = 1;
+  // How long it may stay open.
+  uint64 seconds = 2;
+  // Over both, for the running boot. The toolbox only talks to the client
+  // certificate that signed it.
+  Approval approval = 3;
+}
+
+message ToolboxInput {
+  oneof part {
+    // First, and only once.
+    OpenToolbox open = 1;
+    bytes data = 2;
+  }
+}
+
+message ToolboxOutput {
+  oneof part {
+    // What it's doing until it's open, which the empty one says.
+    string status = 1;
+    bytes data = 2;
+  }
 }
 
 message GetConfigRequest {}

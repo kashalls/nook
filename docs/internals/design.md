@@ -36,7 +36,7 @@ Each piece exists somewhere. Nobody combines an immutable host, ZFS as a managed
 - Running Kubernetes on the host by default. It can serve storage to a cluster; it is not a cluster node.
 - Non-ZFS filesystems for data pools. The boot device can use whatever is simplest.
 - A VM hypervisor. Possibly later as a workload, never in the core.
-- A shell, package manager or SSH on the host.
+- A shell, package manager or SSH on the host. A [toolbox](../guides/toolbox.mdx) is a container that an admin opens for a while.
 
 ## Architecture
 
@@ -175,7 +175,6 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | Kerberos for NFS | Needs a keytab on the host, and nfs-utils built with Kerberos |
 | iSCSI | For machines that can't use NVMe/TCP. Its target is in the kernel too |
 | NVIDIA GPUs | Their driver is not in the kernel, and most of it runs in the container, so image and driver have to match |
-| Toolbox | A first-party image with ZFS and disk tools and full access to the host, started over the API with an approval and a time limit. It would replace the shell that the host doesn't have |
 
 ## Milestones
 
@@ -187,7 +186,7 @@ Destinations are endpoints over TCP, with or without TLS, as `rfc5424` syslog or
 | M3 | A/B updates with a trial boot and a ZFS feature check; rebuilding a host from its config | Done |
 | M4 | Creating, growing and repairing pools with approval; bay lights; [replication](../guides/replication.mdx) | Built, but the bay lights haven't been tried on real hardware |
 | M5 | [CSI driver](../guides/kubernetes.mdx), [NVMe/TCP](../guides/nvme.mdx), [web UI](../guides/web.mdx) | Built |
-| M6 | [Maintenance mode](../guides/updates.mdx#maintenance-mode), [devices and GPUs](../guides/workloads.mdx#devices), the toolbox, iSCSI | In progress |
+| M6 | [Maintenance mode](../guides/updates.mdx#maintenance-mode), [devices and GPUs](../guides/workloads.mdx#devices), the [toolbox](../guides/toolbox.mdx), iSCSI | In progress |
 
 ## Risks
 

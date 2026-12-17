@@ -87,6 +87,14 @@ pub fn reboot_digest(maintenance: bool, boot_id: &str) -> String {
     action_digest(&format!("{what}\nboot {boot_id}\n"))
 }
 
+/// What an admin approves to open a toolbox from `image`, which names a digest,
+/// for `seconds` during the boot `boot_id`. Only they can use it.
+pub fn toolbox_digest(image: &str, seconds: u64, boot_id: &str) -> String {
+    action_digest(&format!(
+        "open toolbox {image} for {seconds} seconds\nboot {boot_id}\n"
+    ))
+}
+
 /// What an admin approves to `start`, `stop` or `restart` the workload `name`
 /// during the boot `boot_id`.
 pub fn workload_digest(verb: &str, name: &str, boot_id: &str) -> String {

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run one of the host's own programs, with the host's files and mounts. Also
+# does that for the name it was called by.
+name=${0##*/}
+[ "$name" = host ] || set -- "$name" "$@"
+[ $# -gt 0 ] || { echo "usage: host COMMAND [ARGUMENT...]" >&2; exit 2; }
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin exec /usr/bin/nsenter -t 1 -m -- "$@"

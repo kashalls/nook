@@ -1,0 +1,3 @@
+PS1='toolbox:\w# '
+echo "The host's files are in /host. \`host COMMAND\` runs one of its programs; zpool, zfs,"
+echo "systemctl, journalctl and a few more do that by themselves."

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use nook_disks::fake::FakeInventory;
 use nook_host::Local;
 use nook_host::os::FakeOs;
+use nook_host::toolbox::FakeToolbox;
 use nook_pki::approval::Verifier;
 use nook_zfs::fake::FakeZfs;
 use nookd::Service;
@@ -112,12 +113,14 @@ async fn setup() -> Env {
             Arc::new(FakeZfs::new()),
             Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
         )
-        .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0")))),
+        .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0"))))
+        .with_toolbox(Arc::new(FakeToolbox::default())),
     );
     let events = Arc::new(nookd::events::Hub::new());
     let svc = Service {
         replicator: Arc::new(Replicator::new(host.clone(), events.clone(), &state)),
         sends: Arc::new(Semaphore::new(1)),
+        toolbox: env.dir.path().join("toolbox"),
         host,
         store: Arc::new(Store::open(&state).unwrap()),
         hostname: Some("cli-test".into()),
@@ -227,6 +230,73 @@ async fn full_workflow() {
     let json = env.nookctl(&["plan", "-f", &cfg, "--json"]).await;
     let parsed: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
     assert_eq!(parsed["steps"], serde_json::json!([]));
+}
+
+/// Be the toolbox for the client with the certificate `client`: say what it
+/// would run, send back its input and exit with 7.
+#[cfg(unix)]
+async fn be_toolbox(socket: &Path, client: &Path) {
+    use nook_toolbox::{Acceptor, Frame};
+    use rustls_pki_types::pem::PemObject;
+
+    let cert = rustls_pki_types::CertificateDer::from_pem_file(client).unwrap();
+    let acceptor = Acceptor::new(cert.to_vec()).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let mut tls = loop {
+        let (conn, _) = listener.accept().await.unwrap();
+        if let Ok(tls) = acceptor.accept(conn).await {
+            break tls;
+        }
+    };
+    let Some(Frame::Start(start)) = Frame::receive(&mut tls).await.unwrap() else {
+        panic!("nothing to run");
+    };
+    assert_eq!(start.terminal, None);
+    let words = start.command.join(" ");
+    Frame::Output(format!("{words}\n").into())
+        .send(&mut tls)
+        .await
+        .unwrap();
+    while let Some(Frame::Input(data)) = Frame::receive(&mut tls).await.unwrap() {
+        Frame::Error(data).send(&mut tls).await.unwrap();
+    }
+    Frame::Exit(7).send(&mut tls).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_toolbox_is_only_for_who_opened_it() {
+    let env = setup().await;
+    let socket = env.dir.path().join("toolbox");
+    let client = env.pki().join("client.pem");
+    let image = format!("quay.io/a/shell@sha256:{}", "d".repeat(64));
+
+    let r = env
+        .nookctl(&["toolbox", "--image", "quay.io/a/shell:1", "--", "id"])
+        .await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("with its digest"), "{}", r.stderr);
+
+    let toolbox = tokio::spawn(async move { be_toolbox(&socket, &client).await });
+    let r = env
+        .nookctl(&["toolbox", "--image", &image, "--", "zpool", "status"])
+        .await;
+    assert_eq!(
+        (r.code, &r.stdout[..]),
+        (7, "zpool status\n"),
+        "{}",
+        r.stderr
+    );
+    toolbox.await.unwrap();
+
+    // Its approval is good for one toolbox at a time.
+    let r = env.nookctl(&["toolbox", "--image", &image]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("open already"), "{}", r.stderr);
+
+    let events = env.nookctl(&["events"]).await.stdout;
+    assert!(events.contains("opened a toolbox from"), "{events}");
+    assert!(events.contains("closed"), "{events}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

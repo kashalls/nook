@@ -18,20 +18,23 @@ pub mod smart;
 pub mod snapshots;
 #[cfg(unix)]
 mod socket;
+pub mod toolbox;
 pub mod workloads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
-use nook_config::{Config, NvmeKey, Password, Provisioner, Pull, Replication};
+use nook_config::{
+    Config, NvmeKey, Password, Provisioner, Pull, Replication, TOOLBOX_MAX, ToolboxSession,
+};
 use nook_disks::fake::FakeInventory;
 use nook_disks::{Disk, Inventory, Usage};
 use nook_pki::approval::{
     Approval, Change, Refused, Verifier, change_digest, nvme_key_digest, password_digest,
-    reboot_digest, unlock_digest, upgrade_digest, workload_digest,
+    reboot_digest, toolbox_digest, unlock_digest, upgrade_digest, workload_digest,
 };
 use nook_plan::{ApplyError, FakeSystem, LocalSystem, Plan, System};
 use nook_zfs::fake::FakeZfs;
@@ -43,6 +46,9 @@ pub use provision::{Provisioned, Provisioning};
 pub use socket::{MAX_REQUEST, Remote, serve};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How long a toolbox may take to close once it was left.
+const TOOLBOX_CLOSES: Duration = Duration::from_secs(2);
 
 /// This host's name, as approvals name it.
 pub fn hostname() -> String {
@@ -171,6 +177,17 @@ pub trait Host: Send + Sync {
     fn reboot(
         &self,
         maintenance: bool,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError>;
+    /// What the toolbox is doing.
+    fn toolbox(&self) -> Result<toolbox::State, HostError>;
+    /// Open a toolbox, root on the host, from `image` for `seconds`, for the
+    /// admin whose approval for this boot this is.
+    fn open_toolbox(
+        &self,
+        image: &str,
+        seconds: u64,
         approval: Option<&Approval>,
         caller: &str,
     ) -> Result<(), HostError>;
@@ -313,6 +330,7 @@ pub struct Local {
     sys: Arc<dyn System>,
     os: Arc<dyn os::Os>,
     workloads: Arc<dyn workloads::Workloads>,
+    toolbox: Arc<dyn toolbox::Toolbox>,
     /// Where sysupdate puts each version's list of supported ZFS pool features.
     zfs_features: PathBuf,
     approvals: Verifier,
@@ -335,6 +353,7 @@ impl Local {
             sys: Arc::new(LocalSystem::new("/")),
             os: Arc::new(os::Systemd::default()),
             workloads: Arc::new(workloads::Systemd::default()),
+            toolbox: Arc::new(toolbox::Systemd::default()),
             zfs_features: PathBuf::from("/var/lib/nook-zfs-features"),
             approvals,
             smart: None,
@@ -368,6 +387,11 @@ impl Local {
 
     pub fn with_workloads(mut self, workloads: Arc<dyn workloads::Workloads>) -> Self {
         self.workloads = workloads;
+        self
+    }
+
+    pub fn with_toolbox(mut self, toolbox: Arc<dyn toolbox::Toolbox>) -> Self {
+        self.toolbox = toolbox;
         self
     }
 
@@ -439,6 +463,7 @@ impl Local {
         .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
         .with_system(Arc::new(FakeSystem::new("nas")))
         .with_workloads(Arc::new(workloads::FakeWorkloads::default()))
+        .with_toolbox(Arc::new(toolbox::FakeToolbox::default()))
         .with_root("/nonexistent")
     }
 
@@ -835,6 +860,52 @@ impl Host for Local {
         self.os.reboot().map_err(unavailable)
     }
 
+    fn toolbox(&self) -> Result<toolbox::State, HostError> {
+        self.toolbox.state().map_err(unavailable)
+    }
+
+    fn open_toolbox(
+        &self,
+        image: &str,
+        seconds: u64,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        let wanted =
+            nook_config::toolbox_image(image).map_err(|e| HostError::new(ErrorKind::Invalid, e))?;
+        if !(1..=TOOLBOX_MAX.as_secs()).contains(&seconds) {
+            return Err(HostError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "a toolbox can be open for at most {} hours",
+                    TOOLBOX_MAX.as_secs() / 3600
+                ),
+            ));
+        }
+        let boot_id = self.os.updates(false).map_err(unavailable)?.boot_id;
+        let digest = toolbox_digest(image, seconds, &boot_id);
+        let signer = self.approve("opening a toolbox", &digest, approval, caller)?;
+        let _guard = self.guard();
+        let open = || Ok(self.toolbox.state().map_err(unavailable)? == toolbox::State::Open);
+        // One that was just left may still be closing.
+        let deadline = Instant::now() + TOOLBOX_CLOSES;
+        while open()? {
+            if Instant::now() > deadline {
+                return Err(HostError::new(
+                    ErrorKind::Precondition,
+                    "a toolbox is open already, and there can be only one",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        tracing::warn!(%caller, %signer, %image, seconds, "opening a toolbox");
+        let session = ToolboxSession {
+            client: hex::encode(approval.map_or(&[][..], |a| &a.cert)),
+            seconds,
+        };
+        self.toolbox.open(&wanted, &session).map_err(unavailable)
+    }
+
     fn workloads(&self) -> Result<WorkloadList, HostError> {
         let workloads = self
             .sys
@@ -1227,6 +1298,36 @@ pub(crate) mod tests {
                 .unwrap()
                 .to_vec(),
         }
+    }
+
+    #[test]
+    fn a_toolbox_opens_for_whoever_signed_for_it() {
+        let pki = pki();
+        let opened = Arc::new(toolbox::FakeToolbox::default());
+        let host = fake(&pki).with_toolbox(opened.clone());
+        let image = format!("quay.io/a/shell@sha256:{}", "c".repeat(64));
+        let boot = host.updates(false).unwrap().boot_id;
+        let ok = approve_digest(&pki, &toolbox_digest(&image, 60, &boot));
+
+        for (image, seconds, approval, kind) in [
+            (&image[..], 60, None, ErrorKind::Precondition),
+            (&image, 61, Some(&ok), ErrorKind::Precondition),
+            (&image, 0, Some(&ok), ErrorKind::Invalid),
+            (&image, 100_000, Some(&ok), ErrorKind::Invalid),
+            ("quay.io/a/shell:1", 60, Some(&ok), ErrorKind::Invalid),
+        ] {
+            let err = host
+                .open_toolbox(image, seconds, approval, "t")
+                .unwrap_err();
+            assert_eq!(err.kind, kind, "{err}");
+        }
+        assert_eq!(host.toolbox().unwrap(), toolbox::State::Closed);
+
+        host.open_toolbox(&image, 60, Some(&ok), "t").unwrap();
+        let (_, session) = opened.opened().unwrap();
+        assert_eq!(session.client, hex::encode(&ok.cert));
+        let err = host.open_toolbox(&image, 60, Some(&ok), "t").unwrap_err();
+        assert!(err.message.contains("open already"), "{err}");
     }
 
     #[test]

@@ -54,6 +54,7 @@ async fn nas() -> Nas {
         log_request: files.path().join("client.csr"),
         replicator: Arc::new(Replicator::new(host, events, files.path())),
         sends: Arc::new(Semaphore::new(1)),
+        toolbox: "/nonexistent".into(),
     };
     let tls = nook_api::server_tls(
         pki.server.cert.as_bytes(),

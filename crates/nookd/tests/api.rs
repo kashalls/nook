@@ -118,6 +118,7 @@ async fn start() -> Server {
         log_request: state.path().join("client.csr"),
         replicator: replicator.clone(),
         sends: Arc::new(Semaphore::new(2)),
+        toolbox: "/nonexistent".into(),
     };
     let tls = nook_api::server_tls(
         pki.server.cert.as_bytes(),

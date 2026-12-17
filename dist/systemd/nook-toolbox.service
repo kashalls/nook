@@ -1,0 +1,18 @@
+[Unit]
+Description=Toolbox for an admin
+Documentation=https://nook.ok8.sh/guides/toolbox
+Requires=nook-pack@nook.toolbox.service
+After=nook-pack@nook.toolbox.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/nook-workload toolbox
+ExecStopPost=/usr/local/bin/nook-workload release nook.toolbox
+RuntimeDirectory=nook-toolbox
+TimeoutStopSec=10
+# If the host runs out of memory, it goes before the host's services.
+OOMScoreAdjust=500
+
+# It's meant to be able to do anything. Only its own mounts are hidden from the
+# host, while it sees the host's.
+PrivateMounts=yes

@@ -225,6 +225,16 @@ fn leaf(
     })
 }
 
+/// A key for one connection, and a certificate for `name` that only it signed.
+pub fn self_signed(name: &str) -> Result<Pem, Error> {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let cert = CertificateParams::new([name.to_string()])?.self_signed(&key)?;
+    Ok(Pem {
+        cert: cert.pem(),
+        key: key.serialize_pem(),
+    })
+}
+
 /// Sign a server certificate valid for `names` (DNS names or IP addresses).
 pub fn issue_server(ca_key_pem: &str, names: &[String], days: u32) -> Result<Pem, Error> {
     let first = names.first().ok_or(Error::NoServerNames)?;

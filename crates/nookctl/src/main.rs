@@ -4,6 +4,7 @@ mod dashboard;
 mod image;
 mod nvme;
 mod output;
+mod toolbox;
 mod unlock;
 mod upgrade;
 mod user;
@@ -139,6 +140,23 @@ enum Cmd {
         /// pool is imported, and no share or workload starts.
         #[arg(long)]
         maintenance: bool,
+    },
+    /// Open a shell that is root on the host, or run a command in one.
+    ///
+    /// It's a container with tools, and with the host's files in /host. `host
+    /// COMMAND` runs one of the host's own programs. Only the admin who opened
+    /// it can use it, and it's gone once they leave.
+    Toolbox {
+        /// Another image, named with its digest. It needs sh, and setsid for a
+        /// terminal. Nothing checks who made it.
+        #[arg(long)]
+        image: Option<String>,
+        /// How long it may stay open: at most 12h.
+        #[arg(long = "for", value_name = "TIME", default_value = "1h", value_parser = toolbox::limit)]
+        seconds: u64,
+        /// What to run instead of a shell.
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// List the host's workloads and what each is doing.
     Workloads,
@@ -570,6 +588,16 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::Reboot { maintenance } => {
             let ctx = resolve(&cli.conn)?;
             upgrade::reboot(&cli.conn, &ctx, maintenance).await?;
+        }
+        Cmd::Toolbox {
+            image,
+            seconds,
+            command,
+        } => {
+            let ctx = resolve(&cli.conn)?;
+            let code = toolbox::toolbox(&cli.conn, &ctx, image, seconds, command).await?;
+            // Not waiting for a read of the terminal that is still going on.
+            std::process::exit(code.into());
         }
         Cmd::Users => user::list(&cli.conn).await?,
         Cmd::LogRequest => {

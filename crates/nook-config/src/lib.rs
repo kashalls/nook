@@ -3,6 +3,7 @@
 mod image;
 mod nvme;
 pub mod props;
+mod toolbox;
 mod validate;
 mod workload;
 
@@ -14,6 +15,10 @@ pub use image::{Digest, GithubWorkflow, ImageError, PublicKey, Reference, Signed
 pub use nvme::{
     NVME_DEVICES, NVME_KEYS, NVME_PORT, NVME_PROVISIONED, NvmeDevice, NvmeKey, NvmeKeys, NvmeShare,
     NvmeTarget, nvme_key, nvme_name, nvme_volume, valid_host_nqn, valid_nvme_key,
+};
+pub use toolbox::{
+    TOOLBOX, TOOLBOX_IMAGE, TOOLBOX_MAX, TOOLBOX_SESSION, TOOLBOX_SOCKET, ToolboxSession,
+    toolbox_image,
 };
 pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,

@@ -1914,6 +1914,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nook-toolbox"
+version = "0.3.0-rc.5"
+dependencies = [
+ "nook-api",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "nook-web"
 version = "0.3.0-rc.5"
 dependencies = [
@@ -1947,8 +1960,11 @@ dependencies = [
  "nix 0.32.0",
  "nook-config",
  "nook-oci",
+ "nook-toolbox",
+ "rustix",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1977,15 +1993,18 @@ dependencies = [
  "nook-host",
  "nook-pki",
  "nook-plan",
+ "nook-toolbox",
  "nook-zfs",
  "nookd",
  "ratatui",
  "rpassword",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "tonic",
 ]
 

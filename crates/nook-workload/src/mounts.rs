@@ -16,7 +16,7 @@ use nook_config::{
     Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, SHARES_FILE,
     WantedImage, Workload, WorkloadNetwork, device_kind,
 };
-use nook_oci::{Config, Container, Mount, User};
+use nook_oci::{Config, Container, Digest, Mount, User};
 
 use crate::accounts;
 use crate::image::{Packed, packed, read};
@@ -287,6 +287,48 @@ fn shares(workload: &Workload) -> String {
         .collect()
 }
 
+/// Mount the packed image at `at`, read-only, every block checked against
+/// `root_hash` as it's read.
+fn mount_image(
+    paths: &Paths,
+    root_hash: &Digest,
+    hash_offset: u64,
+    at: &Path,
+) -> anyhow::Result<()> {
+    let file = paths.packed.join("image.erofs");
+    let device = device(paths);
+    command(
+        VERITYSETUP,
+        &[
+            "attach",
+            &device,
+            text(&file)?,
+            text(&file)?,
+            &root_hash.hex(),
+            &format!("hash-offset={hash_offset}"),
+        ],
+    )?;
+    command(
+        "mount",
+        &[
+            "-t",
+            "erofs",
+            "-o",
+            "ro,nosuid,nodev",
+            &format!("/dev/mapper/{device}"),
+            text(at)?,
+        ],
+    )
+}
+
+/// Mount the toolbox's image, with the rest of it left to the caller.
+pub fn image(paths: &Paths, image: &Packed) -> anyhow::Result<PathBuf> {
+    let at = paths.bundle.join("image");
+    fs::create_dir_all(&at)?;
+    mount_image(paths, &image.root_hash, image.hash_offset, &at)?;
+    Ok(at)
+}
+
 pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     release(paths)?;
     let Deployment {
@@ -314,30 +356,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
     let dir = |name: &str| paths.bundle.join(name);
     fs::create_dir_all(dir("image"))?;
     fs::create_dir_all(dir("rootfs"))?;
-    let file = paths.packed.join("image.erofs");
-    let device = device(paths);
-    command(
-        VERITYSETUP,
-        &[
-            "attach",
-            &device,
-            text(&file)?,
-            text(&file)?,
-            &root_hash.hex(),
-            &format!("hash-offset={hash_offset}"),
-        ],
-    )?;
-    command(
-        "mount",
-        &[
-            "-t",
-            "erofs",
-            "-o",
-            "ro,nosuid,nodev",
-            &format!("/dev/mapper/{device}"),
-            text(&dir("image"))?,
-        ],
-    )?;
+    mount_image(paths, &root_hash, hash_offset, &dir("image"))?;
     command(
         "mount",
         &[

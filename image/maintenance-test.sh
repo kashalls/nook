@@ -2,6 +2,7 @@
 # Reboot a host that has a pool, a share and a workload into maintenance mode,
 # through the API and then from the boot menu: none of them may start, the pool
 # has to be listed as importable, and a plain reboot has to bring it all back.
+# A toolbox has to be root on the host in both modes.
 # Usage: maintenance-test.sh BUILD-OUTPUT-DIR
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -32,6 +33,11 @@ runs() {
     return 1
 }
 runs
+
+# t: run a command in a toolbox.
+shell=registry.k8s.io/e2e-test-images/busybox@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
+t() { c toolbox --image "$shell" "$@"; }
+zpool="nsenter -t 1 -m -- /usr/sbin/zpool"
 
 # boot_log: what the console showed since the last kernel started.
 boot_log() { awk '/Linux version/ {text = ""} {text = text $0 "\n"} END {printf "%s", text}' "$work/console.log"; }
@@ -70,9 +76,25 @@ back() {
     c plan -f "$work/nook.yaml" | grep 'No changes'
 }
 
+t -- sh -c "id -u; cat /host/proc/sys/kernel/hostname; $zpool list -H -o name" | tee "$work/toolbox"
+diff "$work/toolbox" <(printf '0\nnook-ci\ntank\n')
+seq 100000 | t -- cat | cmp - <(seq 100000)
+code=0
+t -- sh -c 'exit 5' || code=$?
+[ "$code" = 5 ]
+# With a terminal, and for no longer than was signed for.
+script -qec "$nookctl -e localhost:51000 toolbox --image $shell --for 5s -- sh -c 'tty; sleep 1d'" /dev/null </dev/null \
+    >"$work/terminal" || true
+cat "$work/terminal"
+grep -q '/dev/pts/' "$work/terminal"
+grep -q 'time is up' "$work/terminal"
+c events | grep 'opened a toolbox'
+t -- sh -c "! ps -o args | grep '[s]leep 1d'"
+
 c reboot --maintenance
 wait_mode maintenance
 maintained
+t -- sh -c "$zpool import" | grep 'pool: tank'
 c reboot
 back
 poweroff

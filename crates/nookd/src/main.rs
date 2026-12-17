@@ -173,6 +173,7 @@ async fn main() -> anyhow::Result<()> {
         log_request: PathBuf::from("/run/nook-logship").join(nookd::logship::REQUEST),
         replicator,
         sends: Arc::new(Semaphore::new(nookd::service::MAX_SENDS)),
+        toolbox: nook_config::TOOLBOX_SOCKET.into(),
     };
     let metrics_task = tokio::spawn(nookd::serve_metrics(
         metrics,

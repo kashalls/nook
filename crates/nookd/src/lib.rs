@@ -10,6 +10,8 @@ pub mod replicate;
 pub mod service;
 pub mod store;
 pub mod system;
+#[cfg(unix)]
+mod toolbox;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +31,10 @@ use tonic::transport::{Server, ServerTlsConfig};
 
 pub use service::Service;
 
+/// How often to ask a client with a call in progress whether it's still there: a
+/// toolbox must not stay open for one that isn't.
+const KEEPALIVE: Duration = Duration::from_secs(30);
+
 /// Serve the API on `listener` until `shutdown` resolves.
 pub async fn serve_api(
     listener: TcpListener,
@@ -38,6 +44,7 @@ pub async fn serve_api(
 ) -> Result<(), tonic::transport::Error> {
     Server::builder()
         .tls_config(tls)?
+        .http2_keepalive_interval(Some(KEEPALIVE))
         .add_service(nook_api::NookServer::new(svc))
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
         .await
