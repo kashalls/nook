@@ -1741,7 +1741,7 @@ dependencies = [
 
 [[package]]
 name = "nook-api"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "aws-lc-rs",
  "nook-disks",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "nook-config"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "nook-csi"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "nook-dash"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "nook-api",
  "ratatui",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "nook-disks"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "libc",
  "serde",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "nook-helper"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "nook-host"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "hex",
  "nook-config",
@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "nook-oci"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "nook-pki"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "nook-plan"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "hex",
  "nook-config",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "nook-target"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "nook-toolbox"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "nook-api",
  "rustls",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "nook-web"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "nook-workload"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "nook-zfs"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "nookctl"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "nookd"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 dependencies = [
  "anyhow",
  "axum",
