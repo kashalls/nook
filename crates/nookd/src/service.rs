@@ -9,19 +9,20 @@ use nook_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse,
     ChangeProvisionedRequest, ChangeProvisionedResponse, CopiesRequest, CopiesResponse, Copy,
     Device, DevicesRequest, DevicesResponse, DisksRequest, DisksResponse, Event, EventsRequest,
-    GetConfigRequest, GetConfigResponse, LocateRequest, LocateResponse,
-    LogCertificateRequestRequest, LogCertificateRequestResponse, LogLine, NvmeHost,
-    NvmeProvisioner, NvmeShare, NvmeSharesRequest, NvmeSharesResponse, Offer, OffersRequest,
-    OffersResponse, PlanRequest, PlanResponse, PlanRollbackRequest, Point, PoolsRequest,
-    PoolsResponse, ProvisionedRequest, ProvisionedResponse, ProvisionedVolume, RebootRequest,
-    RebootResponse, ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse,
-    RollBackRequest, RollBackResponse, SendSnapshotRequest, SetNvmeKeyRequest, SetNvmeKeyResponse,
-    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest,
-    SystemRequest, SystemResponse, ToolboxImageRequest, ToolboxImageResponse, ToolboxInput,
-    ToolboxOutput, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest,
-    UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest, VersionResponse,
-    WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
-    send_snapshot_request as wire,
+    GetConfigRequest, GetConfigResponse, IscsiInitiator, IscsiShare, IscsiSharesRequest,
+    IscsiSharesResponse, LocateRequest, LocateResponse, LogCertificateRequestRequest,
+    LogCertificateRequestResponse, LogLine, NvmeHost, NvmeProvisioner, NvmeShare,
+    NvmeSharesRequest, NvmeSharesResponse, Offer, OffersRequest, OffersResponse, PlanRequest,
+    PlanResponse, PlanRollbackRequest, Point, PoolsRequest, PoolsResponse, ProvisionedRequest,
+    ProvisionedResponse, ProvisionedVolume, RebootRequest, RebootResponse,
+    ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse, RollBackRequest,
+    RollBackResponse, SendSnapshotRequest, SetIscsiSecretRequest, SetIscsiSecretResponse,
+    SetNvmeKeyRequest, SetNvmeKeyResponse, SetPasswordRequest, SetPasswordResponse, Severity,
+    Snapshot, SnapshotData, SnapshotsRequest, SystemRequest, SystemResponse, ToolboxImageRequest,
+    ToolboxImageResponse, ToolboxInput, ToolboxOutput, UnlockRequest, UnlockResponse,
+    UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User, UsersRequest,
+    UsersResponse, VersionRequest, VersionResponse, WorkloadAction, WorkloadLogsRequest,
+    WorkloadsRequest, WorkloadsResponse, send_snapshot_request as wire,
 };
 use nook_config::Config;
 use nook_host::os::{IN_MAINTENANCE, in_maintenance};
@@ -961,6 +962,48 @@ impl nook_api::Nook for Service {
             format!("NVMe key of {host} {verb} by {who}"),
         ));
         Ok(Response::new(SetNvmeKeyResponse {}))
+    }
+
+    async fn iscsi_shares(
+        &self,
+        req: Request<IscsiSharesRequest>,
+    ) -> Result<Response<IscsiSharesResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let r = self.blocking(|h| h.iscsi_shares()).await?;
+        let initiator = |(name, secret_set)| IscsiInitiator { name, secret_set };
+        let share = |s: nook_host::IscsiShareInfo| IscsiShare {
+            iqn: s.iqn,
+            volume: s.volume,
+            offered: s.offered,
+            initiators: s.initiators.into_iter().map(initiator).collect(),
+        };
+        Ok(Response::new(IscsiSharesResponse {
+            shares: r.shares.into_iter().map(share).collect(),
+            boot_id: r.boot_id,
+        }))
+    }
+
+    async fn set_iscsi_secret(
+        &self,
+        req: Request<SetIscsiSecretRequest>,
+    ) -> Result<Response<SetIscsiSecretResponse>, Status> {
+        allow(&req, Role::Admin)?;
+        let who = caller(&req);
+        let approval = req.get_ref().approval.clone().map(|a| approval_of(&req, a));
+        let SetIscsiSecretRequest {
+            initiator, secret, ..
+        } = req.into_inner();
+        let verb = if secret.is_empty() { "removed" } else { "set" };
+        let (n, w) = (initiator.clone(), who.clone());
+        self.blocking(move |h| h.set_iscsi_secret(&n, &secret, approval.as_ref(), &w))
+            .await?;
+        self.events.publish(event(
+            Severity::Info,
+            "iscsi.secret",
+            &initiator,
+            format!("iSCSI secret of {initiator} {verb} by {who}"),
+        ));
+        Ok(Response::new(SetIscsiSecretResponse {}))
     }
 
     async fn workload_logs(

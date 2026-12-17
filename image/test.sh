@@ -111,6 +111,16 @@ sed -i 's|^  datasets:|  volumes:\n    - { name: tank/disk, size: 64M, sparse: t
 c apply -f "$work/nook.yaml"
 ../tests/nvme.sh "$work/nook.yaml" tank/disk "$nvme" "$nookctl" -e localhost:51000
 
+# And another over iSCSI.
+initiator=iqn.2026-12.io.github.kashalls:ci
+cat >>"$work/nook.yaml" <<YAML
+  iscsi:
+    - { volume: tank/old, initiators: [ "$initiator" ] }
+YAML
+sed -i 's|^  volumes:|&\n    - { name: tank/old, size: 64M, sparse: true }|' "$work/nook.yaml"
+c apply -f "$work/nook.yaml"
+../tests/iscsi.sh "$work/nook.yaml" tank/old "$initiator" "$nookctl" -e localhost:51000
+
 # Containers from registries: one as a user that owns its dataset, and one that
 # answers on a port of the host's.
 cat >>"$work/nook.yaml" <<'YAML'

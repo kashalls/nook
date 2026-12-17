@@ -65,7 +65,7 @@ storage:
 
 ## Volumes
 
-A volume is a block device on a pool, for something that brings its own filesystem, such as a virtual machine. Other machines use it [over NVMe/TCP](/guides/nvme).
+A volume is a block device on a pool, for something that brings its own filesystem, such as a virtual machine. Other machines use it [over NVMe/TCP](/guides/nvme) or [iSCSI](/guides/iscsi).
 
 ```yaml
 storage:
@@ -112,7 +112,7 @@ Nook mounts datasets only under `/<pool>`, also when it boots. The disks of a sy
 | `its key isn't loaded` | [Unlock it](#encrypted-datasets) |
 | `cannot be imported: The pool uses the following feature(s) not supported` | The old system has a newer OpenZFS. Wait for a Nook release that has it too |
 
-Volumes, such as the disks of virtual machines, stay on the pool as they are. To use one, list it under [`storage.volumes`](#volumes) with its size, and [share it over NVMe/TCP](/guides/nvme).
+Volumes, such as the disks of virtual machines, stay on the pool as they are. To use one, list it under [`storage.volumes`](#volumes) with its size, and share it [over NVMe/TCP](/guides/nvme) or [iSCSI](/guides/iscsi).
 
 ### When the old system is gone
 

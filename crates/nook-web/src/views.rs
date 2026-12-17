@@ -6,8 +6,8 @@ use maud::{DOCTYPE, Html, html};
 use nook_api::events::{bytes, health, hot, utc};
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{
-    Disk, DiskUse, DisksResponse, Event, GetConfigResponse, LogLine, NvmeHost, Pool, PoolsResponse,
-    Severity, SmartHealth, Snapshot, Vdev, Workload,
+    Disk, DiskUse, DisksResponse, Event, GetConfigResponse, LogLine, Pool, PoolsResponse, Severity,
+    SmartHealth, Snapshot, Vdev, Workload,
 };
 use nook_config::{Access, Squash};
 use nook_plan::Plan;
@@ -356,9 +356,13 @@ pub fn snapshots(all: &[Snapshot]) -> Html {
 
 pub fn shares(s: &Shares) -> Html {
     let exports = s.config.as_ref().map(|c| &c.shares.nfs[..]);
-    let key = |h: &NvmeHost| match h.key_set {
-        0 => badge(Mood::Warn, "no key"),
-        t => html! { "key set " (time(t)) },
+    let set = |at: u64| match at {
+        0 => badge(Mood::Warn, "none"),
+        t => html! { "set " (time(t)) },
+    };
+    let offered = |yes: bool| match yes {
+        true => badge(Mood::Good, "yes"),
+        false => badge(Mood::Warn, "no"),
     };
     html! {
         h2 { "NFS" }
@@ -381,9 +385,21 @@ pub fn shares(s: &Shares) -> Html {
                 thead { tr { th { "Volume" } th { "Offered" } th { "Machine" } th { "Key" } } }
                 tbody { @for v in &s.nvme.shares { @for h in &v.hosts { tr {
                     td title=(v.nqn) { (v.volume) }
-                    td { @if v.offered { (badge(Mood::Good, "yes")) } @else { (badge(Mood::Warn, "no")) } }
+                    td { (offered(v.offered)) }
                     td { code { (h.name) } }
-                    td { (key(h)) }
+                    td { (set(h.key_set)) }
+                } } } }
+            } }
+        }
+        h2 { "iSCSI" }
+        @if s.iscsi.shares.is_empty() { (none("No volume is offered.")) } @else {
+            div.wide { table {
+                thead { tr { th { "Volume" } th { "Offered" } th { "Machine" } th { "Secret" } } }
+                tbody { @for v in &s.iscsi.shares { @for i in &v.initiators { tr {
+                    td title=(v.iqn) { (v.volume) }
+                    td { (offered(v.offered)) }
+                    td { code { (i.name) } }
+                    td { (set(i.secret_set)) }
                 } } } }
             } }
         }

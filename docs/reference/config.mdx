@@ -70,7 +70,7 @@ workloads:
 | [`host`](#host) | Hostname, network and log shipping |
 | [`identity`](#identity) | Users and groups |
 | [`storage`](#storage) | Pools, datasets, volumes, snapshot policies, replication, provisioning and disks that may be wiped |
-| [`shares`](#shares) | NFS exports and volumes over NVMe |
+| [`shares`](#shares) | NFS exports, and volumes over NVMe and iSCSI |
 | [`workloads`](#workloads) | Containers |
 
 ## host
@@ -225,6 +225,13 @@ Who may make, change and destroy volumes of its own below one dataset, without a
 | --- | --- | --- |
 | `volume` | required | One in `storage.volumes`, offered [over NVMe/TCP](/guides/nvme) on port 4420. Needs `host.hostname`. |
 | `hosts` | required | The NQNs of the machines that may use it, as in their `/etc/nvme/hostnqn`. Each needs a key from `nookctl nvme-key`. |
+
+### shares.iscsi
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `volume` | required | One in `storage.volumes`, and not in `shares.nvme`, offered [over iSCSI](/guides/iscsi) on port 3260. Needs `host.hostname`. |
+| `initiators` | required | The IQNs of the machines that may use it, in small letters. Each needs a secret from `nookctl iscsi-secret`. |
 
 ## workloads
 

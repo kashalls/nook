@@ -1,0 +1,41 @@
+[Unit]
+Description=Nook iSCSI target
+Documentation=https://nook.ok8.sh/guides/iscsi
+# The target holds volumes open, so it has to let go before pools are exported.
+Wants=modprobe@iscsi_target_mod.service sys-kernel-config.mount
+After=modprobe@iscsi_target_mod.service sys-kernel-config.mount zfs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/nook-target iscsi apply --wait 30
+ExecReload=/usr/local/bin/nook-target iscsi apply --wait 5
+ExecStop=/usr/local/bin/nook-target iscsi stop
+
+# Root, because the target's settings and the volumes are root's. The kernel
+# takes secrets only from a process with CAP_SYS_ADMIN, whose system calls are
+# filtered out below. No IPAddressDeny: the kernel's listening socket belongs to
+# this unit, so it would deny everyone.
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

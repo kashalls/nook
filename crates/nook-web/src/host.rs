@@ -6,10 +6,10 @@ use std::time::Duration;
 use nook_api::NookClient;
 use nook_api::v1alpha1::{
     CopiesRequest, Copy, DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest,
-    GetConfigResponse, LogLine, NvmeSharesRequest, NvmeSharesResponse, PlanRequest, PoolsRequest,
-    PoolsResponse, Snapshot, SnapshotsRequest, SystemRequest, SystemResponse, UpdatesRequest,
-    UpdatesResponse, VersionRequest, VersionResponse, Workload, WorkloadLogsRequest,
-    WorkloadsRequest,
+    GetConfigResponse, IscsiSharesRequest, IscsiSharesResponse, LogLine, NvmeSharesRequest,
+    NvmeSharesResponse, PlanRequest, PoolsRequest, PoolsResponse, Snapshot, SnapshotsRequest,
+    SystemRequest, SystemResponse, UpdatesRequest, UpdatesResponse, VersionRequest,
+    VersionResponse, Workload, WorkloadLogsRequest, WorkloadsRequest,
 };
 use nook_config::Config;
 use nook_plan::Plan;
@@ -40,6 +40,7 @@ pub struct Shares {
     /// `None` while no config that this version understands is applied.
     pub config: Option<Config>,
     pub nvme: NvmeSharesResponse,
+    pub iscsi: IscsiSharesResponse,
     pub copies: Vec<Copy>,
 }
 
@@ -152,6 +153,7 @@ impl Host {
             Ok(Shares {
                 config: Config::from_yaml(&config.config_yaml).ok(),
                 nvme: c.nvme_shares(NvmeSharesRequest {}).await?.into_inner(),
+                iscsi: c.iscsi_shares(IscsiSharesRequest {}).await?.into_inner(),
                 copies: c.copies(CopiesRequest {}).await?.into_inner().copies,
             })
         })

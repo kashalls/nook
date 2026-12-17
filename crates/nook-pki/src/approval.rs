@@ -123,6 +123,15 @@ pub fn nvme_key_digest(host: &str, key: &str, boot_id: &str) -> String {
     ))
 }
 
+/// What an admin approves to set the secret that the machine `initiator` uses
+/// volumes with over iSCSI, or to remove it if `secret` is empty, during the
+/// boot `boot_id`.
+pub fn iscsi_secret_digest(initiator: &str, secret: &str, boot_id: &str) -> String {
+    action_digest(&format!(
+        "set iscsi secret of {initiator} to {secret}\nboot {boot_id}\n"
+    ))
+}
+
 /// What a provisioner asks for a volume of its own, named without its parent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

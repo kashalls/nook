@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::iscsi::ISCSI_PORT;
 use crate::nvme::NVME_PORT;
 use crate::props::parse_size;
 use crate::validate::{Errs, valid_dataset_name, valid_label};
@@ -399,6 +400,9 @@ fn host_ports(cfg: &Config) -> BTreeMap<(Protocol, u16), String> {
     let provisioned = cfg.storage.provisioning.iter().any(|p| !p.hosts.is_empty());
     if !cfg.shares.nvme.is_empty() || provisioned {
         ports.insert((Protocol::Tcp, NVME_PORT), "NVMe".into());
+    }
+    if !cfg.shares.iscsi.is_empty() {
+        ports.insert((Protocol::Tcp, ISCSI_PORT), "iSCSI".into());
     }
     ports
 }

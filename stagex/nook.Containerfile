@@ -16,7 +16,7 @@ ENV NOOK_COMMIT=${NOOK_COMMIT} \
     RUSTFLAGS="-C target-feature=+crt-static"
 RUN --network=none cargo build --frozen --release --target x86_64-unknown-linux-musl \
     --bin nookctl --bin nookd --bin nook-helper --bin nook-health --bin nook-console \
-    --bin nook-logship --bin nook-workload --bin nook-nvmet
+    --bin nook-logship --bin nook-workload --bin nook-target
 
 FROM scratch
 COPY --from=build /src/target/x86_64-unknown-linux-musl/release/nookctl \
@@ -26,4 +26,4 @@ COPY --from=build /src/target/x86_64-unknown-linux-musl/release/nookctl \
     /src/target/x86_64-unknown-linux-musl/release/nook-console \
     /src/target/x86_64-unknown-linux-musl/release/nook-logship \
     /src/target/x86_64-unknown-linux-musl/release/nook-workload \
-    /src/target/x86_64-unknown-linux-musl/release/nook-nvmet /
+    /src/target/x86_64-unknown-linux-musl/release/nook-target /

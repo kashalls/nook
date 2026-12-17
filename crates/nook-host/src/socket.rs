@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::snapshots::Report;
 use crate::{
-    Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, LogLine, NvmeShares,
-    Offer, Part, PasswordList, PoolsInfo, Provisioning, Updates, WorkloadList,
+    Action, Applied, BayInfo, Copy, DiskInfo, ErrorKind, Host, HostError, IscsiShares, LogLine,
+    NvmeShares, Offer, Part, PasswordList, PoolsInfo, Provisioning, Updates, WorkloadList,
 };
 
 /// Longest request the helper reads. Configs are small; this bounds what a
@@ -104,6 +104,13 @@ enum Request {
     SetNvmeKey {
         name: String,
         key: String,
+        approval: Option<Approval>,
+        caller: String,
+    },
+    IscsiShares {},
+    SetIscsiSecret {
+        name: String,
+        secret: String,
         approval: Option<Approval>,
         caller: String,
     },
@@ -254,6 +261,13 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
             approval,
             caller,
         } => reply(host.set_nvme_key(&name, &key, approval.as_ref(), &caller)),
+        Request::IscsiShares {} => reply(host.iscsi_shares()),
+        Request::SetIscsiSecret {
+            name,
+            secret,
+            approval,
+            caller,
+        } => reply(host.set_iscsi_secret(&name, &secret, approval.as_ref(), &caller)),
         Request::Unlock {
             dataset,
             key,
@@ -575,6 +589,25 @@ impl Host for Remote {
         })
     }
 
+    fn iscsi_shares(&self) -> Result<IscsiShares, HostError> {
+        self.call(&Request::IscsiShares {})
+    }
+
+    fn set_iscsi_secret(
+        &self,
+        name: &str,
+        secret: &str,
+        approval: Option<&Approval>,
+        caller: &str,
+    ) -> Result<(), HostError> {
+        self.call(&Request::SetIscsiSecret {
+            name: name.into(),
+            secret: secret.into(),
+            approval: approval.cloned(),
+            caller: caller.into(),
+        })
+    }
+
     fn unlock(
         &self,
         dataset: &str,
@@ -742,6 +775,8 @@ mod tests {
             change_provisioned(x: &Change, a: Option<&Approval>, c: &str) -> ();
             nvme_shares() -> NvmeShares;
             set_nvme_key(n: &str, k: &str, a: Option<&Approval>, c: &str) -> ();
+            iscsi_shares() -> IscsiShares;
+            set_iscsi_secret(n: &str, s: &str, a: Option<&Approval>, c: &str) -> ();
             unlock(d: &str, k: &[u8], a: Option<&Approval>, c: &str) -> ();
             workload_logs(n: &str, a: Option<&str>, l: u32) -> Vec<LogLine>;
             offers(r: &str) -> Vec<Offer>;

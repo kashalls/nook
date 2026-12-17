@@ -3,7 +3,7 @@ title: "Block storage"
 description: "Use a volume on the host as a disk of another machine, over NVMe/TCP."
 ---
 
-With NVMe over TCP, a [volume](/guides/storage#volumes) on the host becomes a disk of another Linux machine, such as `/dev/nvme0n1`. Use it for what needs a disk of its own, such as virtual machines and databases. For files that several machines use, [share a dataset](/guides/sharing) instead.
+With NVMe over TCP, a [volume](/guides/storage#volumes) on the host becomes a disk of another Linux machine, such as `/dev/nvme0n1`. Use it for what needs a disk of its own, such as virtual machines and databases. For files that several machines use, [share a dataset](/guides/sharing) instead. Machines that can't use NVMe over TCP, such as Windows, can use [iSCSI](/guides/iscsi).
 
 ## Share a volume
 

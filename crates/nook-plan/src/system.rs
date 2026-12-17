@@ -10,9 +10,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nook_config::{
-    Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS,
-    NVME_PROVISIONED, Network, NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Provisioner,
-    Replication, Squash, Workload, gpu_address,
+    Access, Deployment, ISCSI_DEVICES, ISCSI_SECRETS, Interface, IscsiDevice, IscsiSecrets, Keep,
+    LogDestination, NEXT, NVME_DEVICES, NVME_KEYS, NVME_PROVISIONED, Network, NfsExport,
+    NvmeDevice, NvmeKeys, Passwords, Previous, Provisioner, Replication, Squash, Workload,
+    gpu_address,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -74,6 +75,17 @@ pub trait System: Send + Sync {
     /// The keys of hosts that use volumes, which no config or plan shows.
     fn nvme_keys(&self) -> io::Result<NvmeKeys>;
     fn set_nvme_keys(&self, to: &NvmeKeys) -> io::Result<()>;
+    /// The volumes last offered over iSCSI; empty when unset.
+    fn iscsi_devices(&self) -> io::Result<Vec<IscsiDevice>>;
+    /// Offer `to` and nothing else, and forget the secrets of other machines.
+    fn set_iscsi_devices(&self, to: &[IscsiDevice]) -> io::Result<()>;
+    /// Have the target look again at its volumes and secrets, if it has any.
+    fn refresh_iscsi(&self) -> io::Result<()>;
+    /// Which shares the target offers right now, by name.
+    fn iscsi_offered(&self) -> io::Result<BTreeSet<String>>;
+    /// The secrets of machines that use volumes, which no config or plan shows.
+    fn iscsi_secrets(&self) -> io::Result<IscsiSecrets>;
+    fn set_iscsi_secrets(&self, to: &IscsiSecrets) -> io::Result<()>;
     /// The workloads last applied.
     fn workloads(&self) -> io::Result<Vec<Deployment>>;
     /// Get the image of `to` ready, if it can be had, without touching the
@@ -172,6 +184,12 @@ fn used_keys(mut keys: NvmeKeys, devices: &[NvmeDevice], all: &[Provisioner]) ->
     keys
 }
 
+/// Drop the secrets of machines that no share is for.
+fn used_secrets(mut secrets: IscsiSecrets, devices: &[IscsiDevice]) -> IscsiSecrets {
+    secrets.retain(|i, _| devices.iter().any(|d| d.target.initiators.contains(i)));
+    secrets
+}
+
 /// Those of `published` that the provisioners in `all` can still let be used.
 fn still_published(mut published: Vec<NvmeDevice>, all: &[Provisioner]) -> Vec<NvmeDevice> {
     published.retain(|d| {
@@ -192,8 +210,10 @@ fn stop_steps(name: &str) -> io::Result<()> {
 
 const PROVISIONERS: &str = "etc/nook/provisioners.json";
 const NVME_UNIT: &str = "nook-nvme.service";
-/// What `nook-nvmet` links there is offered on the network.
+/// What `nook-target` links there is offered on the network.
 const NVME_OFFERED: &str = "sys/kernel/config/nvmet/ports/1/subsystems";
+const ISCSI_UNIT: &str = "nook-iscsi.service";
+const ISCSI_OFFERED: &str = "sys/kernel/config/target/iscsi";
 
 /// Where the steps that get images keep them, under /var/lib.
 const IMAGES: [&str; 2] = ["nook-fetch", "nook-images"];
@@ -735,6 +755,57 @@ impl System for LocalSystem {
         write_mode(&self.root.join(NVME_KEYS), &format!("{json}\n"), 0o600)
     }
 
+    fn iscsi_devices(&self) -> io::Result<Vec<IscsiDevice>> {
+        read_json(&self.root.join(ISCSI_DEVICES))
+    }
+
+    fn set_iscsi_devices(&self, to: &[IscsiDevice]) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/nook"))?;
+        let secrets = self.iscsi_secrets()?;
+        let used = used_secrets(secrets.clone(), to);
+        if used != secrets {
+            self.set_iscsi_secrets(&used)?;
+        }
+        self.write_json(ISCSI_DEVICES, to)?;
+        if to.is_empty() {
+            systemctl(&["disable", "--now", ISCSI_UNIT])
+        } else {
+            systemctl(&["enable", ISCSI_UNIT])?;
+            self.refresh_iscsi()
+        }
+    }
+
+    fn refresh_iscsi(&self) -> io::Result<()> {
+        if self.iscsi_devices()?.is_empty() {
+            return Ok(());
+        }
+        systemctl(&["reload-or-restart", ISCSI_UNIT])
+    }
+
+    fn iscsi_offered(&self) -> io::Result<BTreeSet<String>> {
+        let dir = self.root.join(ISCSI_OFFERED);
+        let mut offered = BTreeSet::new();
+        for d in self.iscsi_devices()? {
+            match fs::read_to_string(dir.join(&d.target.iqn).join("tpgt_1/enable")) {
+                Ok(on) if on.trim() == "1" => {
+                    offered.insert(d.target.iqn);
+                }
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(offered)
+    }
+
+    fn iscsi_secrets(&self) -> io::Result<IscsiSecrets> {
+        read_json(&self.root.join(ISCSI_SECRETS))
+    }
+
+    fn set_iscsi_secrets(&self, to: &IscsiSecrets) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(to).map_err(io::Error::other)?;
+        write_mode(&self.root.join(ISCSI_SECRETS), &format!("{json}\n"), 0o600)
+    }
+
     fn workloads(&self) -> io::Result<Vec<Deployment>> {
         let entries = match fs::read_dir(self.workload_dir()) {
             Ok(e) => e,
@@ -905,6 +976,8 @@ struct FakeState {
     nfs: Vec<NfsExport>,
     nvme: Vec<NvmeDevice>,
     nvme_keys: NvmeKeys,
+    iscsi: Vec<IscsiDevice>,
+    iscsi_secrets: IscsiSecrets,
     provisioners: Vec<Provisioner>,
     published: Vec<NvmeDevice>,
     /// How often the target had to look again.
@@ -1079,6 +1152,39 @@ impl System for FakeSystem {
 
     fn set_nvme_keys(&self, to: &NvmeKeys) -> io::Result<()> {
         self.lock().nvme_keys = to.clone();
+        Ok(())
+    }
+
+    fn iscsi_devices(&self) -> io::Result<Vec<IscsiDevice>> {
+        Ok(self.lock().iscsi.clone())
+    }
+
+    fn set_iscsi_devices(&self, to: &[IscsiDevice]) -> io::Result<()> {
+        let mut st = self.lock();
+        st.iscsi_secrets = used_secrets(std::mem::take(&mut st.iscsi_secrets), to);
+        st.iscsi = to.to_vec();
+        Ok(())
+    }
+
+    fn refresh_iscsi(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// As the real target does: what has an initiator with a secret.
+    fn iscsi_offered(&self) -> io::Result<BTreeSet<String>> {
+        let st = self.lock();
+        Ok((st.iscsi.iter())
+            .filter(|d| (d.target.initiators.iter()).any(|i| st.iscsi_secrets.contains_key(i)))
+            .map(|d| d.target.iqn.clone())
+            .collect())
+    }
+
+    fn iscsi_secrets(&self) -> io::Result<IscsiSecrets> {
+        Ok(self.lock().iscsi_secrets.clone())
+    }
+
+    fn set_iscsi_secrets(&self, to: &IscsiSecrets) -> io::Result<()> {
+        self.lock().iscsi_secrets = to.clone();
         Ok(())
     }
 

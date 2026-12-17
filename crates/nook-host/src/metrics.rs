@@ -7,10 +7,10 @@ use nook_config::{Keep, Pull};
 use nook_disks::Inventory;
 use nook_zfs::{Vdev, Zfs};
 
-use crate::NvmeShareInfo;
 use crate::replicate::Copy;
 use crate::smart::Reading;
 use crate::workloads::{State, WorkloadInfo};
+use crate::{IscsiShareInfo, NvmeShareInfo};
 
 fn esc(v: &str) -> String {
     v.replace('\\', "\\\\")
@@ -105,6 +105,22 @@ pub fn nvme(shares: &[NvmeShareInfo]) -> String {
     for s in shares {
         o.sample(
             "nook_nvme_share_offered",
+            &[("volume", &s.volume)],
+            u8::from(s.offered),
+        );
+    }
+    o.0
+}
+
+pub fn iscsi(shares: &[IscsiShareInfo]) -> String {
+    let mut o = Out(String::new());
+    o.help(
+        "nook_iscsi_share_offered",
+        "Whether a volume in shares.iscsi can be connected to.",
+    );
+    for s in shares {
+        o.sample(
+            "nook_iscsi_share_offered",
             &[("volume", &s.volume)],
             u8::from(s.offered),
         );

@@ -1,11 +1,20 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nook_config::{Deployment, NvmeDevice, NvmeTarget, Previous};
+use nook_config::{Deployment, IscsiDevice, IscsiTarget, NvmeDevice, NvmeTarget, Previous};
 use nook_disks::Inventory;
 use nook_zfs::{CreatePool, Zfs};
 
 use crate::time::stamp;
 use crate::{Plan, Restore, Step, System};
+
+/// The GUID that a volume's identity on the network comes from.
+fn guid(zfs: &dyn Zfs, volume: &str) -> Result<u64, String> {
+    zfs.properties(volume, &["guid".to_string()])
+        .map_err(|e| e.to_string())?
+        .remove("guid")
+        .and_then(|v| v.value.parse().ok())
+        .ok_or_else(|| format!("{volume} has no GUID"))
+}
 
 /// How many snapshots from before updates each workload keeps of a dataset.
 const KEEP: usize = 3;
@@ -190,17 +199,21 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         }
         Step::SetNvmeShares { to, .. } => {
             let device = |target: &NvmeTarget| {
-                let guid = zfs
-                    .properties(&target.volume, &["guid".to_string()])
-                    .map_err(|e| e.to_string())?
-                    .remove("guid")
-                    .and_then(|v| v.value.parse().ok())
-                    .ok_or_else(|| format!("{} has no GUID", target.volume))?;
+                let guid = guid(zfs, &target.volume)?;
                 let target = target.clone();
                 Ok(NvmeDevice { target, guid })
             };
             let devices: Vec<_> = to.iter().map(device).collect::<Result<_, String>>()?;
             s(sys.set_nvme_devices(&devices))
+        }
+        Step::SetIscsiShares { to, .. } => {
+            let device = |target: &IscsiTarget| {
+                let guid = guid(zfs, &target.volume)?;
+                let target = target.clone();
+                Ok(IscsiDevice { target, guid })
+            };
+            let devices: Vec<_> = to.iter().map(device).collect::<Result<_, String>>()?;
+            s(sys.set_iscsi_devices(&devices))
         }
         Step::SetProperty {
             dataset,
