@@ -60,3 +60,8 @@ runs:
           target
         key: rust-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: rust-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+    # A cache that main saved after this job's checkout is newer than the code,
+    # and cargo would then reuse main's build of the workspace's own crates.
+    - name: Make the code newer than the cache
+      shell: bash
+      run: git ls-files -z | xargs -0 touch -c

@@ -44,8 +44,9 @@ boot_log() { awk '/Linux version/ {text = ""} {text = text $0 "\n"} END {printf 
 
 maintained() {
     cat "$work/version"
-    c pools | tee "$work/pools"
-    grep -q 'tank' "$work/pools"
+    # The disks may still be coming up when nookd first answers.
+    wait_pool tank
+    cat "$work/pools"
     if grep -q 'health: ONLINE' "$work/pools"; then
         echo "tank is imported in maintenance mode" >&2
         exit 1
