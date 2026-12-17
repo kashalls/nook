@@ -48,6 +48,8 @@ pub struct Container<'a> {
     pub image: &'a Config,
     pub user: &'a User,
     pub mounts: &'a [Mount],
+    /// Device nodes, each shown at its target.
+    pub devices: &'a [(PathBuf, String)],
     pub capabilities: &'a [Capability],
     /// As images name it: `amd64` or `arm64`.
     pub architecture: &'a str,
@@ -180,6 +182,12 @@ impl Container<'_> {
                 "options": ["rbind", "nosuid", "nodev", if m.read_only { "ro" } else { "rw" }],
             })
         }));
+        mounts.extend(self.devices.iter().map(|(source, target)| {
+            json!({
+                "destination": target, "source": source,
+                "options": ["bind", "nosuid", "noexec", "rw"],
+            })
+        }));
         Ok(json!({
             "ociVersion": "1.0.2",
             "process": {
@@ -241,6 +249,7 @@ mod tests {
                 target: "/data".into(),
                 read_only: true,
             }],
+            devices: &[("/run/y/0".into(), "/dev/ttyUSB0".into())],
             capabilities,
             architecture: "amd64",
         }
@@ -275,9 +284,19 @@ mod tests {
                 .starts_with("PATH=")
         );
         assert_eq!(s["process"]["user"]["gid"], 1001);
-        let data = s["mounts"].as_array().unwrap().last().unwrap();
+        let [.., data, device] = &s["mounts"].as_array().unwrap()[..] else {
+            panic!("{s}");
+        };
         assert_eq!(data["destination"], "/data");
         assert!(data["options"].as_array().unwrap().contains(&json!("ro")));
+        assert!(
+            data["options"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("nodev"))
+        );
+        assert_eq!(device["destination"], "/dev/ttyUSB0");
+        assert_eq!(device["options"], json!(["bind", "nosuid", "noexec", "rw"]));
 
         let own_path = Config {
             env: vec!["PATH=/x".into()],

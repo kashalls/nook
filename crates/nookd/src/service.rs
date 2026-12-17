@@ -8,18 +8,19 @@ use nook_api::pki::approval::{Approval, Change};
 use nook_api::v1alpha1::{
     ActOnWorkloadRequest, ActOnWorkloadResponse, ApplyRequest, ApplyResponse,
     ChangeProvisionedRequest, ChangeProvisionedResponse, CopiesRequest, CopiesResponse, Copy,
-    DisksRequest, DisksResponse, Event, EventsRequest, GetConfigRequest, GetConfigResponse,
-    LocateRequest, LocateResponse, LogCertificateRequestRequest, LogCertificateRequestResponse,
-    LogLine, NvmeHost, NvmeProvisioner, NvmeShare, NvmeSharesRequest, NvmeSharesResponse, Offer,
-    OffersRequest, OffersResponse, PlanRequest, PlanResponse, PlanRollbackRequest, Point,
-    PoolsRequest, PoolsResponse, ProvisionedRequest, ProvisionedResponse, ProvisionedVolume,
-    RebootRequest, RebootResponse, ReplicationCertificateRequestRequest,
-    ReplicationCertificateRequestResponse, RollBackRequest, RollBackResponse, SendSnapshotRequest,
-    SetNvmeKeyRequest, SetNvmeKeyResponse, SetPasswordRequest, SetPasswordResponse, Severity,
-    Snapshot, SnapshotData, SnapshotsRequest, SystemRequest, SystemResponse, UnlockRequest,
-    UnlockResponse, UpdatesRequest, UpdatesResponse, UpgradeRequest, UpgradeResponse, User,
-    UsersRequest, UsersResponse, VersionRequest, VersionResponse, WorkloadAction,
-    WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse, send_snapshot_request as wire,
+    Device, DevicesRequest, DevicesResponse, DisksRequest, DisksResponse, Event, EventsRequest,
+    GetConfigRequest, GetConfigResponse, LocateRequest, LocateResponse,
+    LogCertificateRequestRequest, LogCertificateRequestResponse, LogLine, NvmeHost,
+    NvmeProvisioner, NvmeShare, NvmeSharesRequest, NvmeSharesResponse, Offer, OffersRequest,
+    OffersResponse, PlanRequest, PlanResponse, PlanRollbackRequest, Point, PoolsRequest,
+    PoolsResponse, ProvisionedRequest, ProvisionedResponse, ProvisionedVolume, RebootRequest,
+    RebootResponse, ReplicationCertificateRequestRequest, ReplicationCertificateRequestResponse,
+    RollBackRequest, RollBackResponse, SendSnapshotRequest, SetNvmeKeyRequest, SetNvmeKeyResponse,
+    SetPasswordRequest, SetPasswordResponse, Severity, Snapshot, SnapshotData, SnapshotsRequest,
+    SystemRequest, SystemResponse, UnlockRequest, UnlockResponse, UpdatesRequest, UpdatesResponse,
+    UpgradeRequest, UpgradeResponse, User, UsersRequest, UsersResponse, VersionRequest,
+    VersionResponse, WorkloadAction, WorkloadLogsRequest, WorkloadsRequest, WorkloadsResponse,
+    send_snapshot_request as wire,
 };
 use nook_config::Config;
 use nook_host::os::{IN_MAINTENANCE, in_maintenance};
@@ -282,6 +283,29 @@ impl nook_api::Nook for Service {
         Ok(Response::new(DisksResponse {
             disks: disks.iter().map(crate::disk).collect(),
             empty_bays: empty.iter().map(crate::bay).collect(),
+        }))
+    }
+
+    async fn devices(
+        &self,
+        req: Request<DevicesRequest>,
+    ) -> Result<Response<DevicesResponse>, Status> {
+        allow(&req, Role::Read)?;
+        let found = self.blocking(|h| h.devices()).await?;
+        Ok(Response::new(DevicesResponse {
+            devices: found
+                .into_iter()
+                .map(|d| Device {
+                    path: d.path,
+                    kind: match d.kind {
+                        nook_config::DeviceKind::Serial => "serial",
+                        nook_config::DeviceKind::Gpu => "gpu",
+                    }
+                    .into(),
+                    driver: d.driver,
+                    workloads: d.workloads,
+                })
+                .collect(),
         }))
     }
 

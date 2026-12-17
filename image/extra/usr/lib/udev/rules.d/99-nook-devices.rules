@@ -1,0 +1,2 @@
+# So that systemd has a unit for a GPU, which workloads that use it wait for.
+SUBSYSTEM=="drm", KERNEL=="renderD*", TAG+="systemd"

@@ -29,6 +29,8 @@ pub enum State {
     Retrying,
     Stopping,
     Stopped,
+    /// Not running, and one of its devices isn't attached.
+    NoDevice,
     Failed,
 }
 
@@ -43,6 +45,7 @@ impl State {
             Self::Retrying => "retrying",
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
+            Self::NoDevice => "no device",
             Self::Failed => "failed",
         }
     }

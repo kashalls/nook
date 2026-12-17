@@ -1,5 +1,5 @@
 [Unit]
-Description=Mount the image and datasets of workload %i
+Description=Mount the image, datasets and devices of workload %i
 Documentation=https://github.com/kashalls/nook
 Requires=nook-pack@%i.service
 After=nook-pack@%i.service nook-helper.service
@@ -18,7 +18,7 @@ RestartSec=10
 
 # Root on the host, so it reads nothing of the image but its description. No
 # mount-namespace options: its mounts must be visible to the workload's unit.
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_MKNOD
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any

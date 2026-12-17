@@ -50,6 +50,24 @@ pub fn dash(s: &str) -> String {
     if s.is_empty() { "-".into() } else { s.into() }
 }
 
+pub fn devices(found: &[v1alpha1::Device]) -> String {
+    if found.is_empty() {
+        return "no devices that a workload could use\n".into();
+    }
+    let rows: Vec<_> = found
+        .iter()
+        .map(|d| {
+            vec![
+                d.path.clone(),
+                d.kind.clone(),
+                dash(&d.driver),
+                dash(&d.workloads.join(", ")),
+            ]
+        })
+        .collect();
+    table(&["DEVICE", "KIND", "DRIVER", "USED BY"], &rows)
+}
+
 /// One line: when, how serious, what.
 pub fn event(e: &v1alpha1::Event) -> String {
     let severity = match e.severity() {

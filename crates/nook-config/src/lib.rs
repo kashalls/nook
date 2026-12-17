@@ -19,9 +19,9 @@ pub use validate::{
     ValidationError, valid_account_name, valid_dataset_name, valid_label, validate,
 };
 pub use workload::{
-    Account, Binding, Capability, Deployment, FileOwner, ID_BASE, NEXT, PASSWORD_FILE, Password,
-    Passwords, Port, Previous, Protocol, SHARES_FILE, Share, WantedImage, Workload,
-    WorkloadNetwork,
+    Account, Binding, Capability, Deployment, Device, DeviceKind, FileOwner, ID_BASE, NEXT,
+    PASSWORD_FILE, Password, Passwords, Port, Previous, Protocol, SHARES_FILE, Share, WantedImage,
+    Workload, WorkloadNetwork, device_kind,
 };
 
 pub const VERSION: &str = "v1alpha1";
