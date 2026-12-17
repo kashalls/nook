@@ -5,8 +5,17 @@ nookctl=$(realpath "${NOOKCTL:-../target/release/nookctl}")
 work=$(mktemp -d)
 export NOOKCONFIG=$work/nookconfig.yaml
 stop_all() {
+    local p pid alive pids=()
     for p in qemu swtpm http; do
-        kill "$(cat "$work/$p.pid" 2>/dev/null)" 2>/dev/null || true
+        pid=$(cat "$work/$p.pid" 2>/dev/null) || continue
+        ! kill "$pid" 2>/dev/null || pids+=("$pid")
+    done
+    # A new swtpm can't take over the TPM's state while the old one still runs.
+    for _ in $(seq 50); do
+        alive=
+        for pid in "${pids[@]}"; do ! kill -0 "$pid" 2>/dev/null || alive=1; done
+        [ -n "$alive" ] || return 0
+        sleep 0.2
     done
 }
 # On exit, show the end of the console without systemd's progress spinner, and
@@ -120,6 +129,20 @@ wait_mode() {
     done
     echo "the host never came up in $1 mode" >&2
     return 1
+}
+
+# reboot_normal: reboot a host in normal mode and wait until it answers again.
+# It still answers in that mode until it goes down, so this waits for a new
+# kernel first.
+reboot_normal() {
+    local boots
+    boots=$(grep -ac 'Linux version' "$work/console.log")
+    c reboot
+    for _ in $(seq 180); do
+        [ "$(grep -ac 'Linux version' "$work/console.log")" -le "$boots" ] || break
+        sleep 1
+    done
+    wait_mode normal
 }
 
 # wait_pool PATTERN [SECONDS]: until `nookctl pools` shows PATTERN.

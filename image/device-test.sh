@@ -101,8 +101,7 @@ hears STICK two
 
 unplug STICK
 state 'no device'
-c reboot
-wait_mode normal
+reboot_normal
 wait_pool 'health: ONLINE'
 state 'no device'
 plug STICK
