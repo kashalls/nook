@@ -19,21 +19,41 @@ The boot disk is wiped. Data disks are never touched until a config names them.
 ## Prepare the image
 
 <Steps>
-  <Step title="Download and check the release">
-    From the [releases page](https://github.com/kashalls/nook/releases), take the `nook-os_<version>.raw.xz`, `SHA256SUMS` and `SHA256SUMS.gpg` of the release you want, and the `nookctl` archive for your workstation. Releases up to v0.3.0-rc.3 have the project's old name, Tarn.
+  <Step title="Get nookctl">
+    <Tabs>
+      <Tab title="Linux and macOS">
+        ```sh
+        curl -fsSL https://raw.githubusercontent.com/kashalls/nook/main/docs/install.sh | sh
+        ```
+      </Tab>
+      <Tab title="Windows">
+        In PowerShell:
+
+        ```powershell
+        irm https://raw.githubusercontent.com/kashalls/nook/main/docs/install.ps1 | iex
+        ```
+      </Tab>
+      <Tab title="Homebrew">
+        This has the latest release, though never a pre-release:
+
+        ```sh
+        brew install kashalls/tap/nookctl
+        ```
+      </Tab>
+    </Tabs>
+
+    The scripts need no admin rights. They install the latest release, check its checksum, and on Linux and macOS also its signature if you have [cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Run one again to update. Set `NOOK_VERSION` for another version and `NOOK_INSTALL_DIR` for another folder.
+
+    The archives are on the [releases page](https://github.com/kashalls/nook/releases) too. [Verify a download](/internals/ci#verify-a-download) shows how to check one by hand.
+  </Step>
+  <Step title="Download and check the image">
+    From the [releases page](https://github.com/kashalls/nook/releases), take the `nook-os_<version>.raw.xz`, `SHA256SUMS` and `SHA256SUMS.gpg` of the release you want. Releases up to v0.3.0-rc.3 have the project's old name, Tarn.
 
     ```sh
     gpg --import image/keys/tarn-updates.asc        # from the repository
     gpg --verify SHA256SUMS.gpg SHA256SUMS
     sha256sum --ignore-missing -c SHA256SUMS
     gh attestation verify nook-os_<version>.raw.xz -R kashalls/nook   # build provenance
-    tar xzf nookctl-<target>.tar.gz                 # .zip on Windows
-    ```
-
-    On macOS and Linux, Homebrew also has the latest release's `nookctl`, though never a pre-release's:
-
-    ```sh
-    brew install kashalls/tap/nookctl
     ```
   </Step>
   <Step title="Make the keys">

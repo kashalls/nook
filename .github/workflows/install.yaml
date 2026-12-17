@@ -1,0 +1,82 @@
+name: install
+
+on:
+  pull_request:
+    paths: [docs/install.sh, docs/install.ps1, .github/workflows/install.yaml]
+  push:
+    branches: [main]
+    paths: [docs/install.sh, docs/install.ps1, .github/workflows/install.yaml]
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: install nookctl on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-latest]
+    env:
+      NOOK_INSTALL_DIR: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The latest version
+        run: |
+          sh < docs/install.sh
+          bin/nookctl --version
+      - name: A version of your choice, over the last one
+        run: |
+          NOOK_VERSION=0.3.0-rc.4 sh docs/install.sh
+          test "$(bin/nookctl --version)" = "nookctl 0.3.0-rc.4"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: With its signature
+        run: sh docs/install.sh | grep 'The signature is right'
+      - name: Not what was altered on the way
+        run: |
+          mkdir fake
+          cat >fake/curl <<EOF
+          #!/bin/bash
+          "$(command -v curl)" "\$@" || exit
+          while [ \$# -gt 1 ]; do
+            if [[ \$1 == -o && \$2 == *.tar.gz ]]; then echo altered >>"\$2"; fi
+            shift
+          done
+          EOF
+          chmod +x fake/curl
+          rm bin/nookctl
+          if PATH="$PWD/fake:$PATH" sh docs/install.sh; then exit 1; fi
+          test ! -e bin/nookctl
+
+  windows:
+    name: install nookctl on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      NOOK_INSTALL_DIR: ${{ github.workspace }}\bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: In Windows PowerShell
+        shell: powershell
+        run: |
+          Get-Content -Raw docs/install.ps1 | Invoke-Expression
+          nookctl --version
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $env:NOOK_INSTALL_DIR) { throw 'not on the PATH' }
+      - name: In PowerShell 7, a version of your choice over the last one
+        shell: pwsh
+        env:
+          NOOK_VERSION: 0.3.0-rc.4
+        run: |
+          Get-Content -Raw docs/install.ps1 | Invoke-Expression
+          if ((nookctl --version) -ne 'nookctl 0.3.0-rc.4') { throw 'the wrong version' }
+          if (@([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -eq $env:NOOK_INSTALL_DIR).Count -ne 1) { throw 'on the PATH twice' }
