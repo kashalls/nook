@@ -41,6 +41,7 @@ One job builds three versions of the image with throwaway keys, the first a rele
 | --- | --- |
 | `test`, `secure-boot` | First boot, sealing of the keys, a mirror, a dataset and a share, log shipping, and the pool after a hard reset. Then the same image with Secure Boot on, and that firmware with another key refuses it |
 | `update` | An update to the second version, with a file shared over NFS before and after. Then one to the third, which has to fall back |
+| `device` | A container that uses a USB serial port, which is unplugged and plugged in again |
 | `maintenance` | Maintenance mode from the API and from the boot menu: no pool, share or workload, and only for one boot |
 | `emergency`, `rebuild`, `adopt`, `replace` | No shell in emergency mode; a lost boot disk; a pool from another system; a pulled disk |
 | `fault` | Disks that disappear and power that goes out in the middle of writes |

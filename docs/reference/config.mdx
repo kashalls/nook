@@ -243,6 +243,7 @@ Who may make, change and destroy volumes of its own below one dataset, without a
 | `network` | `private` | `host` gives it [the host's network](/guides/workloads#use-the-host-network). Not together with `ports` or `net_bind_service`. |
 | `ipv6` | `true` | `false` gives it [only IPv4](/guides/workloads#network). Not together with `network: host`. |
 | `ports` | `[]` | Ports of the host's that lead to it |
+| `devices` | `[]` | The host's [devices](/guides/workloads#devices) it may use |
 | `capabilities` | `[]` | `net_bind_service` opens ports below 1024 in the container. `smb_passwords` reads the SMB password hashes of its `users`. |
 | `shares` | `[]` | SMB shares. Needs `smb_passwords`. |
 
@@ -254,6 +255,13 @@ Who may make, change and destroy volumes of its own below one dataset, without a
 | `path` | required | Where the container sees it. Bindings can't overlap, or be in `/dev`, `/proc`, `/sys` or `/tmp`. |
 | `access` | `ro` | `ro` or `rw` |
 | `snapshotBeforeUpdate` | `false` | [Snapshot it](/guides/workloads#snapshot-before-an-update) before each update. Needs `rw`. |
+
+### workloads.devices
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `device` | required | As `nookctl devices` lists it. A serial port can be given to only one workload, a GPU to several. |
+| `path` | required | Where the container sees it, in `/dev` |
 
 ### workloads.ports
 

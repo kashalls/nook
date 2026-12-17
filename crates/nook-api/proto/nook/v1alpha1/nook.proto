@@ -6,6 +6,8 @@ package nook.v1alpha1;
 service Nook {
   rpc Version(VersionRequest) returns (VersionResponse);
   rpc Disks(DisksRequest) returns (DisksResponse);
+  // The devices a workload can be given.
+  rpc Devices(DevicesRequest) returns (DevicesResponse);
   // Turn the locate light of a disk's bay on or off. Needs the admin role.
   rpc Locate(LocateRequest) returns (LocateResponse);
   rpc Pools(PoolsRequest) returns (PoolsResponse);
@@ -483,6 +485,23 @@ message VersionResponse {
   string image_version = 4;
   // The host is in maintenance mode.
   bool maintenance = 5;
+}
+
+message DevicesRequest {}
+
+message Device {
+  // What the config calls it.
+  string path = 1;
+  // serial or gpu.
+  string kind = 2;
+  // The kernel driver it has.
+  string driver = 3;
+  // The workloads that are given it.
+  repeated string workloads = 4;
+}
+
+message DevicesResponse {
+  repeated Device devices = 1;
 }
 
 message DisksRequest {}

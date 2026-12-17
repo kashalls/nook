@@ -25,6 +25,7 @@ cleanup() {
   systemctl daemon-reload
   zpool destroy nookwl 2>/dev/null || true
   rm -rf "$work"
+  rm -f /dev/ttyACM99 /dev/serial/by-id/usb-nook-{test,other}
 }
 trap cleanup EXIT
 cleanup
@@ -39,7 +40,7 @@ make_tree() {
   local tree=$1
   mkdir -p "$tree"/{bin,etc}
   cp "$(command -v busybox)" "$tree/bin/busybox"
-  for a in sh cat id ls stat touch chown sleep nc grep; do ln -s busybox "$tree/bin/$a"; done
+  for a in sh cat id ls stat touch chown sleep nc grep head wc mknod; do ln -s busybox "$tree/bin/$a"; done
   echo 'app:x:1000:1000::/:' >"$tree/etc/passwd"
   echo "for uid 1000" >"$tree/etc/app"
   echo "for root" >"$tree/etc/root"
@@ -293,6 +294,44 @@ sleep 1
 [ "$(cat "$work/pool/rw/command")" = "two words" ] || fail "it ran something else"
 stop app
 mv "$work/app.json" "$etc/app.json"
+
+echo "--- a device"
+# Reads as full of zeros and can't be written, like /dev/full.
+mknod /dev/ttyACM99 c 1 7
+mkdir -p /dev/serial/by-id
+ln -s ../../ttyACM99 /dev/serial/by-id/usb-nook-test
+ln -s ../../full /dev/serial/by-id/usb-nook-other
+make_tree "$work/device.tree"
+d=$(image device app '
+  [ "$(stat -c "%a %u:%g %t:%T" /dev/ttyUSB0)" = "600 1000:1000 1:7" ]
+  [ "$(head -c 4 /dev/ttyUSB0 | wc -c)" = 4 ]
+  if (echo x >/dev/ttyUSB0) 2>/data/why; then exit 1; fi
+  grep "No space left" /data/why
+  if mknod /tmp/node c 1 3; then exit 1; fi
+  touch /data/device
+  while :; do sleep 1; done
+')
+device() {
+  deploy device ghcr.io/test/device:1 "$d" '{
+    "user": "media", "bind": [ { "dataset": "nookwl/rw", "path": "/data", "access": "rw" } ],
+    "devices": [ { "device": "/dev/serial/by-id/'"$1"'", "path": "/dev/ttyUSB0" } ]
+  }'
+}
+device usb-nook-test
+systemctl start nook-workload@device.service || { logs device; fail "it did not start"; }
+wait_for "$work/pool/rw/device" device
+[ "$(stat -c '%a %u' /dev/ttyACM99)" != "600 $((base + 1000))" ] || fail "the host's own node changed"
+stop device
+for other in usb-nook-other usb-nook-gone; do
+  device "$other"
+  systemctl start --no-block nook-workload@device.service
+  for _ in $(seq 30); do
+    if grep -q "$other is /dev/full\|$other isn't attached" <<<"$(logs device)"; then break; fi
+    sleep 1
+  done
+  grep "$other is /dev/full\|$other isn't attached" <<<"$(logs device)" || { logs device; fail "it was given $other"; }
+  stop device
+done
 
 echo "--- a dataset that isn't mounted"
 zfs unmount nookwl/ro

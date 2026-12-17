@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use nix::sys::stat::{Mode, SFlag, mknod};
 use nook_config::{
     Access, Account, Capability, Deployment, FileOwner, PASSWORD_FILE, Passwords, SHARES_FILE,
-    WantedImage, Workload, WorkloadNetwork,
+    WantedImage, Workload, WorkloadNetwork, device_kind,
 };
 use nook_oci::{Config, Container, Mount, User};
 
@@ -196,6 +197,56 @@ fn bind_dataset(
     Ok(())
 }
 
+/// Make a node of the workload's own for each of its devices, so that only it
+/// can open that one, and the host's keeps its owner. Its filesystem is the only
+/// one a container gets where nodes work.
+fn devices(
+    workload: &Workload,
+    owner: (u32, u32),
+    dir: &Path,
+) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    if workload.devices.is_empty() {
+        return Ok(Vec::new());
+    }
+    fs::create_dir(dir)?;
+    command(
+        "mount",
+        &[
+            "-t",
+            "tmpfs",
+            "-o",
+            "nosuid,noexec,mode=0755,size=64k",
+            "tmpfs",
+            text(dir)?,
+        ],
+    )?;
+    let mut shown = Vec::new();
+    for (i, d) in workload.devices.iter().enumerate() {
+        let kind = device_kind(&d.device)
+            .with_context(|| format!("{} is not a device to give away", d.device))?;
+        let node =
+            fs::canonicalize(&d.device).with_context(|| format!("{} isn't attached", d.device))?;
+        let found = fs::symlink_metadata(&node)?;
+        ensure!(
+            kind.has_node(text(&node)?) && found.file_type().is_char_device(),
+            "{} is {}, which is something else",
+            d.device,
+            node.display()
+        );
+        let at = dir.join(i.to_string());
+        mknod(
+            &at,
+            SFlag::S_IFCHR,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+            found.rdev(),
+        )
+        .with_context(|| format!("make a node for {}", d.device))?;
+        std::os::unix::fs::chown(&at, Some(owner.0), Some(owner.1))?;
+        shown.push((at, d.path.clone()));
+    }
+    Ok(shown)
+}
+
 /// The image's environment, with the config's variables replacing its own.
 fn environment(image: &[String], config: &BTreeMap<String, String>) -> Vec<String> {
     image
@@ -365,6 +416,11 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
             read_only: true,
         });
     }
+    let devices = devices(
+        &workload,
+        (base + user.uid, base + user.gid),
+        &dir("devices"),
+    )?;
     set_command(&mut image, &workload);
     image.env = environment(&image.env, &workload.env);
     let switching: &[_] = if users.is_empty() {
@@ -392,6 +448,7 @@ pub fn prepare(paths: &Paths) -> anyhow::Result<()> {
         image: &image,
         user: &user,
         mounts: &shown,
+        devices: &devices,
         capabilities: &capabilities,
         architecture: crate::image::ARCHITECTURE,
     }
@@ -491,6 +548,7 @@ pub fn release(paths: &Paths) -> anyhow::Result<()> {
     for dir in [
         data,
         passwords,
+        paths.bundle.join("devices"),
         paths.bundle.join("rootfs"),
         paths.bundle.join("image"),
         paths.bundle.clone(),

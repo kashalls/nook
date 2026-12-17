@@ -70,6 +70,7 @@ vm() {
         -device virtio-scsi-pci,id=scsi \
         "${disks[@]}" \
         -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:51000-:51000,hostfwd=tcp:127.0.0.1:2049-:2049,hostfwd=tcp:127.0.0.1:4420-:4420,hostfwd=tcp:127.0.0.1:8081-:8081 \
+        -device qemu-xhci,id=usb \
         -chardev socket,id=tpm,path="$work/tpm.sock" \
         -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -monitor unix:"$work/monitor.sock",server,nowait \

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nook_config::{
     Access, Deployment, Interface, Keep, LogDestination, NEXT, NVME_DEVICES, NVME_KEYS,
     NVME_PROVISIONED, Network, NfsExport, NvmeDevice, NvmeKeys, Passwords, Previous, Provisioner,
-    Replication, Squash,
+    Replication, Squash, Workload,
 };
 
 /// Nook's networkd files are named `10-nook-NN.network`, ahead of the image's
@@ -219,6 +219,29 @@ fn limits(memory: u64) -> String {
     )
 }
 
+/// The unit systemd keeps for the device at `path`, as `systemd-escape` has it.
+fn device_unit(path: &str) -> String {
+    let name: String = path
+        .trim_start_matches('/')
+        .bytes()
+        .map(|b| match b {
+            b'/' => "-".to_string(),
+            b if b.is_ascii_alphanumeric() || b":_.".contains(&b) => char::from(b).to_string(),
+            b => format!("\\x{b:02x}"),
+        })
+        .collect();
+    name + ".device"
+}
+
+/// The unit settings that stop a workload when one of `devices` is unplugged:
+/// the next one plugged in can get the same number.
+fn bound_to(devices: &[String]) -> String {
+    let units = devices.join(" ");
+    format!(
+        "# Written by Nook from the host config; it replaces this file on apply.\n[Unit]\nBindsTo={units}\nAfter={units}\n"
+    )
+}
+
 /// The networkd files for `net`, by file name, with the interface each is for.
 pub fn network_files(net: &Network) -> BTreeMap<String, (String, String)> {
     net.interfaces
@@ -352,23 +375,66 @@ impl LocalSystem {
         removed(fs::remove_file(file))
     }
 
-    /// Make a workload's unit keep it under `memory` bytes.
-    fn limit_workload(&self, name: &str, memory: Option<u64>) -> io::Result<()> {
-        let dir = self
-            .root
-            .join(format!("etc/systemd/system/nook-workload@{name}.service.d"));
-        let file = dir.join("50-nook-limits.conf");
-        match memory {
-            Some(memory) => {
-                fs::create_dir_all(&dir)?;
-                write_atomic(&file, &limits(memory))?;
+    /// Make a workload's units keep it under its memory limit, and run only
+    /// while its devices are there. Without a workload, remove those settings.
+    fn set_up_units(&self, name: &str, w: Option<&Workload>) -> io::Result<()> {
+        let devices: Vec<_> = w
+            .into_iter()
+            .flat_map(|w| &w.devices)
+            .map(|d| device_unit(&d.device))
+            .collect();
+        let memory = w.and_then(Workload::memory_limit);
+        let units = self.root.join("etc/systemd/system");
+        let mut changed = self.start_with_devices(&units, name, &devices)?;
+        for (unit, file, content) in [
+            ("workload", "50-nook-limits.conf", memory.map(limits)),
+            (
+                "mount",
+                "50-nook-devices.conf",
+                (!devices.is_empty()).then(|| bound_to(&devices)),
+            ),
+        ] {
+            let dir = units.join(format!("nook-{unit}@{name}.service.d"));
+            let file = dir.join(file);
+            changed |= content.is_some() || file.exists();
+            match content {
+                Some(content) => {
+                    fs::create_dir_all(&dir)?;
+                    write_atomic(&file, &content)?;
+                }
+                None => removed(fs::remove_file(&file))?,
             }
-            None => match fs::remove_file(&file) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                r => r?,
-            },
         }
-        systemctl(&["daemon-reload"])
+        if changed {
+            systemctl(&["daemon-reload"])?;
+        }
+        Ok(())
+    }
+
+    /// Have systemd start the workload whenever one of `devices` appears, and
+    /// with no others.
+    fn start_with_devices(&self, units: &Path, name: &str, devices: &[String]) -> io::Result<bool> {
+        let link = format!("nook-workload@{name}.service");
+        let mut changed = false;
+        for e in fs::read_dir(units).into_iter().flatten() {
+            let dir = e?;
+            let of = dir.file_name().to_string_lossy().into_owned();
+            if of.ends_with(".device.wants") && dir.path().join(&link).is_symlink() {
+                fs::remove_file(dir.path().join(&link))?;
+                changed = true;
+            }
+        }
+        for d in devices {
+            let dir = units.join(format!("{d}.wants"));
+            fs::create_dir_all(&dir)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(
+                "/usr/lib/systemd/system/nook-workload@.service",
+                dir.join(&link),
+            )?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     fn file(&self, name: &str) -> io::Result<PathBuf> {
@@ -713,7 +779,7 @@ impl System for LocalSystem {
             &format!("{json}\n"),
             0o600,
         )?;
-        self.limit_workload(name, to.workload.memory_limit())?;
+        self.set_up_units(name, Some(&to.workload))?;
         let unit = format!("nook-workload@{name}.service");
         systemctl(&["enable", &unit])?;
         systemctl(&["restart", "--no-block", &unit])
@@ -776,7 +842,7 @@ impl System for LocalSystem {
                 self.root.join("var/lib").join(dir).join(name),
             ))?;
         }
-        self.limit_workload(name, None)?;
+        self.set_up_units(name, None)?;
         // Last, so that a removal that fails is planned again.
         let dir = self.workload_dir();
         self.set_previous(name, None)?;
@@ -1086,6 +1152,46 @@ impl System for FakeSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_have_the_units_that_systemd_gives_them() {
+        assert_eq!(
+            device_unit("/dev/serial/by-id/usb-Stick_0x1+a@b=c-if00.1:2"),
+            "dev-serial-by\\x2did-usb\\x2dStick_0x1\\x2ba\\x40b\\x3dc\\x2dif00.1:2.device"
+        );
+        let unit = bound_to(&["a.device".into(), "b.device".into()]);
+        assert!(unit.ends_with("[Unit]\nBindsTo=a.device b.device\nAfter=a.device b.device\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_workload_starts_with_its_devices_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = LocalSystem::new(dir.path());
+        let links = || {
+            let mut out: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .filter(|e| {
+                    let link = e.as_ref().unwrap().path().join("nook-workload@web.service");
+                    link.is_symlink()
+                })
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            out.sort();
+            out
+        };
+        let set = |devices: &[&str]| {
+            let devices: Vec<_> = devices.iter().map(|d| d.to_string()).collect();
+            sys.start_with_devices(dir.path(), "web", &devices).unwrap()
+        };
+        assert!(!set(&[]));
+        assert!(set(&["a.device", "b.device"]));
+        assert_eq!(links(), ["a.device.wants", "b.device.wants"]);
+        assert!(set(&["b.device"]));
+        assert_eq!(links(), ["b.device.wants"]);
+        assert!(set(&[]));
+        assert!(links().is_empty());
+    }
 
     #[test]
     fn a_flush_of_the_nfs_caches_waits_until_it_counts() {

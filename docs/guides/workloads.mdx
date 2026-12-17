@@ -71,6 +71,24 @@ Nothing is in between then. Every port it opens is open to the LAN, and it can r
 
 It still can't change the network or open ports below 1024. It reaches other workloads on their `ports`, but those with a network of their own can't reach it.
 
+## Devices
+
+A workload sees none of the host's devices unless the config gives it some. `nookctl devices` lists those it can have: USB serial ports, such as Zigbee and Z-Wave sticks, and GPUs.
+
+```yaml
+    devices:
+      - device: /dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus-if00-port0
+        path: /dev/ttyUSB0
+```
+
+`path` is where the container finds it. The name in `device` belongs to that piece of hardware or that port, so it is the same after a reboot, and the plan shows it.
+
+When the device is unplugged, the workload stops, and `nookctl workloads` shows `no device`. It starts again when the device is back.
+
+<Note>
+The image has no GPU drivers yet, so no GPU is listed there.
+</Note>
+
 ## Signed images
 
 With `signedBy`, an image runs only if its publisher signed it.
@@ -147,7 +165,7 @@ There is no container daemon. Each workload is a set of systemd units, one per s
 | --- | --- |
 | `nook-fetch@NAME` | Downloads the image |
 | `nook-pack@NAME` | Checks it and packs it into one read-only file |
-| `nook-mount@NAME` | Mounts that file and the datasets |
+| `nook-mount@NAME` | Mounts that file and the datasets, and makes the devices |
 | `nook-network@NAME` | Gives it a network |
 | `nook-workload@NAME` | Is the container, run by `crun` |
 

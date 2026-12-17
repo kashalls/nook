@@ -30,6 +30,7 @@ pub const MAX_REQUEST: u64 = 1 << 20;
 enum Request {
     Disks {},
     EmptyBays {},
+    Devices {},
     Locate {
         disk: String,
         on: bool,
@@ -183,6 +184,7 @@ fn dispatch(line: &str, host: &dyn Host, conn: &UnixStream, rest: &mut dyn Read)
     match req {
         Request::Disks {} => reply(host.disks()),
         Request::EmptyBays {} => reply(host.empty_bays()),
+        Request::Devices {} => reply(host.devices()),
         Request::Locate { disk, on } => reply(host.locate(&disk, on)),
         Request::Pools {} => reply(host.pools()),
         Request::Snapshots { dataset } => reply(host.snapshots(dataset.as_deref())),
@@ -366,6 +368,10 @@ impl Host for Remote {
 
     fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError> {
         self.call(&Request::EmptyBays {})
+    }
+
+    fn devices(&self) -> Result<Vec<crate::devices::DeviceInfo>, HostError> {
+        self.call(&Request::Devices {})
     }
 
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {
@@ -680,6 +686,7 @@ mod tests {
         forward! {
             disks() -> Vec<DiskInfo>;
             empty_bays() -> Vec<BayInfo>;
+            devices() -> Vec<crate::devices::DeviceInfo>;
             locate(disk: &str, on: bool) -> ();
             pools() -> PoolsInfo;
             snapshots(dataset: Option<&str>) -> Vec<Snapshot>;

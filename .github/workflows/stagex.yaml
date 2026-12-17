@@ -228,7 +228,7 @@ jobs:
       fail-fast: false
       matrix:
         # Split to take about as long as the update, the longest.
-        tests: [update, test secure-boot, emergency rebuild adopt replace, fault maintenance]
+        tests: [update, test secure-boot, emergency rebuild adopt replace, fault maintenance device]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

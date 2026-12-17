@@ -57,6 +57,9 @@ pub struct Workload {
     pub ports: Vec<Port>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<Capability>,
+    /// The host's devices it may use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<Device>,
     /// For an SMB server: what it shares, in [`SHARES_FILE`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<Share>,
@@ -87,6 +90,58 @@ pub struct Binding {
     /// nothing in the workload writes to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot_before_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Device {
+    /// One of the names that stay the same: see [`device_kind`].
+    pub device: String,
+    /// Where the container sees it.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    /// A USB serial port, such as a Zigbee stick. One program uses it at a time.
+    Serial,
+    /// What renders and transcodes on a GPU, but not what drives its screens.
+    Gpu,
+}
+
+impl DeviceKind {
+    /// Whether the kernel names such a device `node`, as in `/dev/ttyUSB0`.
+    pub fn has_node(self, node: &str) -> bool {
+        let prefixes: &[&str] = match self {
+            Self::Serial => &["/dev/ttyUSB", "/dev/ttyACM"],
+            Self::Gpu => &["/dev/dri/renderD"],
+        };
+        prefixes.iter().any(|p| {
+            node.strip_prefix(p)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    }
+}
+
+/// What the device called `path` is, if a workload may have it. Only names that
+/// udev gives by hardware or port count: those like `/dev/ttyUSB0` can be
+/// another device after the next boot.
+pub fn device_kind(path: &str) -> Option<DeviceKind> {
+    let name = |dir: &str| {
+        path.strip_prefix(dir).filter(|n| {
+            !matches!(*n, "" | "." | "..")
+                && n.len() <= 255
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"#+-.:=@_".contains(&b))
+        })
+    };
+    if name("/dev/serial/by-id/").is_some() || name("/dev/serial/by-path/").is_some() {
+        return Some(DeviceKind::Serial);
+    }
+    name("/dev/dri/by-path/")?
+        .ends_with("-render")
+        .then_some(DeviceKind::Gpu)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +348,12 @@ const MIN_MEMORY: u64 = 16 << 20;
 /// Filled in by Nook in every container.
 const OWN_PATHS: &[&str] = &["/dev", "/proc", "/sys", "/tmp"];
 
+/// What every container has in `/dev`.
+const OWN_DEVICES: &[&str] = &[
+    "console", "core", "fd", "full", "mqueue", "null", "ptmx", "pts", "random", "shm", "stderr",
+    "stdin", "stdout", "tty", "urandom", "zero",
+];
+
 /// Whether `path` is `dir` or below it.
 fn within(path: &str, dir: &str) -> bool {
     path.strip_prefix(dir)
@@ -386,6 +447,7 @@ pub(crate) fn validate(cfg: &Config, e: &mut Errs) {
             _ => {}
         }
         validate_bindings(cfg, w, &p, e);
+        validate_devices(cfg, i, &p, e);
         validate_shares(w, &p, e);
         if w.network == WorkloadNetwork::Host && !w.ports.is_empty() {
             e.push(
@@ -529,6 +591,55 @@ fn validate_bindings(cfg: &Config, w: &Workload, p: &str, e: &mut Errs) {
     }
 }
 
+fn validate_devices(cfg: &Config, i: usize, p: &str, e: &mut Errs) {
+    let devices = &cfg.workloads[i].devices;
+    for (j, d) in devices.iter().enumerate() {
+        let dp = format!("{p}.devices[{j}]");
+        match device_kind(&d.device) {
+            None => e.push(
+                format!("{dp}.device"),
+                format!(
+                    "{:?} is not one of those that `nookctl devices` lists",
+                    d.device
+                ),
+            ),
+            Some(DeviceKind::Serial) => {
+                let user = cfg.workloads[..i]
+                    .iter()
+                    .find(|w| w.devices.iter().any(|o| o.device == d.device));
+                if let Some(w) = user {
+                    e.push(
+                        format!("{dp}.device"),
+                        format!("workload {} already uses it", w.name),
+                    );
+                }
+            }
+            Some(DeviceKind::Gpu) => {}
+        }
+        let name = d.path.strip_prefix("/dev/").filter(|_| valid_path(&d.path));
+        match name.map(|n| n.split('/').next().unwrap_or_default()) {
+            None => e.push(
+                format!("{dp}.path"),
+                format!("{:?} is not a path in /dev", d.path),
+            ),
+            Some(own) if OWN_DEVICES.contains(&own) => e.push(
+                format!("{dp}.path"),
+                format!("Nook provides /dev/{own} in every container"),
+            ),
+            Some(_) => {}
+        }
+        if devices[..j]
+            .iter()
+            .any(|o| within(&d.path, &o.path) || within(&o.path, &d.path))
+        {
+            e.push(
+                format!("{dp}.path"),
+                format!("overlaps another device at {}", d.path),
+            );
+        }
+    }
+}
+
 /// Names that mean something else to Samba.
 const NOT_SHARES: &[&str] = &["global", "homes", "printers"];
 
@@ -610,6 +721,79 @@ workloads:
             .iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    #[test]
+    fn only_devices_with_names_that_stay_can_be_given() {
+        for (path, kind) in [
+            (
+                "/dev/serial/by-id/usb-Stick_0x1-if00-port0",
+                Some(DeviceKind::Serial),
+            ),
+            (
+                "/dev/serial/by-path/pci-0000:00:14.0-usb-0:1:1.0",
+                Some(DeviceKind::Serial),
+            ),
+            (
+                "/dev/dri/by-path/pci-0000:00:02.0-render",
+                Some(DeviceKind::Gpu),
+            ),
+            ("/dev/dri/by-path/pci-0000:00:02.0-card", None),
+            ("/dev/dri/renderD128", None),
+            ("/dev/ttyUSB0", None),
+            ("/dev/serial/by-id/", None),
+            ("/dev/serial/by-id/..", None),
+            ("/dev/serial/by-id/../../sda", None),
+            ("/dev/disk/by-id/ata-x", None),
+            ("/dev/mem", None),
+        ] {
+            assert_eq!(device_kind(path), kind, "{path}");
+        }
+        assert!(DeviceKind::Serial.has_node("/dev/ttyUSB12"));
+        assert!(DeviceKind::Gpu.has_node("/dev/dri/renderD128"));
+        for node in ["/dev/sda", "/dev/ttyS0", "/dev/ttyUSB", "/dev/ttyUSB0/x"] {
+            assert!(!DeviceKind::Serial.has_node(node), "{node}");
+        }
+    }
+
+    #[test]
+    fn devices_are_checked() {
+        let w = |name: &str, devices: &str| {
+            format!("  - {{ name: {name}, image: docker.io/a/b:1, devices: [ {devices} ] }}\n")
+        };
+        let stick = "{ device: /dev/serial/by-id/usb-a, path: /dev/ttyUSB0 }";
+        let gpu =
+            "{ device: \"/dev/dri/by-path/pci-0000:00:02.0-render\", path: /dev/dri/renderD128 }";
+        assert!(errors(&(w("a", &format!("{stick}, {gpu}")) + &w("b", gpu))).is_empty());
+        for (devices, error) in [
+            ("{ device: /dev/sda, path: /dev/sda }", "nookctl devices"),
+            (
+                "{ device: /dev/serial/by-id/usb-b, path: /ttyUSB0 }",
+                "not a path in /dev",
+            ),
+            (
+                "{ device: /dev/serial/by-id/usb-b, path: /dev/../x }",
+                "not a path in /dev",
+            ),
+            (
+                "{ device: /dev/serial/by-id/usb-b, path: /dev/null }",
+                "provides /dev/null",
+            ),
+            (
+                "{ device: /dev/serial/by-id/usb-b, path: /dev/pts/0 }",
+                "provides /dev/pts",
+            ),
+            (&format!("{stick}, {stick}")[..], "overlaps"),
+        ] {
+            let found = errors(&w("a", devices));
+            assert!(
+                found.iter().any(|e| e.contains(error)),
+                "{devices}: {found:?}"
+            );
+        }
+        let twice = errors(&(w("a", stick) + &w("b", stick)));
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert!(twice[0].contains("workload a already uses it"), "{twice:?}");
     }
 
     #[test]

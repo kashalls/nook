@@ -7,6 +7,7 @@
 //! and runs only with an admin's signature over those exact steps, so the
 //! caller can neither run arbitrary commands nor approve changes itself.
 
+pub mod devices;
 pub mod lights;
 pub mod metrics;
 pub mod os;
@@ -133,6 +134,8 @@ pub trait Host: Send + Sync {
     fn disks(&self) -> Result<Vec<DiskInfo>, HostError>;
     /// The drive bays their enclosure says nothing is in.
     fn empty_bays(&self) -> Result<Vec<BayInfo>, HostError>;
+    /// The devices a workload can be given.
+    fn devices(&self) -> Result<Vec<devices::DeviceInfo>, HostError>;
     /// Turn the locate light of a disk's bay on or off. `disk` is its kernel
     /// name, serial or WWN.
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError>;
@@ -300,6 +303,7 @@ pub struct NvmeProvisioner {
 
 pub use os::{Updates, Upgrade, UpgradeState};
 pub use replicate::{Copy, Next, Offer, Part, Partial};
+use workloads::State;
 pub use workloads::{Action, LogLine, PasswordList, WorkloadInfo, WorkloadList};
 
 /// The host itself, or fakes of it.
@@ -317,6 +321,8 @@ pub struct Local {
     snapshots: Mutex<snapshots::Report>,
     /// The host booted into maintenance mode.
     maintenance: bool,
+    /// Where the devices and what the kernel says of them are.
+    root: PathBuf,
     /// Serializes plan and apply so an apply always acts on the state it observed.
     lock: Mutex<()>,
 }
@@ -334,6 +340,7 @@ impl Local {
             smart: None,
             snapshots: Mutex::default(),
             maintenance: false,
+            root: "/".into(),
             lock: Mutex::new(()),
         }
     }
@@ -346,6 +353,11 @@ impl Local {
     /// Change nothing but the OS version: no pool is imported.
     pub fn with_maintenance(mut self, on: bool) -> Self {
         self.maintenance = on;
+        self
+    }
+
+    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.root = root.into();
         self
     }
 
@@ -427,6 +439,7 @@ impl Local {
         .with_os(Arc::new(os::FakeOs::new("0.1.0", Some("0.2.0"))))
         .with_system(Arc::new(FakeSystem::new("nas")))
         .with_workloads(Arc::new(workloads::FakeWorkloads::default()))
+        .with_root("/nonexistent")
     }
 
     /// Follow the snapshot policies last applied, and keep what came of it for
@@ -633,6 +646,18 @@ impl Host for Local {
             .collect())
     }
 
+    fn devices(&self) -> Result<Vec<devices::DeviceInfo>, HostError> {
+        let mut found = devices::list(&self.root);
+        for w in self.sys.workloads().map_err(unavailable)? {
+            for d in &w.workload.devices {
+                if let Some(d) = found.iter_mut().find(|f| f.path == d.device) {
+                    d.workloads.push(w.workload.name.clone());
+                }
+            }
+        }
+        Ok(found)
+    }
+
     fn locate(&self, disk: &str, on: bool) -> Result<(), HostError> {
         let invalid = |m: String| HostError::new(ErrorKind::Invalid, m);
         let found: Vec<Disk> = self
@@ -817,11 +842,22 @@ impl Host for Local {
             .map_err(unavailable)?
             .into_iter()
             .map(|d| {
+                let mut status = self
+                    .workloads
+                    .status(&d.workload.name)
+                    .map_err(unavailable)?;
+                let attached = |d: &nook_config::Device| {
+                    self.root.join(d.device.trim_start_matches('/')).exists()
+                };
+                if matches!(
+                    status.state,
+                    State::Stopped | State::Retrying | State::Failed
+                ) && !d.workload.devices.iter().all(attached)
+                {
+                    status.state = State::NoDevice;
+                }
                 Ok(WorkloadInfo {
-                    status: self
-                        .workloads
-                        .status(&d.workload.name)
-                        .map_err(unavailable)?,
+                    status,
                     name: d.workload.name,
                     image: d.workload.image,
                     digest: d.digest.to_string(),

@@ -631,6 +631,9 @@ impl fmt::Display for Step {
                 if w.network == nook_config::WorkloadNetwork::Host {
                     write!(f, "; on the host's network, with any port it opens")?;
                 }
+                for d in &w.devices {
+                    write!(f, "; device {} at {}", d.device, d.path)?;
+                }
                 for p in &w.ports {
                     let protocol = match p.protocol {
                         nook_config::Protocol::Tcp => "tcp",

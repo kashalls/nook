@@ -19,9 +19,9 @@ use clap::{Args, Parser, Subcommand};
 use context::{Context, NookConfig, Overrides};
 use nook_api::pki::approval;
 use nook_api::v1alpha1::{
-    self, ApplyRequest, DisksRequest, EventsRequest, GetConfigRequest, LocateRequest,
-    LogCertificateRequestRequest, PlanRequest, PoolsRequest, ReplicationCertificateRequestRequest,
-    SnapshotsRequest, VersionRequest, WorkloadAction,
+    self, ApplyRequest, DevicesRequest, DisksRequest, EventsRequest, GetConfigRequest,
+    LocateRequest, LogCertificateRequestRequest, PlanRequest, PoolsRequest,
+    ReplicationCertificateRequestRequest, SnapshotsRequest, VersionRequest, WorkloadAction,
 };
 use nook_api::{NookClient, pki};
 use nook_config::Config;
@@ -69,6 +69,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<DisksCmd>,
     },
+    /// Show the USB serial ports and GPUs that a workload can be given.
+    Devices,
     /// Show imported pools and pools available to import.
     Pools,
     /// List snapshots: when each was made, what deleting it would free, how
@@ -484,6 +486,15 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             print!("{}", output::disks(&r.disks));
+        }
+        Cmd::Devices => {
+            let r = client(&cli.conn)
+                .await?
+                .devices(DevicesRequest {})
+                .await
+                .map_err(status)?
+                .into_inner();
+            print!("{}", output::devices(&r.devices));
         }
         Cmd::Pools => {
             let r = client(&cli.conn)
