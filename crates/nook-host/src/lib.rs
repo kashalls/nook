@@ -776,13 +776,16 @@ impl Host for Local {
     ) -> Result<Applied, HostError> {
         let _guard = self.guard_pools()?;
         let applied = self.run_plan(self.plan_locked(cfg)?, approval, caller)?;
-        // A volume can have grown while telling those who use it failed, and
-        // the next plan has no step for that. So every apply tells them again.
-        self.sys.refresh_nvme().map_err(|e| {
+        // A volume can have grown while telling those who use it failed. Only
+        // then: a refresh drops any share whose device is missing just now.
+        let failed = |e| {
             unavailable(format!(
                 "applied, but NVMe hosts may not see it yet: {e}; apply again"
             ))
-        })?;
+        };
+        if self.sys.nvme_refresh_owed().map_err(failed)? {
+            self.sys.refresh_nvme().map_err(failed)?;
+        }
         Ok(applied)
     }
 
@@ -1819,18 +1822,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_apply_has_the_nvme_target_look_again() {
+    fn an_apply_makes_up_for_a_refresh_that_failed() {
         let pki = pki();
         let sys = Arc::new(nook_plan::FakeSystem::new("nas"));
         let host = fake(&pki).with_system(sys.clone());
-        let cfg = Config::from_yaml(MIRROR).unwrap();
-        let plan = host.plan(&cfg).unwrap();
-        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
-        let before = sys.nvme_refreshed();
-        // As after one that failed to: nothing is left to plan.
-        assert!(host.plan(&cfg).unwrap().is_noop());
-        host.apply(&cfg, None, "t").unwrap();
-        assert_eq!(sys.nvme_refreshed(), before + 1);
+        let apply = |size: &str| {
+            let yaml = format!("{MIRROR}  volumes: [ {{ name: tank/vm, size: {size} }} ]\n");
+            let cfg = Config::from_yaml(&yaml).unwrap();
+            let plan = host.plan(&cfg).unwrap();
+            let approval = (!plan.is_noop()).then(|| approve(&pki, &plan));
+            host.apply(&cfg, approval.as_ref(), "t")
+        };
+        apply("10G").unwrap();
+        apply("10G").unwrap();
+        assert_eq!(sys.nvme_refreshed(), 0, "nothing is owed");
+
+        sys.fail_nvme_refresh();
+        apply("12G").unwrap_err();
+        // The volume has its size, so nothing is left to plan.
+        apply("12G").unwrap();
+        assert_eq!(sys.nvme_refreshed(), 1);
+        apply("12G").unwrap();
+        assert_eq!(sys.nvme_refreshed(), 1);
     }
 
     #[test]
