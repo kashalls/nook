@@ -537,3 +537,61 @@ async fn following_logs_ends_once_nothing_reads_them() {
     }
     assert!(logs.wait().unwrap().success());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_credential_that_nothing_reads_is_a_failure() {
+    let env = setup().await;
+    let config = env.write(
+        "nook.yaml",
+        r#"
+version: v1alpha1
+host:
+  hostname: cli-test
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { serial: A }, { serial: B } ]
+  volumes:
+    - { name: tank/vm, size: 1G }
+    - { name: tank/games, size: 1G }
+shares:
+  nvme:
+    - volume: tank/vm
+      hosts: [ "nqn.2014-08.org.nvmexpress:uuid:one" ]
+  iscsi:
+    - volume: tank/games
+      initiators: [ "iqn.1991-05.com.microsoft:desktop" ]
+"#,
+    );
+    let planned = env.nookctl(&["apply", "-f", &config]).await;
+    let hash = approval_hash(&format!("{}{}", planned.stdout, planned.stderr));
+    let applied = env
+        .nookctl(&["apply", "-f", &config, "--approve", &hash])
+        .await;
+    assert_eq!(applied.code, 0, "{}{}", applied.stdout, applied.stderr);
+
+    for (command, name) in [
+        ("nvme-key", "nqn.2014-08.org.nvmexpress:uuid:one"),
+        ("iscsi-secret", "iqn.1991-05.com.microsoft:desktop"),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+        cmd.arg("--nookconfig")
+            .arg(env.nookconfig())
+            .args(["--endpoint", &env.endpoint])
+            .args([command, name])
+            .stdout(writer);
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{command}: {stderr}");
+        assert!(
+            stderr.contains("again for a new one"),
+            "{command}: {stderr}"
+        );
+    }
+}

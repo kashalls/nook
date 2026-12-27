@@ -7,11 +7,16 @@ use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use nook_plan::Plan;
 
+/// Write to stdout, for what must arrive: any failure is the caller's.
+pub fn deliver(text: fmt::Arguments) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_fmt(text).and_then(|()| stdout.flush())
+}
+
 /// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
 /// any other failure ends the command, as output would be missing.
 pub fn write(text: fmt::Arguments) -> bool {
-    let mut stdout = io::stdout().lock();
-    match stdout.write_fmt(text).and_then(|()| stdout.flush()) {
+    match deliver(text) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
         Err(e) => {

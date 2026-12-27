@@ -1,14 +1,14 @@
 //! `nookctl nvme` and `nvme-key`: the volumes a host offers over NVMe/TCP, and
 //! the keys that machines use them with.
 
-use anyhow::ensure;
+use anyhow::{Context as _, ensure};
 use nook_api::pki::{self, approval};
 use nook_api::v1alpha1::{
     NvmeProvisioner, NvmeShare, NvmeSharesRequest, SetNvmeKeyRequest, VersionRequest,
 };
 
 use crate::context::Context;
-use crate::output::table;
+use crate::output::{deliver, table};
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
@@ -92,7 +92,12 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
         outln!("Removed the key of {name} on {host}.");
     } else {
         eprintln!("The new key of {name} on {host}, which is only shown now:");
-        outln!("{key}");
+        deliver(format_args!("{key}\n")).with_context(|| {
+            format!(
+                "the key of {name} was changed on {host} but couldn't be written out; \
+                 run `nookctl nvme-key {name}` again for a new one"
+            )
+        })?;
     }
     Ok(())
 }
