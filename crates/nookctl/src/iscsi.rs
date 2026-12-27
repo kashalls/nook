@@ -83,7 +83,7 @@ pub async fn secret(conn: &Conn, ctx: &Context, name: String, remove: bool) -> a
         deliver(format_args!("{secret}\n")).with_context(|| {
             format!(
                 "the secret of {name} was changed on {host} but couldn't be written out; \
-                 run `nookctl iscsi-secret {name}` again for a new one"
+                 repeat your command, with the same options, for a new one"
             )
         })?;
     }

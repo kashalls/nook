@@ -95,7 +95,7 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
         deliver(format_args!("{key}\n")).with_context(|| {
             format!(
                 "the key of {name} was changed on {host} but couldn't be written out; \
-                 run `nookctl nvme-key {name}` again for a new one"
+                 repeat your command, with the same options, for a new one"
             )
         })?;
     }

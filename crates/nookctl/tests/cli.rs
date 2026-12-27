@@ -590,7 +590,7 @@ shares:
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{command}: {stderr}");
         assert!(
-            stderr.contains("again for a new one"),
+            stderr.contains("with the same options"),
             "{command}: {stderr}"
         );
     }
