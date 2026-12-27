@@ -199,6 +199,9 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
         } => z(zfs.create_volume(volume, *size, *sparse, properties)),
         Step::GrowVolume { volume, from, to } => {
             // Setting a size below the one it has would cut off data.
+            // The host's lock keeps Nook's own resizes out until it is set. ZFS
+            // can't be told only to grow, so one made by hand could still come
+            // in between.
             let now = number(zfs, volume, "volsize")?;
             if now != *from {
                 return Err(format!(
