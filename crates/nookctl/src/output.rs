@@ -22,7 +22,7 @@ pub fn write(text: fmt::Arguments) -> bool {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
         Err(e) => {
-            eprintln!("error: writing output: {e}");
+            notice(format!("error: writing output: {e}"));
             std::process::exit(1);
         }
     }

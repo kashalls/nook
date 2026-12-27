@@ -610,32 +610,41 @@ shares:
         assert!(out.status.success(), "{command}");
         assert!(!out.stdout.is_empty(), "{command}");
 
-        // Nor one that waits forever, as on a pipe that is full.
-        let (unread, mut writer) = std::io::pipe().unwrap();
-        let stderr = writer.try_clone().unwrap();
-        let filler = std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_nookctl"))
-            .arg("--nookconfig")
-            .arg(env.nookconfig())
-            .args(["--endpoint", &env.endpoint])
-            .args([command, name])
-            .stdout(Stdio::piped())
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() > deadline {
-                child.kill().unwrap();
-                panic!("{command} still waits on stderr");
+        // Nor may a full pipe, which blocks, keep the command from ending,
+        // whether or not the credential got out.
+        for delivered in [true, false] {
+            let (unread, mut writer) = std::io::pipe().unwrap();
+            let stderr = writer.try_clone().unwrap();
+            let filler = std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+            cmd.arg("--nookconfig")
+                .arg(env.nookconfig())
+                .args(["--endpoint", &env.endpoint])
+                .args([command, name])
+                .stdout(Stdio::piped())
+                .stderr(stderr);
+            if !delivered {
+                let (reader, writer) = std::io::pipe().unwrap();
+                drop(reader);
+                cmd.stdout(writer);
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut child = cmd.spawn().unwrap();
+            // It holds on to the other end of the full pipe.
+            drop(cmd);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline {
+                    child.kill().unwrap();
+                    panic!("{command} still waits on stderr");
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let out = child.wait_with_output().unwrap();
+            drop(unread);
+            assert!(filler.join().unwrap().is_err(), "the pipe wasn't full");
+            assert_eq!(out.status.success(), delivered, "{command}");
+            assert_eq!(!out.stdout.is_empty(), delivered, "{command}");
         }
-        let out = child.wait_with_output().unwrap();
-        drop(unread);
-        assert!(filler.join().unwrap().is_err(), "the pipe wasn't full");
-        assert!(out.status.success(), "{command}");
-        assert!(!out.stdout.is_empty(), "{command}");
     }
 }
