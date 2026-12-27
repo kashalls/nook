@@ -766,6 +766,16 @@ fn volumes_are_made_grow_and_never_shrink() {
             "set compression on tank/vm: on -> zstd"
         ]
     );
+    // Someone else grew it further after the plan was made.
+    let stale = h.plan(&grown);
+    let larger = (20u64 << 30).to_string();
+    h.zfs.set_property("tank/vm", "volsize", &larger).unwrap();
+    let e = apply(&stale, Some(&stale.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();
+    assert!(e.to_string().contains("plan again"), "{e}");
+    let now = h.zfs.properties("tank/vm", &["volsize".into()]).unwrap();
+    assert_eq!(now["volsize"].value, larger);
+    let size = (10u64 << 30).to_string();
+    h.zfs.set_property("tank/vm", "volsize", &size).unwrap();
     assert_eq!(
         steps(&with("size: 10G, sparse: true")),
         ["set refreservation on tank/vm: 10737418240 -> none"]
