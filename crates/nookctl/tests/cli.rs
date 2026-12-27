@@ -1,7 +1,8 @@
 //! Drives the real nookctl binary against an in-process nookd with fake disks and ZFS.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -536,4 +537,134 @@ async fn following_logs_ends_once_nothing_reads_them() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(logs.wait().unwrap().success());
+}
+
+/// What becomes of a command's output.
+#[derive(Debug, Clone, Copy)]
+enum Sink {
+    Read,
+    Closed,
+    /// Nothing reads it, and there is no room left.
+    Full,
+}
+
+impl Sink {
+    /// The command's end, and the other one if it has to stay open.
+    fn open(self) -> (Stdio, Option<std::io::PipeReader>) {
+        if let Sink::Read = self {
+            return (Stdio::piped(), None);
+        }
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let end = writer.try_clone().unwrap().into();
+        if let Sink::Closed = self {
+            return (end, None);
+        }
+        // Blocks once the pipe is full, until the reader is dropped.
+        std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
+        (end, Some(reader))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_credential_that_nothing_reads_is_a_failure() {
+    let env = setup().await;
+    let config = env.write(
+        "nook.yaml",
+        r#"
+version: v1alpha1
+host:
+  hostname: cli-test
+storage:
+  pools:
+    - name: tank
+      mode: create
+      layout: mirror
+      disks: [ { serial: A }, { serial: B } ]
+  volumes:
+    - { name: tank/vm, size: 1G }
+    - { name: tank/games, size: 1G }
+shares:
+  nvme:
+    - volume: tank/vm
+      hosts: [ "nqn.2014-08.org.nvmexpress:uuid:one" ]
+  iscsi:
+    - volume: tank/games
+      initiators: [ "iqn.1991-05.com.microsoft:desktop" ]
+"#,
+    );
+    let planned = env.nookctl(&["apply", "-f", &config]).await;
+    let hash = approval_hash(&format!("{}{}", planned.stdout, planned.stderr));
+    let applied = env
+        .nookctl(&["apply", "-f", &config, "--approve", &hash])
+        .await;
+    assert_eq!(applied.code, 0, "{}{}", applied.stdout, applied.stderr);
+
+    for (command, name) in [
+        ("nvme-key", "nqn.2014-08.org.nvmexpress:uuid:one"),
+        ("iscsi-secret", "iqn.1991-05.com.microsoft:desktop"),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+        cmd.arg("--nookconfig")
+            .arg(env.nookconfig())
+            .args(["--endpoint", &env.endpoint])
+            .args([command, name])
+            .stdout(writer);
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{command}: {stderr}");
+        assert!(
+            stderr.contains("with the same options"),
+            "{command}: {stderr}"
+        );
+
+        // A notice that can't be written must not keep the credential back.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+        cmd.arg("--nookconfig")
+            .arg(env.nookconfig())
+            .args(["--endpoint", &env.endpoint])
+            .args([command, name])
+            .stderr(writer);
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{command}");
+        assert!(!out.stdout.is_empty(), "{command}");
+
+        // Nor may a full stderr, which blocks, keep the command from ending,
+        // whether or not the credential got out.
+        for (stdout, stderr) in [(Sink::Read, Sink::Full), (Sink::Closed, Sink::Full)] {
+            let case = format!("{command} with {stdout:?} stdout and {stderr:?} stderr");
+            let delivered = matches!(stdout, Sink::Read);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+            cmd.arg("--nookconfig")
+                .arg(env.nookconfig())
+                .args(["--endpoint", &env.endpoint])
+                .args([command, name]);
+            let (out_pipe, out_unread) = stdout.open();
+            let (err_pipe, err_unread) = stderr.open();
+            cmd.stdout(out_pipe).stderr(err_pipe);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut child = cmd.spawn().unwrap();
+            // It holds on to the other ends of the pipes.
+            drop(cmd);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline {
+                    child.kill().unwrap();
+                    panic!("still waiting: {case}");
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let out = child.wait_with_output().unwrap();
+            drop((out_unread, err_unread));
+            assert_eq!(out.status.success(), delivered, "{case}");
+            assert_eq!(!out.stdout.is_empty(), delivered, "{case}");
+        }
+    }
 }

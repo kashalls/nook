@@ -1,13 +1,13 @@
 //! `nookctl iscsi` and `iscsi-secret`: the volumes a host offers over iSCSI, and
 //! the secrets that machines use them with.
 
-use anyhow::ensure;
+use anyhow::{Context as _, ensure};
 use nook_api::pki::{self, approval};
 use nook_api::v1alpha1::{IscsiShare, IscsiSharesRequest, SetIscsiSecretRequest, VersionRequest};
 
 use crate::context::Context;
 use crate::nvme::set_when;
-use crate::output::table;
+use crate::output::{deliver, notice, table};
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
@@ -79,8 +79,16 @@ pub async fn secret(conn: &Conn, ctx: &Context, name: String, remove: bool) -> a
     if remove {
         outln!("Removed the secret of {name} on {host}.");
     } else {
-        eprintln!("The new secret of {name} on {host}, which is only shown now:");
-        outln!("{secret}");
+        deliver(format_args!("{secret}\n")).with_context(|| {
+            format!(
+                "the secret of {name} was changed on {host} but couldn't be written out; \
+                 repeat your command, with the same options, for a new one"
+            )
+        })?;
+        // Only a notice, so it comes second: stderr may be closed or full.
+        notice(format!(
+            "That is the new secret of {name} on {host}. It is only shown now."
+        ));
     }
     Ok(())
 }

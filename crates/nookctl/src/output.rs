@@ -2,22 +2,46 @@
 
 use std::fmt::{self, Write};
 use std::io::{self, Write as _};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use nook_plan::Plan;
 
+/// Write to stdout, for what must arrive: any failure is the caller's.
+///
+/// A reader that has stopped reading is waited for, with no time limit. A write
+/// can't be called off once it has begun, and giving up on it could report as
+/// lost what arrives later.
+pub fn deliver(text: fmt::Arguments) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_fmt(text).and_then(|()| stdout.flush())
+}
+
 /// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
 /// any other failure ends the command, as output would be missing.
 pub fn write(text: fmt::Arguments) -> bool {
-    let mut stdout = io::stdout().lock();
-    match stdout.write_fmt(text).and_then(|()| stdout.flush()) {
+    match deliver(text) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
         Err(e) => {
-            eprintln!("error: writing output: {e}");
+            notice(format!("error: writing output: {e}"));
             std::process::exit(1);
         }
+    }
+}
+
+/// Say something on stderr that the command can do without. A full pipe would
+/// block it for good, so it gets a moment and is then left behind.
+pub fn notice(text: String) {
+    let (done, written) = mpsc::channel();
+    let thread = std::thread::Builder::new().spawn(move || {
+        let _ = writeln!(io::stderr(), "{text}");
+        let _ = done.send(());
+    });
+    if thread.is_ok() {
+        let _ = written.recv_timeout(Duration::from_secs(1));
     }
 }
 

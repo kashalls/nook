@@ -835,7 +835,7 @@ async fn main() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("error: {e:#}");
+            output::notice(format!("error: {e:#}"));
             ExitCode::FAILURE
         }
     }
