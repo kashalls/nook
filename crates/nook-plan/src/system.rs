@@ -70,6 +70,9 @@ pub trait System: Send + Sync {
     fn set_nvme_devices(&self, to: &[NvmeDevice]) -> io::Result<()>;
     /// Have the target look again at its volumes and keys, if it has any.
     fn refresh_nvme(&self) -> io::Result<()>;
+    /// Note that the target has to look again, until a refresh has worked.
+    fn owe_nvme_refresh(&self) -> io::Result<()>;
+    fn nvme_refresh_owed(&self) -> io::Result<bool>;
     /// Which shares the target offers right now, by name.
     fn nvme_offered(&self) -> io::Result<BTreeSet<String>>;
     /// The keys of hosts that use volumes, which no config or plan shows.
@@ -209,6 +212,8 @@ fn stop_steps(name: &str) -> io::Result<()> {
 }
 
 const PROVISIONERS: &str = "etc/nook/provisioners.json";
+/// Exists while the target has yet to look again.
+const NVME_OWED: &str = "etc/nook/nvme-refresh-owed";
 const NVME_UNIT: &str = "nook-nvme.service";
 /// What `nook-target` links there is offered on the network.
 const NVME_OFFERED: &str = "sys/kernel/config/nvmet/ports/1/subsystems";
@@ -686,10 +691,22 @@ impl System for LocalSystem {
     }
 
     fn refresh_nvme(&self) -> io::Result<()> {
-        if self.nvme_devices()?.is_empty() && self.nvme_published()?.is_empty() {
-            return Ok(());
+        if !self.nvme_devices()?.is_empty() || !self.nvme_published()?.is_empty() {
+            systemctl(&["reload-or-restart", NVME_UNIT])?;
         }
-        systemctl(&["reload-or-restart", NVME_UNIT])
+        match fs::remove_file(self.root.join(NVME_OWED)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn owe_nvme_refresh(&self) -> io::Result<()> {
+        fs::create_dir_all(self.root.join("etc/nook"))?;
+        fs::write(self.root.join(NVME_OWED), "")
+    }
+
+    fn nvme_refresh_owed(&self) -> io::Result<bool> {
+        self.root.join(NVME_OWED).try_exists()
     }
 
     fn provisioners(&self) -> io::Result<Vec<Provisioner>> {
@@ -982,6 +999,8 @@ struct FakeState {
     published: Vec<NvmeDevice>,
     /// How often the target had to look again.
     nvme_refreshed: usize,
+    nvme_owed: bool,
+    nvme_fails: bool,
     workloads: Vec<Deployment>,
     passwords: Passwords,
     /// Names of workloads that aren't running.
@@ -1018,6 +1037,11 @@ impl FakeSystem {
 
     pub fn nvme_refreshed(&self) -> usize {
         self.lock().nvme_refreshed
+    }
+
+    /// Have the next refresh of the NVMe target fail.
+    pub fn fail_nvme_refresh(&self) {
+        self.lock().nvme_fails = true;
     }
 
     pub fn restarts(&self) -> usize {
@@ -1133,8 +1157,22 @@ impl System for FakeSystem {
     }
 
     fn refresh_nvme(&self) -> io::Result<()> {
-        self.lock().nvme_refreshed += 1;
+        let mut st = self.lock();
+        if std::mem::take(&mut st.nvme_fails) {
+            return Err(io::Error::other("the target didn't reload"));
+        }
+        st.nvme_refreshed += 1;
+        st.nvme_owed = false;
         Ok(())
+    }
+
+    fn owe_nvme_refresh(&self) -> io::Result<()> {
+        self.lock().nvme_owed = true;
+        Ok(())
+    }
+
+    fn nvme_refresh_owed(&self) -> io::Result<bool> {
+        Ok(self.lock().nvme_owed)
     }
 
     /// As the real target does: what has a host with a key.
