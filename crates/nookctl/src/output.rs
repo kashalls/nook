@@ -14,26 +14,29 @@ fn put(text: fmt::Arguments) -> io::Result<()> {
     stdout.write_fmt(text).and_then(|()| stdout.flush())
 }
 
-/// Write on another thread, and leave it behind if it takes longer than
-/// `limit`: a full pipe would otherwise block the command for good.
-fn within<T: Send + 'static>(
-    limit: Duration,
-    write: impl FnOnce() -> T + Send + 'static,
-) -> io::Result<T> {
-    let (done, written) = mpsc::channel();
-    std::thread::Builder::new().spawn(move || {
-        let _ = done.send(write());
-    })?;
-    written
-        .recv_timeout(limit)
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "nothing took it in time"))
-}
-
-/// Write a line to stdout that must arrive: any failure is the caller's.
+/// Write a line to stdout that must arrive: any failure is the caller's. An
+/// error means that it isn't going to arrive later either.
 pub fn deliver(line: String) -> io::Result<()> {
-    within(Duration::from_secs(10), move || {
-        put(format_args!("{line}\n"))
-    })?
+    // Waiting for room first, not timing the write, which couldn't be called off.
+    // A line this short then goes out at once. Windows can't ask a pipe for
+    // room, so there the write waits as long as it takes.
+    #[cfg(unix)]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let limit = Timespec {
+            tv_sec: 10,
+            tv_nsec: 0,
+        };
+        let stdout = io::stdout();
+        if poll(&mut [PollFd::new(&stdout, PollFlags::OUT)], Some(&limit))? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "nothing took it in time",
+            ));
+        }
+    }
+    put(format_args!("{line}\n"))
 }
 
 /// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
@@ -49,11 +52,17 @@ pub fn write(text: fmt::Arguments) -> bool {
     }
 }
 
-/// Say something on stderr that the command can do without.
+/// Say something on stderr that the command can do without. A full pipe would
+/// block it for good, so it gets a moment and is then left behind.
 pub fn notice(text: String) {
-    let _ = within(Duration::from_secs(1), move || {
+    let (done, written) = mpsc::channel();
+    let thread = std::thread::Builder::new().spawn(move || {
         let _ = writeln!(io::stderr(), "{text}");
+        let _ = done.send(());
     });
+    if thread.is_ok() {
+        let _ = written.recv_timeout(Duration::from_secs(1));
+    }
 }
 
 pub fn bytes(n: u64) -> String {

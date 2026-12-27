@@ -643,6 +643,10 @@ shares:
             (Sink::Closed, Sink::Full),
             (Sink::Full, Sink::Read),
         ] {
+            // Windows can't tell that a pipe is full before writing to it.
+            if cfg!(windows) && matches!(stdout, Sink::Full) {
+                continue;
+            }
             let case = format!("{command} with {stdout:?} stdout and {stderr:?} stderr");
             let delivered = matches!(stdout, Sink::Read);
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
