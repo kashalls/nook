@@ -44,7 +44,7 @@ pub async fn list(conn: &Conn) -> anyhow::Result<()> {
         .await
         .map_err(status)?
         .into_inner();
-    print!("{}", render(&r.users));
+    out!("{}", render(&r.users));
     Ok(())
 }
 
@@ -102,7 +102,7 @@ pub async fn password(
     .await
     .map_err(status)?;
     let done = if remove { "Removed" } else { "Set" };
-    println!("{done} the password of {name} on {host}.");
+    outln!("{done} the password of {name} on {host}.");
     Ok(())
 }
 

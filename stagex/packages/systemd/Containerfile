@@ -27,6 +27,9 @@ WORKDIR /src
 RUN tar -xzf systemd-262.2.tar.gz
 WORKDIR /src/systemd-262.2
 ENV SOURCE_DATE_EPOCH=1
+# time-epoch is when this release was made. systemd takes the clock to be
+# wrong if it's earlier, or over 15 years later, and would otherwise count
+# from SOURCE_DATE_EPOCH.
 RUN --network=none <<-EOF
 	set -eux
 	meson setup \
@@ -34,6 +37,7 @@ RUN --network=none <<-EOF
 		-Dmode=release \
 		-Dlibdir=/usr/lib \
 		-Dversion-tag=262.2-nook \
+		-Dtime-epoch=1793827261 \
 		-Dlibc=musl \
 		-Dsbat-distro=nook \
 		-Dsbat-distro-summary=Nook \

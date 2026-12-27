@@ -47,7 +47,7 @@ pub async fn list(conn: &Conn) -> anyhow::Result<()> {
         .await
         .map_err(status)?
         .into_inner();
-    print!("{}", render(&r.copies));
+    out!("{}", render(&r.copies));
     Ok(())
 }
 

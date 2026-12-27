@@ -79,7 +79,7 @@ pub fn render(u: &UpdatesResponse) -> String {
 
 pub async fn updates(conn: &Conn) -> anyhow::Result<()> {
     let (_, u) = hostname_and_updates(conn, true).await?;
-    print!("{}", render(&u));
+    out!("{}", render(&u));
     Ok(())
 }
 
@@ -87,9 +87,9 @@ pub async fn reboot(conn: &Conn, ctx: &Context, maintenance: bool) -> anyhow::Re
     let (host, u) = hostname_and_updates(conn, false).await?;
     request_reboot(conn, ctx, &host, &u.boot_id, maintenance).await?;
     if maintenance {
-        println!("{host} is rebooting into maintenance mode. `nookctl reboot` ends it.");
+        outln!("{host} is rebooting into maintenance mode. `nookctl reboot` ends it.");
     } else {
-        println!("{host} is rebooting.");
+        outln!("{host} is rebooting.");
     }
     Ok(())
 }
@@ -124,17 +124,17 @@ pub async fn upgrade(
     let target = match to.or_else(|| Some(u.available.clone()).filter(|v| !v.is_empty())) {
         Some(t) => t,
         None => {
-            println!("{host} runs {} and nothing newer is offered.", u.running);
+            outln!("{host} runs {} and nothing newer is offered.", u.running);
             return Ok(());
         }
     };
     if target == u.running {
-        println!("{host} already runs {target}.");
+        outln!("{host} already runs {target}.");
         return Ok(());
     }
 
     if u.installed.contains(&target) {
-        println!("{target} is already installed.");
+        outln!("{target} is already installed.");
     } else {
         let approval = signed(ctx, &host, approval::upgrade_digest(&target, &u.boot_id))?;
         client(conn)
@@ -145,7 +145,7 @@ pub async fn upgrade(
             })
             .await
             .map_err(status)?;
-        println!("Installing {target} on {host}...");
+        outln!("Installing {target} on {host}...");
         let start = Instant::now();
         loop {
             tokio::time::sleep(POLL).await;
@@ -166,15 +166,15 @@ pub async fn upgrade(
                 );
             }
         }
-        println!("Installed {target}.");
+        outln!("Installed {target}.");
     }
 
     if !reboot {
-        println!("It runs after a reboot: nookctl reboot, or nookctl upgrade --reboot.");
+        outln!("It runs after a reboot: nookctl reboot, or nookctl upgrade --reboot.");
         return Ok(());
     }
     request_reboot(conn, ctx, &host, &u.boot_id, false).await?;
-    println!("Rebooting {host} into {target}...");
+    outln!("Rebooting {host} into {target}...");
     // Wait for the old boot to go away before taking an answer as the new one.
     let start = Instant::now();
     loop {
@@ -183,7 +183,7 @@ pub async fn upgrade(
             && now.boot_id != u.boot_id
         {
             if now.running == target {
-                println!("{host} is running {target}.");
+                outln!("{host} is running {target}.");
                 return Ok(());
             }
             bail!(

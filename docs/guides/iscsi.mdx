@@ -81,7 +81,7 @@ iSCSI does the same as [NVMe over TCP](/guides/nvme): a [volume](/guides/storage
 - **Change or remove a secret.** `iscsi-secret` again makes a new one, and `--remove` takes it away. Both end that machine's connection at once, and no other's.
 - **Take a machine out of `initiators`** and its connection ends too. Its secret is deleted once no share names it, so it needs a new one to come back.
 - **Grow a volume** with a larger `size`, then have the machine look again: `Update-HostStorageCache` on Windows, `sudo iscsiadm -m session --rescan` on Linux. Then grow the filesystem on it.
-- **Space comes back.** What the machine deletes is freed on the host, if it discards it: Windows does by itself, and Linux with `fstrim`.
+- **Space comes back.** What the machine deletes is freed on the host, if it discards it: Windows does by itself, and Linux with `fstrim`. Linux machines can't discard on a share from a host that runs Linux 7.0, as an [existing host](/guides/existing-host) may. Nook's own image isn't affected.
 - **Names.** In the share's IQN, capitals become small letters, and what an IQN can't have, such as `_`, becomes `-`. Rename the host and the shares' names change with it.
 
 ## When a share isn't offered

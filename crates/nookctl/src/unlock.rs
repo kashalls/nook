@@ -44,6 +44,6 @@ pub async fn unlock(
         })
         .await
         .map_err(status)?;
-    println!("Unlocked {dataset} on {host}.");
+    outln!("Unlocked {dataset} on {host}.");
     Ok(())
 }

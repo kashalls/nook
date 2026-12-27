@@ -1,3 +1,23 @@
+//! nookctl: manage Nook hosts.
+
+// `print!` panics once the reader has gone, as in `nookctl disks | head`.
+#![deny(clippy::print_stdout)]
+
+/// `print!` that drops the output if nothing reads it, so that the command
+/// still does all of its work. False once the reader has gone.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::output::write(format_args!($($arg)*))
+    };
+}
+
+/// `println!`, the same way.
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        $crate::output::write(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
 mod context;
 mod copies;
 mod dashboard;
@@ -394,13 +414,13 @@ fn read_plan(json: &str) -> anyhow::Result<Plan> {
 /// Show a plan. Unless it can run now, returns what to exit with; `command`
 /// runs it once it is approved.
 fn review(plan: &Plan, approve: Option<String>, command: &str) -> anyhow::Result<Option<u8>> {
-    print!("{}", output::plan(plan));
+    out!("{}", output::plan(plan));
     if !plan.blockers.is_empty() {
         return Ok(Some(EXIT_BLOCKED));
     }
     match approve {
         None if plan.needs_approval() => {
-            println!(
+            outln!(
                 "\nNot applied. Review the plan, then run:\n  {command} --approve {}",
                 plan.hash
             );
@@ -476,22 +496,22 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli.cmd {
         Cmd::Validate { file } => {
             read_config(&file)?;
-            println!("{} is valid", file.display());
+            outln!("{} is valid", file.display());
         }
         Cmd::Version => {
-            println!("client: {}", env!("CARGO_PKG_VERSION"));
+            outln!("client: {}", env!("CARGO_PKG_VERSION"));
             let v = client(&cli.conn)
                 .await?
                 .version(VersionRequest {})
                 .await
                 .map_err(status)?
                 .into_inner();
-            println!("host:   {} {} (commit {})", v.hostname, v.version, v.commit);
+            outln!("host:   {} {} (commit {})", v.hostname, v.version, v.commit);
             if !v.image_version.is_empty() {
-                println!("image:  {}", v.image_version);
+                outln!("image:  {}", v.image_version);
             }
             if v.maintenance {
-                println!("mode:   maintenance (`nookctl reboot` ends it)");
+                outln!("mode:   maintenance (`nookctl reboot` ends it)");
             }
         }
         Cmd::Disks {
@@ -506,7 +526,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .await
                 .map_err(status)?;
             let state = if off { "off" } else { "on" };
-            println!("Turned {state} the locate light of {disk}.");
+            outln!("Turned {state} the locate light of {disk}.");
         }
         Cmd::Disks { cmd: None } => {
             let r = client(&cli.conn)
@@ -515,7 +535,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .await
                 .map_err(status)?
                 .into_inner();
-            print!("{}", output::disks(&r.disks));
+            out!("{}", output::disks(&r.disks));
         }
         Cmd::Devices => {
             let r = client(&cli.conn)
@@ -524,7 +544,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .await
                 .map_err(status)?
                 .into_inner();
-            print!("{}", output::devices(&r.devices));
+            out!("{}", output::devices(&r.devices));
         }
         Cmd::Pools => {
             let r = client(&cli.conn)
@@ -533,7 +553,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .await
                 .map_err(status)?
                 .into_inner();
-            print!("{}", output::pools(&r));
+            out!("{}", output::pools(&r));
         }
         Cmd::Snapshots { dataset } => {
             let mut stream = client(&cli.conn)
@@ -548,7 +568,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             while let Some(s) = stream.message().await.map_err(status)? {
                 all.push(s);
             }
-            print!("{}", output::snapshots(&all));
+            out!("{}", output::snapshots(&all));
         }
         Cmd::Events { follow } => {
             let mut stream = client(&cli.conn)
@@ -558,7 +578,10 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .map_err(status)?
                 .into_inner();
             while let Some(e) = stream.message().await.map_err(status)? {
-                println!("{}", output::event(&e));
+                // Following has no end of its own.
+                if !outln!("{}", output::event(&e)) {
+                    break;
+                }
             }
         }
         Cmd::Dashboard { interval } => {
@@ -574,11 +597,11 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             let yaml = read_config(&file)?;
             let plan = fetch_plan(&mut client(&cli.conn).await?, yaml).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&plan)?);
+                outln!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
-                print!("{}", output::plan(&plan));
+                out!("{}", output::plan(&plan));
                 if plan.needs_approval() && plan.blockers.is_empty() {
-                    println!(
+                    outln!(
                         "\nTo apply: nookctl apply -f {} --approve {}",
                         file.display(),
                         plan.hash
@@ -615,12 +638,12 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
         Cmd::LogRequest => {
             let mut c = client(&cli.conn).await?;
             let r = c.log_certificate_request(LogCertificateRequestRequest {});
-            print!("{}", r.await.map_err(status)?.into_inner().pem);
+            out!("{}", r.await.map_err(status)?.into_inner().pem);
         }
         Cmd::ReplicationRequest => {
             let mut c = client(&cli.conn).await?;
             let r = c.replication_certificate_request(ReplicationCertificateRequestRequest {});
-            print!("{}", r.await.map_err(status)?.into_inner().pem);
+            out!("{}", r.await.map_err(status)?.into_inner().pem);
         }
         Cmd::Copies => copies::list(&cli.conn).await?,
         Cmd::Nvme => nvme::list(&cli.conn).await?,
@@ -689,7 +712,7 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 })
             };
             if plan.steps.iter().any(|s| s.downloads_first()) {
-                println!("\nDownloading; what is being updated runs until its new image is ready.");
+                outln!("\nDownloading; what is being updated runs until its new image is ready.");
             }
             let r = c
                 .apply(ApplyRequest {
@@ -699,9 +722,10 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 .await
                 .map_err(status)?
                 .into_inner();
-            println!(
+            outln!(
                 "\nApplied {} step(s); config generation {}.",
-                r.steps_run, r.generation
+                r.steps_run,
+                r.generation
             );
         }
         Cmd::Config(ConfigCmd::Get) => {
@@ -714,16 +738,16 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             if r.generation == 0 {
                 bail!("no config has been applied to this host yet");
             }
-            print!("# generation {}\n{}", r.generation, r.config_yaml);
+            out!("# generation {}\n{}", r.generation, r.config_yaml);
         }
         Cmd::Image(ImageCmd::Prepare { image: path, pki }) => {
             let names = image::prepare(&path, &pki)?;
-            println!(
+            outln!(
                 "Wrote the server certificate, key and CA to {}.",
                 path.display()
             );
-            println!("The host will answer as: {}.", names.join(", "));
-            println!(
+            outln!("The host will answer as: {}.", names.join(", "));
+            outln!(
                 "Until its first boot seals them, anyone holding the disk can read the server key."
             );
         }
@@ -756,16 +780,16 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
             );
             tc.context = Some(name.clone());
             tc.save(&path)?;
-            println!(
+            outln!(
                 "Wrote ca, server and client certificates to {}",
                 out.display()
             );
-            println!("Context {name:?} added to {} and selected.", path.display());
-            println!(
+            outln!("Context {name:?} added to {} and selected.", path.display());
+            outln!(
                 "Start nookd with --tls-cert {0}/server.pem --tls-key {0}/server-key.pem --client-ca {0}/ca.pem",
                 out.display()
             );
-            println!("Keep ca-key.pem offline: anyone holding it can issue admin certificates.");
+            outln!("Keep ca-key.pem offline: anyone holding it can issue admin certificates.");
         }
         Cmd::Pki(PkiCmd::Client {
             ca_key,
@@ -795,12 +819,12 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 let cert = pki::sign_client(&key, &pem, &name, role, days)?;
                 let file = out.join(format!("{name}.pem"));
                 write_file(&file, &cert, false, force)?;
-                println!("Wrote {}", file.display());
+                outln!("Wrote {}", file.display());
                 return Ok(0);
             }
             let pem = pki::issue_client(&key, &name, role, days)?;
             let (c, k) = write_pem(&out, &name, &pem, force)?;
-            println!("Wrote {} and {}", c.display(), k.display());
+            outln!("Wrote {} and {}", c.display(), k.display());
         }
     }
     Ok(0)

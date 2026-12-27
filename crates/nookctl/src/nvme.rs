@@ -55,9 +55,9 @@ pub async fn list(conn: &Conn) -> anyhow::Result<()> {
     let mut c = client(conn).await?;
     let r = c.nvme_shares(NvmeSharesRequest {}).await;
     let r = r.map_err(status)?.into_inner();
-    print!("{}", render(&r.shares));
+    out!("{}", render(&r.shares));
     if !r.provisioners.is_empty() {
-        print!("\n{}", render_provisioners(&r.provisioners));
+        out!("\n{}", render_provisioners(&r.provisioners));
     }
     Ok(())
 }
@@ -89,10 +89,10 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
     .await
     .map_err(status)?;
     if remove {
-        println!("Removed the key of {name} on {host}.");
+        outln!("Removed the key of {name} on {host}.");
     } else {
         eprintln!("The new key of {name} on {host}, which is only shown now:");
-        println!("{key}");
+        outln!("{key}");
     }
     Ok(())
 }

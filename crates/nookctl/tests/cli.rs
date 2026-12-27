@@ -3,12 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nook_disks::fake::FakeInventory;
 use nook_host::Local;
 use nook_host::os::FakeOs;
 use nook_host::toolbox::FakeToolbox;
+use nook_host::workloads::FakeWorkloads;
 use nook_pki::approval::Verifier;
+use nook_plan::FakeSystem;
 use nook_zfs::fake::FakeZfs;
 use nookd::Service;
 use nookd::replicate::Replicator;
@@ -114,7 +117,10 @@ async fn setup() -> Env {
             Verifier::new(&read(&pki.join("ca.pem")), "cli-test").unwrap(),
         )
         .with_os(Arc::new(FakeOs::new("0.1.0", Some("0.2.0"))))
-        .with_toolbox(Arc::new(FakeToolbox::default())),
+        .with_toolbox(Arc::new(FakeToolbox::default()))
+        .with_system(Arc::new(FakeSystem::new("cli-test")))
+        .with_workloads(Arc::new(FakeWorkloads::default()))
+        .with_root(env.dir.path().join("root")),
     );
     let events = Arc::new(nookd::events::Hub::new());
     let svc = Service {
@@ -480,4 +486,54 @@ async fn upgrades_install_reboot_and_wait_for_the_new_version() {
     assert!(r.stderr.contains("isn't offered"), "{}", r.stderr);
     let r = env.nookctl(&["reboot"]).await;
     assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
+#[test]
+fn output_that_nothing_reads_is_no_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("nook.yaml");
+    std::fs::write(&config, "version: v1alpha1\nhost:\n  hostname: tank-01\n").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_nookctl"))
+        .args(["validate", "-f"])
+        .arg(&config)
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stderr, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn following_logs_ends_once_nothing_reads_them() {
+    let env = setup().await;
+    let config = format!(
+        "version: v1alpha1\nworkloads: [ {{ name: web, image: \"ghcr.io/a/b:1@sha256:{:064}\" }} ]\n",
+        1
+    );
+    let config = env.write("nook.yaml", &config);
+    let applied = env.nookctl(&["apply", "-f", &config]).await;
+    assert_eq!(applied.code, 0, "{}{}", applied.stdout, applied.stderr);
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut logs = Command::new(env!("CARGO_BIN_EXE_nookctl"))
+        .arg("--nookconfig")
+        .arg(env.nookconfig())
+        .args(["--endpoint", &env.endpoint])
+        .args(["workload", "logs", "web", "--follow"])
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while logs.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            logs.kill().unwrap();
+            panic!("still following");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(logs.wait().unwrap().success());
 }
