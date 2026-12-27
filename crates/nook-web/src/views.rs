@@ -452,7 +452,7 @@ pub fn logs(lines: &[LogLine]) -> Html {
         return none("It hasn't said anything.");
     }
     html! {
-        pre { @for l in lines { span.dull { (utc(l.time)) } " " (l.message) "\n" } }
+        pre { @for l in lines { span.dull { (utc(l.time / 1_000_000)) } " " (l.message) "\n" } }
     }
 }
 
@@ -515,10 +515,37 @@ fn planned(p: &Plan) -> Html {
                     p { "To apply it, save the config to a file and sign the plan with your key:" }
                     pre {
                         "nookctl apply -f nook.yaml"
-                        @if p.needs_approval() { " --approve " (p.hash.get(..12).unwrap_or(&p.hash)) }
+                        @if p.needs_approval() { " --approve " (p.hash) }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_times_are_microseconds() {
+        let page = logs(&[LogLine {
+            time: 1_797_139_815_000_000,
+            message: "up".into(),
+        }]);
+        assert!(page.into_string().contains("2026-12-13 05:30:15Z"));
+    }
+
+    #[test]
+    fn the_approval_command_has_the_whole_hash() {
+        let step = nook_plan::Step::WipeDisk {
+            disk: "sda".into(),
+            serial: "A".into(),
+            device: "/dev/sda".into(),
+            signatures: vec![],
+        };
+        let p = Plan::new(vec![step], vec![], vec![]);
+        let page = planned(&p).into_string();
+        assert!(page.contains(&format!("--approve {}<", p.hash)), "{page}");
     }
 }
