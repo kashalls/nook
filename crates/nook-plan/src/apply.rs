@@ -208,10 +208,10 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
                     "{volume} is no longer {from} bytes but {now}; plan again"
                 ));
             }
-            // Noted first: once the volume has grown, no plan has a step for
-            // it, so this is how a refresh that fails gets another try.
-            s(sys.owe_nvme_refresh())?;
             z(zfs.set_property(volume, "volsize", &to.to_string()))?;
+            // Once the volume has grown, no plan has a step for it, so the
+            // note is how a refresh that fails gets another try.
+            s(sys.owe_nvme_refresh())?;
             s(sys.refresh_nvme())
         }
         Step::SetNvmeShares { to, .. } => {

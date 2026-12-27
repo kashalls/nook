@@ -1825,7 +1825,9 @@ pub(crate) mod tests {
     fn an_apply_makes_up_for_a_refresh_that_failed() {
         let pki = pki();
         let sys = Arc::new(nook_plan::FakeSystem::new("nas"));
-        let host = fake(&pki).with_system(sys.clone());
+        let zfs = Arc::new(FakeZfs::new());
+        let mut host = fake(&pki).with_system(sys.clone());
+        host.zfs = zfs.clone();
         let apply = |size: &str| {
             let yaml = format!("{MIRROR}  volumes: [ {{ name: tank/vm, size: {size} }} ]\n");
             let cfg = Config::from_yaml(&yaml).unwrap();
@@ -1836,6 +1838,12 @@ pub(crate) mod tests {
         apply("10G").unwrap();
         apply("10G").unwrap();
         assert_eq!(sys.nvme_refreshed(), 0, "nothing is owed");
+
+        // A size that ZFS refuses leaves nothing owed.
+        zfs.fail_next("volsize");
+        apply("12G").unwrap_err();
+        apply("10G").unwrap();
+        assert_eq!(sys.nvme_refreshed(), 0, "nothing grew");
 
         sys.fail_nvme_refresh();
         apply("12G").unwrap_err();
