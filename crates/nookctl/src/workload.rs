@@ -150,11 +150,14 @@ pub async fn logs(conn: &Conn, name: String, lines: u32, follow: bool) -> anyhow
         .map_err(status)?
         .into_inner();
     while let Some(l) = stream.message().await.map_err(status)? {
-        outln!(
+        // Following has no end of its own.
+        if !outln!(
             "{}  {}",
             nook_api::events::utc(l.time / 1_000_000),
             printable(&l.message)
-        );
+        ) {
+            break;
+        }
     }
     Ok(())
 }
