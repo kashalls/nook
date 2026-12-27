@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -668,6 +668,55 @@ impl<R: Runner> Zfs for CliZfs<R> {
             .filter(|l| !l.is_empty())
             .map(String::from)
             .collect())
+    }
+
+    fn properties_of(
+        &self,
+        datasets: &[String],
+        keys: &[String],
+    ) -> Result<BTreeMap<String, BTreeMap<String, PropValue>>> {
+        let mut all: BTreeMap<String, BTreeMap<String, PropValue>> = (datasets.iter())
+            .map(|d| (d.clone(), BTreeMap::new()))
+            .collect();
+        let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        let keys: Vec<&str> = keys.into_iter().collect();
+        if keys.is_empty() {
+            return Ok(all);
+        }
+        // Few enough that their names fit in one command line.
+        for some in datasets.chunks(200) {
+            let mut args = vec![s("get"), s("-H"), s("-p"), s("-o")];
+            args.extend([s("name,property,value,source"), keys.join(",")]);
+            args.extend(some.iter().map(|d| s(d)));
+            let out = self.zfs(Kind::Query, args)?;
+            let mut rows: BTreeMap<&str, usize> = BTreeMap::new();
+            for line in out.lines().filter(|l| !l.is_empty()) {
+                let bad = || parse_err("zfs get", format!("bad row {line:?}"));
+                let f: Vec<&str> = line.split('\t').collect();
+                let [name, key, value, source] = f[..] else {
+                    return Err(bad());
+                };
+                let props = all.get_mut(name).ok_or_else(bad)?;
+                *rows.entry(name).or_default() += 1;
+                // As in `properties`: an unset user property.
+                if value != "-" || source != "-" {
+                    let value = PropValue {
+                        value: value.to_string(),
+                        source: source.to_string(),
+                    };
+                    props.insert(key.to_string(), value);
+                }
+            }
+            // There is a row even for what is unset. Fewer means that some of
+            // the answer is missing, which would read as unset.
+            if let Some(d) = some
+                .iter()
+                .find(|d| rows.get(d.as_str()) != Some(&keys.len()))
+            {
+                return Err(parse_err("zfs get", format!("not all of {d} was listed")));
+            }
+        }
+        Ok(all)
     }
 
     fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>> {
@@ -1371,6 +1420,39 @@ errors: No known data errors
         assert_eq!(props.len(), 2);
         assert_eq!(props["recordsize"].value, "1048576");
         assert_eq!(props["compression"].source, "inherited from tank");
+    }
+
+    #[test]
+    fn properties_of_several_datasets_take_one_command() {
+        let script = Script::new(vec![(
+            0,
+            "tank/a\tatime\toff\tlocal\ntank/a\tex:note\t-\t-\ntank/b\tatime\ton\tdefault\ntank/b\tex:note\t-\t-\n",
+            "",
+        )]);
+        let names = ["tank/a".to_string(), "tank/b".to_string()];
+        let keys = ["atime".to_string(), "ex:note".to_string()];
+        let props = CliZfs::new(&script).properties_of(&names, &keys).unwrap();
+        assert_eq!(props["tank/a"].len(), 1);
+        assert_eq!(props["tank/b"]["atime"].value, "on");
+        assert_eq!(
+            script.calls.lock().unwrap().as_slice(),
+            ["zfs get -H -p -o name,property,value,source atime,ex:note tank/a tank/b"]
+        );
+    }
+
+    #[test]
+    fn properties_of_several_datasets_must_all_be_listed() {
+        let names = ["tank/a".to_string(), "tank/b".to_string()];
+        let keys = ["atime".to_string(), "quota".to_string()];
+        for listed in [
+            "tank/a\tatime\toff\tlocal\ntank/a\tquota\t0\tdefault\n",
+            "tank/a\tatime\toff\tlocal\ntank/a\tquota\t0\tdefault\ntank/b\tatime\ton\tdefault\n",
+        ] {
+            let script = Script::new(vec![(0, listed, "")]);
+            CliZfs::new(&script)
+                .properties_of(&names, &keys)
+                .unwrap_err();
+        }
     }
 
     #[test]

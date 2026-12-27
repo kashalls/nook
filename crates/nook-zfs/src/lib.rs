@@ -258,6 +258,17 @@ pub trait Zfs: Send + Sync {
     fn datasets(&self, pool: &str) -> Result<Vec<String>>;
     /// Values of the requested properties; unset user properties are left out.
     fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>>;
+    /// [`Zfs::properties`] of several datasets at once, by dataset.
+    fn properties_of(
+        &self,
+        datasets: &[String],
+        keys: &[String],
+    ) -> Result<BTreeMap<String, BTreeMap<String, PropValue>>> {
+        datasets
+            .iter()
+            .map(|d| Ok((d.clone(), self.properties(d, keys)?)))
+            .collect()
+    }
     /// Create a dataset and any missing parents; `props` apply to the dataset itself.
     fn create_dataset(&self, name: &str, props: &BTreeMap<String, String>) -> Result<()>;
     /// Create a volume of `size` bytes and any missing parents. All of that is
