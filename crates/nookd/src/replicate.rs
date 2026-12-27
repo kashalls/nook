@@ -46,6 +46,13 @@ pub struct Progress {
     pub fetching: Option<(String, u64)>,
 }
 
+/// What the other host offers and what there is here. Listing them reads every
+/// dataset, so one listing serves until something is fetched or abandoned.
+struct Listing {
+    offers: Vec<nook_api::v1alpha1::Offer>,
+    copies: Vec<Copy>,
+}
+
 pub struct Replicator {
     host: Arc<dyn Host>,
     events: Arc<Hub>,
@@ -163,8 +170,9 @@ impl Replicator {
             }
         };
         let mut first = Ok(());
+        let mut listed = None;
         for id in &ids {
-            let result = self.fetch_one(&mut client, pull, id).await;
+            let result = self.fetch_one(&mut client, pull, id, &mut listed).await;
             let error = result.err().map(|e| format!("{}: {e}", id.1));
             self.set(id, |p| {
                 p.fetching = None;
@@ -199,37 +207,46 @@ impl Replicator {
         })
     }
 
+    async fn list(&self, client: &mut NookClient<Channel>) -> Result<Listing, String> {
+        let offers = client.offers(OffersRequest {}).await;
+        let offers = offers.map_err(|e| e.message().to_string())?.into_inner();
+        Ok(Listing {
+            offers: offers.offers,
+            copies: self.blocking(|h| h.copies()).await?,
+        })
+    }
+
     async fn fetch_one(
         &self,
         client: &mut NookClient<Channel>,
         pull: &Pull,
         id: &Id,
+        listed: &mut Option<Listing>,
     ) -> Result<(), String> {
         let dataset = &id.1;
         loop {
-            let offers = client.offers(OffersRequest {}).await;
-            let offers = offers.map_err(|e| e.message().to_string())?.into_inner();
-            let offer = offers
-                .offers
-                .into_iter()
+            let listing = match listed {
+                Some(l) => l,
+                None => listed.insert(self.list(client).await?),
+            };
+            let offer = (listing.offers.iter())
                 .find(|o| o.dataset == *dataset)
-                .map(offer)
+                .map(|o| offer(o.clone()))
                 .ok_or_else(|| format!("{} doesn't allow this host to fetch it", pull.from))?;
-            let (p, d) = id.clone();
-            let copy = self
-                .blocking(move |h| {
-                    let mut copies = h.copies()?.into_iter();
-                    Ok(copies.find(|c| c.pull == p && c.dataset == d))
-                })
-                .await?
+            let copy = (listing.copies.iter())
+                .find(|c| c.pull == id.0 && c.dataset == *dataset)
+                .cloned()
                 .ok_or("the config no longer asks for it")?;
             match next(&offer, &copy, &pull.keep)? {
                 Next::Nothing => return Ok(()),
                 Next::Abandon => {
+                    *listed = None;
                     let (p, d) = id.clone();
                     self.blocking(move |h| h.abandon_copy(&p, &d)).await?;
                 }
                 Next::Fetch { snapshot, part } => {
+                    // Whether or not it works, things aren't as listed after.
+                    *listed = None;
                     let bytes = self.transfer(client, id, &snapshot, part).await?;
                     self.events.publish(event(
                         Severity::Info,
