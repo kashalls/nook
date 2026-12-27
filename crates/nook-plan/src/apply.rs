@@ -8,12 +8,16 @@ use crate::time::stamp;
 use crate::{Plan, Restore, Step, System};
 
 /// The GUID that a volume's identity on the network comes from.
-fn guid(zfs: &dyn Zfs, volume: &str) -> Result<u64, String> {
-    zfs.properties(volume, &["guid".to_string()])
+fn number(zfs: &dyn Zfs, volume: &str, property: &str) -> Result<u64, String> {
+    zfs.properties(volume, &[property.to_string()])
         .map_err(|e| e.to_string())?
-        .remove("guid")
+        .remove(property)
         .and_then(|v| v.value.parse().ok())
-        .ok_or_else(|| format!("{volume} has no GUID"))
+        .ok_or_else(|| format!("{volume} has no {property}"))
+}
+
+fn guid(zfs: &dyn Zfs, volume: &str) -> Result<u64, String> {
+    number(zfs, volume, "guid")
 }
 
 /// How many snapshots from before updates each workload keeps of a dataset.
@@ -193,7 +197,14 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             sparse,
             properties,
         } => z(zfs.create_volume(volume, *size, *sparse, properties)),
-        Step::GrowVolume { volume, to, .. } => {
+        Step::GrowVolume { volume, from, to } => {
+            // Setting a size below the one it has would cut off data.
+            let now = number(zfs, volume, "volsize")?;
+            if now != *from {
+                return Err(format!(
+                    "{volume} is no longer {from} bytes but {now}; plan again"
+                ));
+            }
             z(zfs.set_property(volume, "volsize", &to.to_string()))?;
             s(sys.refresh_nvme())
         }
