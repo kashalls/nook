@@ -9,16 +9,37 @@ use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use nook_plan::Plan;
 
-/// Write to stdout, for what must arrive: any failure is the caller's.
-pub fn deliver(text: fmt::Arguments) -> io::Result<()> {
+fn put(text: fmt::Arguments) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_fmt(text).and_then(|()| stdout.flush())
+}
+
+/// Write on another thread, and leave it behind if it takes longer than
+/// `limit`: a full pipe would otherwise block the command for good.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    write: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+    let (done, written) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let _ = done.send(write());
+    })?;
+    written
+        .recv_timeout(limit)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "nothing took it in time"))
+}
+
+/// Write a line to stdout that must arrive: any failure is the caller's.
+pub fn deliver(line: String) -> io::Result<()> {
+    within(Duration::from_secs(10), move || {
+        put(format_args!("{line}\n"))
+    })?
 }
 
 /// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
 /// any other failure ends the command, as output would be missing.
 pub fn write(text: fmt::Arguments) -> bool {
-    match deliver(text) {
+    match put(text) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
         Err(e) => {
@@ -28,15 +49,11 @@ pub fn write(text: fmt::Arguments) -> bool {
     }
 }
 
-/// Say something on stderr that the command can do without. A full pipe would
-/// block it for good, so it gets a moment and is then left behind.
+/// Say something on stderr that the command can do without.
 pub fn notice(text: String) {
-    let (done, written) = mpsc::channel();
-    std::thread::spawn(move || {
+    let _ = within(Duration::from_secs(1), move || {
         let _ = writeln!(io::stderr(), "{text}");
-        let _ = done.send(());
     });
-    let _ = written.recv_timeout(Duration::from_secs(1));
 }
 
 pub fn bytes(n: u64) -> String {

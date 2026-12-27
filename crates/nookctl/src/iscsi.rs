@@ -79,7 +79,7 @@ pub async fn secret(conn: &Conn, ctx: &Context, name: String, remove: bool) -> a
     if remove {
         outln!("Removed the secret of {name} on {host}.");
     } else {
-        deliver(format_args!("{secret}\n")).with_context(|| {
+        deliver(secret.clone()).with_context(|| {
             format!(
                 "the secret of {name} was changed on {host} but couldn't be written out; \
                  repeat your command, with the same options, for a new one"
