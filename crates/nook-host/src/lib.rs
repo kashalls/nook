@@ -775,7 +775,15 @@ impl Host for Local {
         caller: &str,
     ) -> Result<Applied, HostError> {
         let _guard = self.guard_pools()?;
-        self.run_plan(self.plan_locked(cfg)?, approval, caller)
+        let applied = self.run_plan(self.plan_locked(cfg)?, approval, caller)?;
+        // A volume can have grown while telling those who use it failed, and
+        // the next plan has no step for that. So every apply tells them again.
+        self.sys.refresh_nvme().map_err(|e| {
+            unavailable(format!(
+                "applied, but NVMe hosts may not see it yet: {e}; apply again"
+            ))
+        })?;
+        Ok(applied)
     }
 
     fn metrics(&self) -> Result<String, HostError> {
@@ -1808,6 +1816,21 @@ pub(crate) mod tests {
         // Marked bad, 0.2.0 is passed over and the host comes back on 0.1.0.
         host.reboot(false, Some(&reboot), "t").unwrap();
         assert_eq!(host.updates(true).unwrap().running, "0.1.0");
+    }
+
+    #[test]
+    fn every_apply_has_the_nvme_target_look_again() {
+        let pki = pki();
+        let sys = Arc::new(nook_plan::FakeSystem::new("nas"));
+        let host = fake(&pki).with_system(sys.clone());
+        let cfg = Config::from_yaml(MIRROR).unwrap();
+        let plan = host.plan(&cfg).unwrap();
+        host.apply(&cfg, Some(&approve(&pki, &plan)), "t").unwrap();
+        let before = sys.nvme_refreshed();
+        // As after one that failed to: nothing is left to plan.
+        assert!(host.plan(&cfg).unwrap().is_noop());
+        host.apply(&cfg, None, "t").unwrap();
+        assert_eq!(sys.nvme_refreshed(), before + 1);
     }
 
     #[test]
