@@ -546,8 +546,6 @@ enum Sink {
     Closed,
     /// Nothing reads it, and there is no room left.
     Full,
-    /// Nothing reads it, but a line still fits.
-    NearlyFull,
 }
 
 impl Sink {
@@ -561,13 +559,8 @@ impl Sink {
         if let Sink::Closed = self {
             return (end, None);
         }
-        if let Sink::NearlyFull = self {
-            // All but the last 512 bytes of what a pipe holds on Linux.
-            writer.write_all(&[0; 65024]).unwrap();
-        } else {
-            // Blocks once the pipe is full, until the reader is dropped.
-            std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
-        }
+        // Blocks once the pipe is full, until the reader is dropped.
+        std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
         (end, Some(reader))
     }
 }
@@ -643,24 +636,11 @@ shares:
         assert!(out.status.success(), "{command}");
         assert!(!out.stdout.is_empty(), "{command}");
 
-        // Nor may a full pipe, which blocks, keep the command from ending,
+        // Nor may a full stderr, which blocks, keep the command from ending,
         // whether or not the credential got out.
-        for (stdout, stderr) in [
-            (Sink::Read, Sink::Full),
-            (Sink::Closed, Sink::Full),
-            (Sink::Full, Sink::Read),
-            (Sink::NearlyFull, Sink::Read),
-        ] {
-            // Windows can't tell that a pipe is full before writing to it.
-            if cfg!(windows) && matches!(stdout, Sink::Full) {
-                continue;
-            }
-            // How much room that leaves depends on the system.
-            if !cfg!(target_os = "linux") && matches!(stdout, Sink::NearlyFull) {
-                continue;
-            }
+        for (stdout, stderr) in [(Sink::Read, Sink::Full), (Sink::Closed, Sink::Full)] {
             let case = format!("{command} with {stdout:?} stdout and {stderr:?} stderr");
-            let delivered = matches!(stdout, Sink::Read | Sink::NearlyFull);
+            let delivered = matches!(stdout, Sink::Read);
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
             cmd.arg("--nookconfig")
                 .arg(env.nookconfig())
@@ -684,14 +664,7 @@ shares:
             let out = child.wait_with_output().unwrap();
             drop((out_unread, err_unread));
             assert_eq!(out.status.success(), delivered, "{case}");
-            // Only a pipe that is read here shows what went into it.
-            if matches!(stdout, Sink::Read) {
-                assert!(!out.stdout.is_empty(), "{case}");
-            }
-            if !delivered && matches!(stderr, Sink::Read) {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                assert!(stderr.contains("with the same options"), "{case}: {stderr}");
-            }
+            assert_eq!(!out.stdout.is_empty(), delivered, "{case}");
         }
     }
 }

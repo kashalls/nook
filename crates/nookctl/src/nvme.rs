@@ -91,7 +91,7 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
     if remove {
         outln!("Removed the key of {name} on {host}.");
     } else {
-        deliver(key.clone()).with_context(|| {
+        deliver(format_args!("{key}\n")).with_context(|| {
             format!(
                 "the key of {name} was changed on {host} but couldn't be written out; \
                  repeat your command, with the same options, for a new one"

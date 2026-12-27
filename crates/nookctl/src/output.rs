@@ -4,69 +4,25 @@ use std::fmt::{self, Write};
 use std::io::{self, Write as _};
 use std::sync::mpsc;
 use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
 
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use nook_plan::Plan;
 
-fn put(text: fmt::Arguments) -> io::Result<()> {
+/// Write to stdout, for what must arrive: any failure is the caller's.
+///
+/// A reader that has stopped reading is waited for, with no time limit. A write
+/// can't be called off once it has begun, and giving up on it could report as
+/// lost what arrives later.
+pub fn deliver(text: fmt::Arguments) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_fmt(text).and_then(|()| stdout.flush())
-}
-
-/// Write a line to stdout that must arrive: any failure is the caller's. An
-/// error means that it isn't going to arrive later either.
-///
-/// It gives up after ten seconds on a reader that takes nothing. The write
-/// doesn't block, so there is none left to succeed afterwards. A line this short
-/// goes into a pipe whole or not at all.
-#[cfg(unix)]
-pub fn deliver(line: String) -> io::Result<()> {
-    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-    use rustix::io::Errno;
-
-    let stdout = io::stdout().lock();
-    let flags = fcntl_getfl(&stdout)?;
-    fcntl_setfl(&stdout, flags | OFlags::NONBLOCK)?;
-    let line = format!("{line}\n");
-    let mut rest = line.as_bytes();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let written = loop {
-        if rest.is_empty() {
-            break Ok(());
-        }
-        match rustix::io::write(&stdout, rest) {
-            Ok(n) => rest = &rest[n..],
-            Err(Errno::INTR) => {}
-            Err(Errno::AGAIN) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(Errno::AGAIN) => {
-                break Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "nothing took it in time",
-                ));
-            }
-            Err(e) => break Err(e.into()),
-        }
-    };
-    // The terminal or pipe may be shared with whatever started this command.
-    let _ = fcntl_setfl(&stdout, flags);
-    written
-}
-
-/// As above, but the write waits as long as it takes.
-#[cfg(not(unix))]
-pub fn deliver(line: String) -> io::Result<()> {
-    put(format_args!("{line}\n"))
 }
 
 /// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
 /// any other failure ends the command, as output would be missing.
 pub fn write(text: fmt::Arguments) -> bool {
-    match put(text) {
+    match deliver(text) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
         Err(e) => {
