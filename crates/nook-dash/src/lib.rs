@@ -270,7 +270,7 @@ fn monitor(f: &mut Frame, area: Rect, d: &Dashboard, s: Option<&SystemResponse>)
     );
     let (total, avail) = s.map_or((0, 0), |s| (s.memory_total, s.memory_available));
     let used = total.saturating_sub(avail);
-    let mem_ratio = (total > 0).then(|| used as f64 / total as f64);
+    let mem_ratio = (total > 0).then_some(used as f64 / total as f64);
     f.render_widget(
         gauge(
             "MEM",
