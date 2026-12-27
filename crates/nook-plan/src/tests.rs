@@ -768,13 +768,6 @@ fn volumes_are_made_grow_and_never_shrink() {
     );
     // Someone else grew it further after the plan was made.
     let stale = h.plan(&grown);
-    // One that already has the planned size is only reported to its users.
-    let planned = (12u64 << 30).to_string();
-    h.zfs.set_property("tank/vm", "volsize", &planned).unwrap();
-    let again = Plan::new(vec![stale.steps[0].clone()], vec![], vec![]);
-    let calls = h.zfs.calls().len();
-    apply(&again, Some(&again.hash), &h.inv, &h.zfs, &h.sys).unwrap();
-    assert_eq!(h.zfs.calls().len(), calls, "the size isn't set again");
     let larger = (20u64 << 30).to_string();
     h.zfs.set_property("tank/vm", "volsize", &larger).unwrap();
     let e = apply(&stale, Some(&stale.hash), &h.inv, &h.zfs, &h.sys).unwrap_err();

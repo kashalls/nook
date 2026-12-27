@@ -203,15 +203,12 @@ fn run(step: &Step, inv: &dyn Inventory, zfs: &dyn Zfs, sys: &dyn System) -> Res
             // can't be told only to grow, so one made by hand could still come
             // in between.
             let now = number(zfs, volume, "volsize")?;
-            if now != *from && now != *to {
+            if now != *from {
                 return Err(format!(
                     "{volume} is no longer {from} bytes but {now}; plan again"
                 ));
             }
-            // It can have the size already if telling its users failed.
-            if now != *to {
-                z(zfs.set_property(volume, "volsize", &to.to_string()))?;
-            }
+            z(zfs.set_property(volume, "volsize", &to.to_string()))?;
             s(sys.refresh_nvme())
         }
         Step::SetNvmeShares { to, .. } => {
