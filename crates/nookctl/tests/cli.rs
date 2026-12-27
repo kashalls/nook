@@ -593,5 +593,20 @@ shares:
             stderr.contains("with the same options"),
             "{command}: {stderr}"
         );
+
+        // A notice that can't be written must not keep the credential back.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+        cmd.arg("--nookconfig")
+            .arg(env.nookconfig())
+            .args(["--endpoint", &env.endpoint])
+            .args([command, name])
+            .stderr(writer);
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{command}");
+        assert!(!out.stdout.is_empty(), "{command}");
     }
 }

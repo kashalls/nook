@@ -1,6 +1,8 @@
 //! `nookctl nvme` and `nvme-key`: the volumes a host offers over NVMe/TCP, and
 //! the keys that machines use them with.
 
+use std::io::Write as _;
+
 use anyhow::{Context as _, ensure};
 use nook_api::pki::{self, approval};
 use nook_api::v1alpha1::{
@@ -91,7 +93,11 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
     if remove {
         outln!("Removed the key of {name} on {host}.");
     } else {
-        eprintln!("The new key of {name} on {host}, which is only shown now:");
+        // Only a notice: the key has to be printed even if this can't be.
+        let _ = writeln!(
+            std::io::stderr(),
+            "The new key of {name} on {host}, which is only shown now:"
+        );
         deliver(format_args!("{key}\n")).with_context(|| {
             format!(
                 "the key of {name} was changed on {host} but couldn't be written out; \
