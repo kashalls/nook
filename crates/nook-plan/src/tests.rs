@@ -1582,6 +1582,11 @@ fn an_update_can_be_undone_with_its_data() {
     h.zfs.hold("tank/apps@nook-hourly-x");
     refused(&undo(), "is held");
     h.zfs.release("tank/apps@nook-hourly-x");
+    // Another snapshot under an approved name isn't the approved one.
+    let approved = undo();
+    h.zfs.destroy_snapshot("tank/apps@nook-hourly-x").unwrap();
+    h.zfs.add_snapshot("tank/apps@nook-hourly-x", u64::MAX);
+    refused(&approved, "changed since the plan");
     h.zfs.add_snapshot("tank/apps@later", u64::MAX);
     h.zfs
         .bookmark("tank/apps@later", "tank/apps#later")

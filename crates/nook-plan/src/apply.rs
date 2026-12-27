@@ -345,23 +345,31 @@ fn start_again(name: &str, error: &str, sys: &dyn System) -> String {
 /// destroying anything.
 fn check(r: &Restore, zfs: &dyn Zfs) -> Result<(), String> {
     let dataset = r.snapshot.split('@').next().unwrap_or_default();
-    let all = zfs.snapshots(dataset).map_err(|e| e.to_string())?;
-    let at = (all.iter().position(|s| s.name == r.snapshot))
-        .ok_or_else(|| format!("snapshot {} doesn't exist any more", r.snapshot))?;
-    if !all[at + 1..].iter().map(|s| &s.name).eq(&r.destroys) {
-        return Err(format!(
-            "the snapshots of {dataset} changed since the plan; plan again"
-        ));
-    }
+    // One listing, so that nothing comes or goes between what is compared.
     let points = zfs.points(dataset).map_err(|e| e.to_string())?;
-    // It can have gone since the listing above.
     let taken = (points.iter().find(|p| p.name == r.snapshot))
         .ok_or_else(|| format!("snapshot {} doesn't exist any more", r.snapshot))?;
-    let later = (points.iter()).find(|p| p.name.contains('#') && p.txg > taken.txg);
-    if let Some(bookmark) = later {
+    let mut later = Vec::new();
+    for p in points.iter().filter(|p| p.txg > taken.txg) {
+        if p.name.contains('#') {
+            return Err(format!(
+                "{} is later than the snapshot, so ZFS can't go back past it",
+                p.name
+            ));
+        }
+        later.push((p.name.as_str(), p.guid));
+    }
+    let mut approved: Vec<(&str, u64)> = (r.destroys.iter().map(String::as_str))
+        .zip(r.guids.iter().skip(1).copied())
+        .collect();
+    later.sort_unstable();
+    approved.sort_unstable();
+    if r.guids.first() != Some(&taken.guid)
+        || r.guids.len() != r.destroys.len() + 1
+        || later != approved
+    {
         return Err(format!(
-            "{} is later than the snapshot, so ZFS can't go back past it",
-            bookmark.name
+            "the snapshots of {dataset} changed since the plan; plan again"
         ));
     }
     let keys = ["userrefs".to_string(), "clones".to_string()];
