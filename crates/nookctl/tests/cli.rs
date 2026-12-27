@@ -1,7 +1,8 @@
 //! Drives the real nookctl binary against an in-process nookd with fake disks and ZFS.
 
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -608,5 +609,32 @@ shares:
             .unwrap();
         assert!(out.status.success(), "{command}");
         assert!(!out.stdout.is_empty(), "{command}");
+
+        // Nor one that waits forever, as on a pipe that is full.
+        let (unread, mut writer) = std::io::pipe().unwrap();
+        let stderr = writer.try_clone().unwrap();
+        let filler = std::thread::spawn(move || writer.write_all(&vec![0; 1 << 22]));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nookctl"))
+            .arg("--nookconfig")
+            .arg(env.nookconfig())
+            .args(["--endpoint", &env.endpoint])
+            .args([command, name])
+            .stdout(Stdio::piped())
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let line = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).map(|_| line)
+        });
+        let line = tokio::time::timeout(Duration::from_secs(30), line).await;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(unread);
+        assert!(filler.join().unwrap().is_err(), "the pipe wasn't full");
+        let line = line.expect(command).unwrap().unwrap();
+        assert!(!line.trim().is_empty(), "{command}");
     }
 }
