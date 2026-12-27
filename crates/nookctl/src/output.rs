@@ -4,6 +4,8 @@ use std::fmt::{self, Write};
 use std::io::{self, Write as _};
 use std::sync::mpsc;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
@@ -16,26 +18,48 @@ fn put(text: fmt::Arguments) -> io::Result<()> {
 
 /// Write a line to stdout that must arrive: any failure is the caller's. An
 /// error means that it isn't going to arrive later either.
+///
+/// It gives up after ten seconds on a reader that takes nothing. The write
+/// doesn't block, so there is none left to succeed afterwards. A line this short
+/// goes into a pipe whole or not at all.
+#[cfg(unix)]
 pub fn deliver(line: String) -> io::Result<()> {
-    // Waiting for room first, not timing the write, which couldn't be called off.
-    // A line this short then goes out at once. Windows can't ask a pipe for
-    // room, so there the write waits as long as it takes.
-    #[cfg(unix)]
-    {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::io::Errno;
 
-        let limit = Timespec {
-            tv_sec: 10,
-            tv_nsec: 0,
-        };
-        let stdout = io::stdout();
-        if poll(&mut [PollFd::new(&stdout, PollFlags::OUT)], Some(&limit))? == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "nothing took it in time",
-            ));
+    let stdout = io::stdout().lock();
+    let flags = fcntl_getfl(&stdout)?;
+    fcntl_setfl(&stdout, flags | OFlags::NONBLOCK)?;
+    let line = format!("{line}\n");
+    let mut rest = line.as_bytes();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let written = loop {
+        if rest.is_empty() {
+            break Ok(());
         }
-    }
+        match rustix::io::write(&stdout, rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(Errno::AGAIN) => {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "nothing took it in time",
+                ));
+            }
+            Err(e) => break Err(e.into()),
+        }
+    };
+    // The terminal or pipe may be shared with whatever started this command.
+    let _ = fcntl_setfl(&stdout, flags);
+    written
+}
+
+/// As above, but the write waits as long as it takes.
+#[cfg(not(unix))]
+pub fn deliver(line: String) -> io::Result<()> {
     put(format_args!("{line}\n"))
 }
 
