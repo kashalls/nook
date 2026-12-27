@@ -12,7 +12,6 @@
     <rect x="190" y="80" width="580" height="116" rx="10" stroke-dasharray="5 4"/>
     <rect x="210" y="100" width="120" height="50" rx="6"/>
     <rect x="350" y="100" width="120" height="50" rx="6"/>
-    <rect x="490" y="100" width="120" height="50" rx="6"/>
     <rect x="630" y="100" width="120" height="50" rx="6"/>
     <rect x="190" y="226" width="580" height="210" rx="10" stroke-width="2.5"/>
     <rect x="210" y="246" width="120" height="50" rx="6"/>
@@ -38,7 +37,7 @@
   <g fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#a)">
     <line x1="270" y1="56" x2="270" y2="98"/>
     <line x1="410" y1="56" x2="410" y2="98"/>
-    <line x1="550" y1="56" x2="550" y2="98"/>
+    <line x1="550" y1="56" x2="550" y2="244"/>
     <line x1="690" y1="56" x2="690" y2="98"/>
     <line x1="150" y1="271" x2="208" y2="271"/>
     <line x1="150" y1="348" x2="208" y2="348"/>
@@ -49,7 +48,6 @@
   <g fill="none" stroke="#00a862" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#g)">
     <path d="M520 246 C520 205 290 200 275 152"/>
     <path d="M535 246 C535 210 420 200 413 152"/>
-    <line x1="550" y1="246" x2="550" y2="152"/>
     <path d="M565 246 C565 205 680 200 688 152"/>
   </g>
   <g fill="currentColor" text-anchor="middle">
@@ -59,7 +57,6 @@
     <text x="690" y="41">Browsers</text>
     <text x="270" y="130" font-weight="600">samba</text>
     <text x="410" y="130" font-weight="600">garage (S3)</text>
-    <text x="550" y="130" font-weight="600">NVMe-oF (planned)</text>
     <text x="690" y="130" font-weight="600">your app</text>
     <text x="270" y="276" font-weight="600">knfsd</text>
     <text x="410" y="268" font-weight="600">workloads</text>
