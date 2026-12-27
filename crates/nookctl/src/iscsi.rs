@@ -37,7 +37,7 @@ fn render(shares: &[IscsiShare]) -> String {
 pub async fn list(conn: &Conn) -> anyhow::Result<()> {
     let mut c = client(conn).await?;
     let r = c.iscsi_shares(IscsiSharesRequest {}).await;
-    print!("{}", render(&r.map_err(status)?.into_inner().shares));
+    out!("{}", render(&r.map_err(status)?.into_inner().shares));
     Ok(())
 }
 
@@ -77,10 +77,10 @@ pub async fn secret(conn: &Conn, ctx: &Context, name: String, remove: bool) -> a
     .await
     .map_err(status)?;
     if remove {
-        println!("Removed the secret of {name} on {host}.");
+        outln!("Removed the secret of {name} on {host}.");
     } else {
         eprintln!("The new secret of {name} on {host}, which is only shown now:");
-        println!("{secret}");
+        outln!("{secret}");
     }
     Ok(())
 }

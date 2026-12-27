@@ -481,3 +481,21 @@ async fn upgrades_install_reboot_and_wait_for_the_new_version() {
     let r = env.nookctl(&["reboot"]).await;
     assert_eq!(r.code, 0, "{}", r.stderr);
 }
+
+#[test]
+fn output_that_nothing_reads_is_no_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("nook.yaml");
+    std::fs::write(&config, "version: v1alpha1\nhost:\n  hostname: tank-01\n").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_nookctl"))
+        .args(["validate", "-f"])
+        .arg(&config)
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stderr, "");
+}

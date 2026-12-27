@@ -1,10 +1,25 @@
 //! Human-readable rendering of API responses.
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
+use std::io::{self, Write as _};
 
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
 use nook_plan::Plan;
+
+/// Write to stdout, for `out!` and `outln!`. False if the reader has gone;
+/// any other failure ends the command, as output would be missing.
+pub fn write(text: fmt::Arguments) -> bool {
+    let mut stdout = io::stdout().lock();
+    match stdout.write_fmt(text).and_then(|()| stdout.flush()) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
+        Err(e) => {
+            eprintln!("error: writing output: {e}");
+            std::process::exit(1);
+        }
+    }
+}
 
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];

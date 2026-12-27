@@ -51,7 +51,7 @@ pub async fn list(conn: &Conn) -> anyhow::Result<()> {
         .await
         .map_err(status)?
         .into_inner();
-    print!("{}", render(&r.workloads));
+    out!("{}", render(&r.workloads));
     Ok(())
 }
 
@@ -88,7 +88,7 @@ pub async fn act(
     })
     .await
     .map_err(status)?;
-    println!("{doing} {name} on {host}. nookctl workloads shows how it goes.");
+    outln!("{doing} {name} on {host}. nookctl workloads shows how it goes.");
     Ok(())
 }
 
@@ -116,16 +116,16 @@ pub async fn roll_back(
     if let Some(code) = review(&plan, approve, &command)? {
         return Ok(Some(code));
     }
-    println!("\nDownloading the earlier image; {name} runs until it is ready.");
+    outln!("\nDownloading the earlier image; {name} runs until it is ready.");
     c.roll_back(RollBackRequest {
         name: name.clone(),
         approval: Some(signed(ctx, &host, plan.digest())?),
     })
     .await
     .map_err(status)?;
-    println!("Starting {name} as it was before its last update.");
+    outln!("Starting {name} as it was before its last update.");
     if let Some(Step::RollBackWorkload { to, .. }) = plan.steps.first() {
-        println!(
+        outln!(
             "The config still has the newer image, so applying it updates {name} again. To stay, set:\n  image: {}",
             pinned(&to.workload.image, &to.digest.to_string())
         );
@@ -150,7 +150,7 @@ pub async fn logs(conn: &Conn, name: String, lines: u32, follow: bool) -> anyhow
         .map_err(status)?
         .into_inner();
     while let Some(l) = stream.message().await.map_err(status)? {
-        println!(
+        outln!(
             "{}  {}",
             nook_api::events::utc(l.time / 1_000_000),
             printable(&l.message)
