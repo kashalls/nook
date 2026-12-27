@@ -7,7 +7,7 @@ use nook_api::v1alpha1::{IscsiShare, IscsiSharesRequest, SetIscsiSecretRequest, 
 
 use crate::context::Context;
 use crate::nvme::set_when;
-use crate::output::{deliver, notice, table};
+use crate::output::{deliver, ensure_writable, notice, table};
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
@@ -66,6 +66,7 @@ pub async fn secret(conn: &Conn, ctx: &Context, name: String, remove: bool) -> a
             .flat_map(|s| &s.initiators)
             .any(|i| i.name == name);
         ensure!(found, "{host}'s config shares no volume with {name}");
+        ensure_writable()?;
         new_secret()?
     };
     let digest = approval::iscsi_secret_digest(&name, &secret, &known.boot_id);

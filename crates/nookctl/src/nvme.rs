@@ -8,7 +8,7 @@ use nook_api::v1alpha1::{
 };
 
 use crate::context::Context;
-use crate::output::{deliver, notice, table};
+use crate::output::{deliver, ensure_writable, notice, table};
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
@@ -78,6 +78,7 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
             .chain(known.provisioners.iter().flat_map(|p| &p.hosts))
             .any(|h| h.name == name);
         ensure!(found, "{host}'s config shares no volume with {name}");
+        ensure_writable()?;
         nook_config::nvme_key(&pki::random()?)
     };
     let digest = approval::nvme_key_digest(&name, &key, &known.boot_id);
