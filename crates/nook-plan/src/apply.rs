@@ -354,9 +354,10 @@ fn check(r: &Restore, zfs: &dyn Zfs) -> Result<(), String> {
         ));
     }
     let points = zfs.points(dataset).map_err(|e| e.to_string())?;
-    let taken = points.iter().find(|p| p.name == r.snapshot);
-    let later =
-        (points.iter()).find(|p| p.name.contains('#') && taken.is_some_and(|t| p.txg > t.txg));
+    // It can have gone since the listing above.
+    let taken = (points.iter().find(|p| p.name == r.snapshot))
+        .ok_or_else(|| format!("snapshot {} doesn't exist any more", r.snapshot))?;
+    let later = (points.iter()).find(|p| p.name.contains('#') && p.txg > taken.txg);
     if let Some(bookmark) = later {
         return Err(format!(
             "{} is later than the snapshot, so ZFS can't go back past it",
