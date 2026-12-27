@@ -39,6 +39,8 @@ struct State {
     next_guid: u64,
     calls: Vec<String>,
     fail: Option<String>,
+    /// Snapshots with a hold.
+    held: Vec<String>,
     /// States of devices that aren't ONLINE.
     device_states: BTreeMap<PathBuf, String>,
     import_status: Option<String>,
@@ -109,6 +111,15 @@ impl FakeZfs {
     pub fn add_snapshot(&self, name: &str, created: u64) {
         let mut st = self.state.lock().unwrap();
         st.add_snapshot(name, created, None);
+    }
+
+    /// Put a hold on a snapshot.
+    pub fn hold(&self, snapshot: &str) {
+        self.state.lock().unwrap().held.push(snapshot.into());
+    }
+
+    pub fn release(&self, snapshot: &str) {
+        self.state.lock().unwrap().held.retain(|s| s != snapshot);
     }
 
     pub fn set_scan(&self, pool: &str, scan: Option<Scan>) {
@@ -432,6 +443,15 @@ impl Zfs for FakeZfs {
 
     fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>> {
         let st = self.state.lock().unwrap();
+        if st.snapshots.contains_key(dataset) {
+            let holds = st.held.iter().filter(|s| *s == dataset).count();
+            let holds = PropValue {
+                value: holds.to_string(),
+                source: "-".into(),
+            };
+            let asked = keys.iter().filter(|k| *k == "userrefs");
+            return Ok(asked.map(|k| (k.clone(), holds.clone())).collect());
+        }
         let local = st
             .datasets
             .get(dataset)

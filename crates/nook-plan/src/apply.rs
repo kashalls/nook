@@ -341,6 +341,42 @@ fn start_again(name: &str, error: &str, sys: &dyn System) -> String {
     }
 }
 
+/// Whether `r` can still be carried out, as far as can be told without
+/// destroying anything.
+fn check(r: &Restore, zfs: &dyn Zfs) -> Result<(), String> {
+    let dataset = r.snapshot.split('@').next().unwrap_or_default();
+    let all = zfs.snapshots(dataset).map_err(|e| e.to_string())?;
+    let at = (all.iter().position(|s| s.name == r.snapshot))
+        .ok_or_else(|| format!("snapshot {} doesn't exist any more", r.snapshot))?;
+    if !all[at + 1..].iter().map(|s| &s.name).eq(&r.destroys) {
+        return Err(format!(
+            "the snapshots of {dataset} changed since the plan; plan again"
+        ));
+    }
+    let points = zfs.points(dataset).map_err(|e| e.to_string())?;
+    let taken = points.iter().find(|p| p.name == r.snapshot);
+    let later =
+        (points.iter()).find(|p| p.name.contains('#') && taken.is_some_and(|t| p.txg > t.txg));
+    if let Some(bookmark) = later {
+        return Err(format!(
+            "{} is later than the snapshot, so ZFS can't go back past it",
+            bookmark.name
+        ));
+    }
+    let keys = ["userrefs".to_string(), "clones".to_string()];
+    for snapshot in &r.destroys {
+        let found = zfs.properties(snapshot, &keys).map_err(|e| e.to_string())?;
+        let value = |key: &str| found.get(key).map_or("", |v| v.value.as_str());
+        if !matches!(value("userrefs"), "" | "0" | "-") {
+            return Err(format!("{snapshot} is held, so it can't be destroyed"));
+        }
+        if !matches!(value("clones"), "" | "-") {
+            return Err(format!("{snapshot} has clones, so it can't be destroyed"));
+        }
+    }
+    Ok(())
+}
+
 /// Stop a workload and put its datasets back. It only runs again if that fails
 /// before any data changed.
 fn put_back(
@@ -351,6 +387,11 @@ fn put_back(
 ) -> Result<(), String> {
     sys.stop_workload(name)
         .map_err(|e| start_again(name, &e.to_string(), sys))?;
+    // All of them before the first is touched: destroying can't be undone.
+    restore
+        .iter()
+        .try_for_each(|r| check(r, zfs))
+        .map_err(|e| start_again(name, &e, sys))?;
     for (i, r) in restore.iter().enumerate() {
         // One at a time, and a rollback that refuses to destroy more, so that
         // a snapshot taken after the plan was approved isn't lost.
