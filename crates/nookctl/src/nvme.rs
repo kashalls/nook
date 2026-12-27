@@ -1,8 +1,6 @@
 //! `nookctl nvme` and `nvme-key`: the volumes a host offers over NVMe/TCP, and
 //! the keys that machines use them with.
 
-use std::io::Write as _;
-
 use anyhow::{Context as _, ensure};
 use nook_api::pki::{self, approval};
 use nook_api::v1alpha1::{
@@ -10,7 +8,7 @@ use nook_api::v1alpha1::{
 };
 
 use crate::context::Context;
-use crate::output::{deliver, table};
+use crate::output::{deliver, notice, table};
 use crate::upgrade::signed;
 use crate::{Conn, client, status};
 
@@ -100,10 +98,9 @@ pub async fn key(conn: &Conn, ctx: &Context, name: String, remove: bool) -> anyh
             )
         })?;
         // Only a notice, so it comes second: stderr may be closed or full.
-        let _ = writeln!(
-            std::io::stderr(),
+        notice(format!(
             "That is the new key of {name} on {host}. It is only shown now."
-        );
+        ));
     }
     Ok(())
 }

@@ -2,6 +2,8 @@
 
 use std::fmt::{self, Write};
 use std::io::{self, Write as _};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use nook_api::v1alpha1::snapshot::MadeBy;
 use nook_api::v1alpha1::{self, Disk, Pool, PoolsResponse, Snapshot, Vdev};
@@ -24,6 +26,17 @@ pub fn write(text: fmt::Arguments) -> bool {
             std::process::exit(1);
         }
     }
+}
+
+/// Say something on stderr that the command can do without. A full pipe would
+/// block it for good, so it gets a moment and is then left behind.
+pub fn notice(text: String) {
+    let (done, written) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = writeln!(io::stderr(), "{text}");
+        let _ = done.send(());
+    });
+    let _ = written.recv_timeout(Duration::from_secs(1));
 }
 
 pub fn bytes(n: u64) -> String {

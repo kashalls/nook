@@ -1,6 +1,6 @@
 //! Drives the real nookctl binary against an in-process nookd with fake disks and ZFS.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -624,17 +624,18 @@ shares:
             .stderr(stderr)
             .spawn()
             .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let line = tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            BufReader::new(stdout).read_line(&mut line).map(|_| line)
-        });
-        let line = tokio::time::timeout(Duration::from_secs(30), line).await;
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                panic!("{command} still waits on stderr");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let out = child.wait_with_output().unwrap();
         drop(unread);
         assert!(filler.join().unwrap().is_err(), "the pipe wasn't full");
-        let line = line.expect(command).unwrap().unwrap();
-        assert!(!line.trim().is_empty(), "{command}");
+        assert!(out.status.success(), "{command}");
+        assert!(!out.stdout.is_empty(), "{command}");
     }
 }
