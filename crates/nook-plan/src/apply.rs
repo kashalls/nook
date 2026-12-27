@@ -355,6 +355,51 @@ fn start_again(name: &str, error: &str, sys: &dyn System) -> String {
     }
 }
 
+/// Whether `r` can still be carried out, as far as can be told without
+/// destroying anything.
+fn check(r: &Restore, zfs: &dyn Zfs) -> Result<(), String> {
+    let dataset = r.snapshot.split('@').next().unwrap_or_default();
+    // One listing, so that nothing comes or goes between what is compared.
+    let points = zfs.points(dataset).map_err(|e| e.to_string())?;
+    let taken = (points.iter().find(|p| p.name == r.snapshot))
+        .ok_or_else(|| format!("snapshot {} doesn't exist any more", r.snapshot))?;
+    let mut later = Vec::new();
+    for p in points.iter().filter(|p| p.txg > taken.txg) {
+        if p.name.contains('#') {
+            return Err(format!(
+                "{} is later than the snapshot, so ZFS can't go back past it",
+                p.name
+            ));
+        }
+        later.push((p.name.as_str(), p.guid));
+    }
+    let mut approved: Vec<(&str, u64)> = (r.destroys.iter().map(String::as_str))
+        .zip(r.guids.iter().skip(1).copied())
+        .collect();
+    later.sort_unstable();
+    approved.sort_unstable();
+    if r.guids.first() != Some(&taken.guid)
+        || r.guids.len() != r.destroys.len() + 1
+        || later != approved
+    {
+        return Err(format!(
+            "the snapshots of {dataset} changed since the plan; plan again"
+        ));
+    }
+    let keys = ["userrefs".to_string(), "clones".to_string()];
+    for snapshot in &r.destroys {
+        let found = zfs.properties(snapshot, &keys).map_err(|e| e.to_string())?;
+        let value = |key: &str| found.get(key).map_or("", |v| v.value.as_str());
+        if !matches!(value("userrefs"), "" | "0" | "-") {
+            return Err(format!("{snapshot} is held, so it can't be destroyed"));
+        }
+        if !matches!(value("clones"), "" | "-") {
+            return Err(format!("{snapshot} has clones, so it can't be destroyed"));
+        }
+    }
+    Ok(())
+}
+
 /// Stop a workload and put its datasets back. It only runs again if that fails
 /// before any data changed.
 fn put_back(
@@ -365,6 +410,11 @@ fn put_back(
 ) -> Result<(), String> {
     sys.stop_workload(name)
         .map_err(|e| start_again(name, &e.to_string(), sys))?;
+    // All of them before the first is touched: destroying can't be undone.
+    restore
+        .iter()
+        .try_for_each(|r| check(r, zfs))
+        .map_err(|e| start_again(name, &e, sys))?;
     for (i, r) in restore.iter().enumerate() {
         // One at a time, and a rollback that refuses to destroy more, so that
         // a snapshot taken after the plan was approved isn't lost.

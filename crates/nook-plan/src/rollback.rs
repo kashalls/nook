@@ -33,8 +33,20 @@ pub fn plan_rollback(name: &str, zfs: &dyn Zfs, sys: &dyn System) -> Result<Plan
         let Some(at) = all.iter().position(|s| s.name == snapshot) else {
             return blocked(format!("snapshot {snapshot} doesn't exist any more"));
         };
-        let destroys = all[at + 1..].iter().map(|s| s.name.clone()).collect();
-        restore.push(Restore { snapshot, destroys });
+        let destroys: Vec<String> = all[at + 1..].iter().map(|s| s.name.clone()).collect();
+        let points = zfs.points(dataset).map_err(|e| e.to_string())?;
+        let guid = |name: &String| points.iter().find(|p| &p.name == name).map(|p| p.guid);
+        let found = std::iter::once(&snapshot).chain(&destroys).map(guid);
+        let Some(guids) = found.collect() else {
+            return blocked(format!(
+                "the snapshots of {dataset} are changing; plan again"
+            ));
+        };
+        restore.push(Restore {
+            snapshot,
+            destroys,
+            guids,
+        });
     }
     let to = Deployment {
         workload: Workload {

@@ -224,6 +224,9 @@ pub struct Restore {
     pub snapshot: String,
     /// The dataset's later snapshots. ZFS can't go back past one that exists.
     pub destroys: Vec<String>,
+    /// The GUIDs of `snapshot` and then of `destroys`, so that another one
+    /// under the same name isn't taken for one that was approved.
+    pub guids: Vec<u64>,
 }
 
 impl Step {

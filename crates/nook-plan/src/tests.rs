@@ -1580,6 +1580,31 @@ fn an_update_can_be_undone_with_its_data() {
     assert_eq!(taken("tank/apps").len(), 2, "nothing is destroyed for it");
     h.sys.find_image(&format!("sha256:{:064}", 1));
 
+    // What would stop the second dataset is found before the first is changed.
+    let refused = |p: &Plan, why: &str| {
+        let calls = h.zfs.calls().len();
+        let e = run(p).unwrap_err().to_string();
+        assert!(e.contains(why) && e.contains("app runs as before"), "{e}");
+        let made = h.zfs.calls().split_off(calls);
+        let changed = |c: &String| c.starts_with("destroy ") || c.starts_with("rollback ");
+        assert!(!made.iter().any(changed), "{made:?}");
+    };
+    h.zfs.hold("tank/apps@nook-hourly-x");
+    refused(&undo(), "is held");
+    h.zfs.release("tank/apps@nook-hourly-x");
+    // Another snapshot under an approved name isn't the approved one.
+    let approved = undo();
+    h.zfs.destroy_snapshot("tank/apps@nook-hourly-x").unwrap();
+    h.zfs.add_snapshot("tank/apps@nook-hourly-x", u64::MAX);
+    refused(&approved, "changed since the plan");
+    h.zfs.add_snapshot("tank/apps@later", u64::MAX);
+    h.zfs
+        .bookmark("tank/apps@later", "tank/apps#later")
+        .unwrap();
+    h.zfs.destroy_snapshot("tank/apps@later").unwrap();
+    refused(&undo(), "tank/apps#later is later");
+    h.zfs.destroy_bookmark("tank/apps#later").unwrap();
+
     h.zfs.fail_next("rollback tank/apps");
     let e = run(&undo()).unwrap_err().to_string();
     assert!(e.contains("app is stopped"), "{e}");
