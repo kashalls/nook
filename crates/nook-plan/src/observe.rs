@@ -168,8 +168,10 @@ pub fn observe(
 
     let mut datasets = BTreeMap::new();
     let mut unmounted = BTreeMap::new();
-    let mut properties = BTreeMap::new();
-    let mut owners = BTreeMap::new();
+    // What to ask ZFS, by the properties wanted, so that all who want the same
+    // ones are asked about at once.
+    let mut wanted: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+    let mut owned = Vec::new();
     for pool in &cfg.storage.pools {
         if !pools.iter().any(|p| p.name == pool.name) {
             continue;
@@ -183,16 +185,10 @@ pub fn observe(
         {
             if names.contains(&ds.name) && !ds.properties.is_empty() {
                 let keys: Vec<String> = ds.properties.keys().cloned().collect();
-                properties.insert(ds.name.clone(), zfs.properties(&ds.name, &keys)?);
+                wanted.entry(keys).or_default().push(ds.name.clone());
             }
-            if names.contains(&ds.name)
-                && ds.owner.is_some()
-                && let Some(path) = mounted_at(zfs, &ds.name)?
-            {
-                let o = sys
-                    .owner(&path)
-                    .map_err(|e| ObserveError::Owner(path.clone(), e))?;
-                owners.insert(ds.name.clone(), o);
+            if names.contains(&ds.name) && ds.owner.is_some() {
+                owned.push(ds.name.clone());
             }
         }
         for v in &cfg.storage.volumes {
@@ -204,11 +200,25 @@ pub fn observe(
                     .chain(["volsize", "volblocksize", "volmode", "refreservation"])
                     .map(Into::into)
                     .collect();
-                properties.insert(v.name.clone(), zfs.properties(&v.name, &keys)?);
+                wanted.entry(keys).or_default().push(v.name.clone());
             }
         }
         datasets.insert(pool.name.clone(), names);
         unmounted.insert(pool.name.clone(), zfs.unmounted(&pool.name)?);
+    }
+
+    let mut properties = BTreeMap::new();
+    for (keys, names) in &wanted {
+        properties.extend(zfs.properties_of(names, keys)?);
+    }
+    let mut owners = BTreeMap::new();
+    for (name, p) in zfs.properties_of(&owned, &MOUNT.map(String::from))? {
+        if let Some(path) = mount_path(&p) {
+            let o = sys
+                .owner(&path)
+                .map_err(|e| ObserveError::Owner(path.clone(), e))?;
+            owners.insert(name, o);
+        }
     }
 
     Ok(Observed {
@@ -239,12 +249,17 @@ pub fn observe(
     })
 }
 
+/// The properties that say where a dataset is mounted.
+const MOUNT: [&str; 2] = ["mounted", "mountpoint"];
+
+fn mount_path(p: &BTreeMap<String, PropValue>) -> Option<String> {
+    let get = |k: &str| p.get(k).map(|v| v.value.as_str()).unwrap_or_default();
+    (get("mounted") == "yes" && get("mountpoint").starts_with('/'))
+        .then(|| get("mountpoint").to_string())
+}
+
 /// Where `dataset` is mounted, if it is.
 pub fn mounted_at(zfs: &dyn Zfs, dataset: &str) -> Result<Option<String>, nook_zfs::Error> {
-    let p = zfs.properties(dataset, &["mounted".into(), "mountpoint".into()])?;
-    let get = |k: &str| p.get(k).map(|v| v.value.as_str()).unwrap_or_default();
-    Ok(
-        (get("mounted") == "yes" && get("mountpoint").starts_with('/'))
-            .then(|| get("mountpoint").to_string()),
-    )
+    let p = zfs.properties(dataset, &MOUNT.map(String::from))?;
+    Ok(mount_path(&p))
 }

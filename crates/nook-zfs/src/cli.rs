@@ -670,6 +670,43 @@ impl<R: Runner> Zfs for CliZfs<R> {
             .collect())
     }
 
+    fn properties_of(
+        &self,
+        datasets: &[String],
+        keys: &[String],
+    ) -> Result<BTreeMap<String, BTreeMap<String, PropValue>>> {
+        let mut all: BTreeMap<String, BTreeMap<String, PropValue>> = (datasets.iter())
+            .map(|d| (d.clone(), BTreeMap::new()))
+            .collect();
+        if keys.is_empty() {
+            return Ok(all);
+        }
+        // Few enough that their names fit in one command line.
+        for some in datasets.chunks(200) {
+            let mut args = vec![s("get"), s("-H"), s("-p"), s("-o")];
+            args.extend([s("name,property,value,source"), keys.join(",")]);
+            args.extend(some.iter().map(|d| s(d)));
+            let out = self.zfs(Kind::Query, args)?;
+            for line in out.lines().filter(|l| !l.is_empty()) {
+                let bad = || parse_err("zfs get", format!("bad row {line:?}"));
+                let f: Vec<&str> = line.split('\t').collect();
+                let [name, key, value, source] = f[..] else {
+                    return Err(bad());
+                };
+                let props = all.get_mut(name).ok_or_else(bad)?;
+                // As in `properties`: an unset user property.
+                if value != "-" || source != "-" {
+                    let value = PropValue {
+                        value: value.to_string(),
+                        source: source.to_string(),
+                    };
+                    props.insert(key.to_string(), value);
+                }
+            }
+        }
+        Ok(all)
+    }
+
     fn properties(&self, dataset: &str, keys: &[String]) -> Result<BTreeMap<String, PropValue>> {
         if keys.is_empty() {
             return Ok(BTreeMap::new());
@@ -1371,6 +1408,24 @@ errors: No known data errors
         assert_eq!(props.len(), 2);
         assert_eq!(props["recordsize"].value, "1048576");
         assert_eq!(props["compression"].source, "inherited from tank");
+    }
+
+    #[test]
+    fn properties_of_several_datasets_take_one_command() {
+        let script = Script::new(vec![(
+            0,
+            "tank/a\tatime\toff\tlocal\ntank/a\tex:note\t-\t-\ntank/b\tatime\ton\tdefault\n",
+            "",
+        )]);
+        let names = ["tank/a".to_string(), "tank/b".to_string()];
+        let keys = ["atime".to_string(), "ex:note".to_string()];
+        let props = CliZfs::new(&script).properties_of(&names, &keys).unwrap();
+        assert_eq!(props["tank/a"].len(), 1);
+        assert_eq!(props["tank/b"]["atime"].value, "on");
+        assert_eq!(
+            script.calls.lock().unwrap().as_slice(),
+            ["zfs get -H -p -o name,property,value,source atime,ex:note tank/a tank/b"]
+        );
     }
 
     #[test]
