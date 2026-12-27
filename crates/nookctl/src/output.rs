@@ -45,6 +45,22 @@ pub fn notice(text: String) {
     }
 }
 
+/// Fail if stdout isn't open for writing. Rust reports a write to such a
+/// descriptor as done, so ask before making what can only be printed once.
+pub fn ensure_writable() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{OFlags, fcntl_getfl};
+
+        let flags = fcntl_getfl(io::stdout())?;
+        anyhow::ensure!(
+            flags & OFlags::RWMODE != OFlags::RDONLY,
+            "stdout isn't open for writing, so nothing was changed"
+        );
+    }
+    Ok(())
+}
+
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     let mut v = n as f64;

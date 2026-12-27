@@ -603,6 +603,31 @@ shares:
         ("nvme-key", "nqn.2014-08.org.nvmexpress:uuid:one"),
         ("iscsi-secret", "iqn.1991-05.com.microsoft:desktop"),
     ] {
+        // Rust takes a write to a file opened for reading as done, so this has
+        // to be refused before the host is asked for anything.
+        if cfg!(unix) {
+            let listing = command.split('-').next().unwrap();
+            let before = env.nookctl(&[listing]).await;
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
+            cmd.arg("--nookconfig")
+                .arg(env.nookconfig())
+                .args(["--endpoint", &env.endpoint])
+                .args([command, name])
+                .stdout(std::fs::File::open(&config).unwrap());
+            let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+                .await
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{command}: {stderr}");
+            assert!(
+                stderr.contains("nothing was changed"),
+                "{command}: {stderr}"
+            );
+            let after = env.nookctl(&[listing]).await;
+            assert!(before.stdout.contains("none"), "{}", before.stdout);
+            assert_eq!(after.stdout, before.stdout, "{command}");
+        }
+
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nookctl"));
